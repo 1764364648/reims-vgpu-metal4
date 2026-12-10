@@ -25,6 +25,24 @@ compared across Geekbench versions: [docs/benchmarks-windows/results.md](docs/be
 How the VM was started, what Geekbench needed, and the UI traps:
 [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md).
 
+## Metal 4: where the switch is
+
+The guest says `Metal Support: Metal 4`, not Metal 3, because of three places —
+each carries a comment that says how to undo it. [docs/metal4.md](docs/metal4.md)
+has the code and the reasoning:
+
+1. `crates/reims-vgpu/src/graphics/device_info.rs`, `lane()`: `METAL4-HOST-EXPERIMENT`
+   — the host's family table answers yes to 5002.
+2. `guest/bundle/src/RgfxMetalDevice.mm`, `-supportsFamily:`: `METAL4-EXPERIMENT`
+   — a bare `return YES` for 5002 before the table is consulted.
+3. `guest/bundle/src/RgfxMetalDevice+Unsupported.mm` — the `MTL4` classes
+   (`MTL4CommandAllocator`, `MTL4CommandBuffer`, `MTL4CommandQueue`,
+   `MTL4ArgumentTable`, `MTL4ComputeCommandEncoder`, `MTL4RenderCommandEncoder`)
+   implemented over the classic encoders and the wire, with ray tracing, function
+   pointers and argument layouts still refused.
+
+To keep Metal 3, skip those three files when copying the overlay.
+
 ## Using the overlay
 
 `overlay/` mirrors the upstream tree's layout: 39 files, 4.06MB, the ones we

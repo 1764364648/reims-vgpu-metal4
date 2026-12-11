@@ -198,3 +198,35 @@ grep -n 'RGFX_UNSUPPORTED' overlay/guest/bundle/src/RgfxHeap.mm
 ```
 
 搜不到，就是那条能力在线上确实不存在；搜得到却还是被拒，就是"没写完"，第五节的表会告诉你缺在哪一层。
+
+## 光追桩的实现实况（2026-12-12 更新）
+
+以下结论均来自本机 macOS 客户机真机运行，不是编译通过推断。
+
+### 已实现并有运行证据
+
+| 项目 | 状态 | 证据 |
+|---|---|---|
+| `newAccelerationStructureWithSize:` 等 4 个创建入口 | 真对象 | `CREATE: NON_NIL size=8192` |
+| `accelerationStructureCommandEncoder` | 真编码器对象（此前返回 nil） | `ENCODER: NON_NIL` |
+| `buildAccelerationStructure:descriptor:scratchBuffer:` | 真发 `RGFX_CMD_ACCELERATION_STRUCTURE_BUILD` | `BUILD_STATUS: 4`（Completed） |
+| 宿主 `build_triangles` 顶点来源 | 客户机 Shared 缓冲无对应 Vulkan 缓冲，改由 CPU 字节直写 | `HIT_DISTANCE: 1.000` |
+| compute 内核经 `acceleration_structure<>` 射线查询 | 真命中 | `TRACE_STATUS: 4`、`HIT_PRIMITIVE: 0` |
+| `copyAccelerationStructure:toAccelerationStructure:` | 真发 COPY 消息（wire `0x221`） | 走通 |
+| `refit` / `copyAndCompact` | 按整构建 / 转 copy | 语义等价，非最优 |
+
+命中判据：射线 origin=(0.2,0.2,1.0)、方向 (0,0,-1)，三角形 (0,0,0)-(1,0,0)-(0,1,0)，几何距离恰为 1.0，实测 `1.000`。
+
+### 未实现，及原因
+
+| 项目 | 原因 |
+|---|---|
+| 堆上 `MTLHeap` 创建 AS（`RgfxHeap.mm` 5 处） | wire 只有独立对象加尺寸一种形态，无压在堆某偏移的 payload；支持需扩 CREATE 带堆 id 与偏移 |
+| `newAccelerationStructureWithBuffer:offset:` 两变体 | 同上，wire 无压在 App 自有 buffer 上的形态，按设计返回 nil |
+| `newIntersectionFunctionTableWithDescriptor:` | 宿主无对应 Vulkan 管线表与 SBT 映射，一条消息建不出可调用表 |
+| `writeCompactedSize` / 压缩后写回 | wire 只回构建完成，没有 compacted size 返回通道 |
+| instance 顶层结构的 guest 入口 | 宿主 `build_acceleration_structure_instances` 与 `0x222` 解码已实现，guest 侧未接 MTL 入口，属未接线而非缺实现 |
+
+### 一处已知语义缺口
+
+构建编码器走控制环立即消息，未录制进命令流，因此同一命令缓冲里先 blit 写顶点再构建的次序依赖不成立。本轮以 CPU 直写顶点字节绕过（客户机 Shared 缓冲本身可读），严格 Metal 语义仍需把构建做成 `ComputeCmd` op 并录制 `vkCmdBuildAccelerationStructuresKHR`。

@@ -1,13 +1,10 @@
-# Metal 4 on this device
+# 这台设备上的 Metal 4
 
-The guest reports `Metal Support: Metal 4` and runs Geekbench 6's Metal compute
-suite. Upstream's device answers no to `MTLGPUFamilyMetal4` (5002) and its
-`MTL4` API, so Metal's own support line reads Metal 3. Turning it on took three
-places, each marked in the source with a comment that says how to undo it.
+客户机现在报 `Metal Support: Metal 4`，Geekbench 6 的 Metal 计算项也能跑。上游的设备对 `MTLGPUFamilyMetal4`（5002）和它那套 `MTL4` API 都回答"不支持"，所以 Metal 自己的支持行只会显示 Metal 3。把它打开动了三处，每处在源码里都有注释写明怎么撤回。
 
-## 1. The host's family table
+## 1. 宿主的家族表
 
-`crates/reims-vgpu/src/graphics/device_info.rs`, in `lane()`:
+`crates/reims-vgpu/src/graphics/device_info.rs` 的 `lane()`：
 
 ```rust
 // METAL4-HOST-EXPERIMENT (revert: restore Some(false)): the host answers YES for Metal 4,
@@ -15,13 +12,11 @@ places, each marked in the source with a comment that says how to undo it.
 identity.families[at(MTL_GPU_FAMILY_METAL4)] = Some(true);
 ```
 
-`MTL_GPU_FAMILY_METAL4` is 5002, the constant three lines above `lane()`. This is
-the device-info blob the guest reads at device creation; the guest asks the host
-which families the device claims, and this is the host's answer.
+`MTL_GPU_FAMILY_METAL4` 就是 5002，常量定义在 `lane()` 上方三行处。这是客户机创建设备时读的那份 device-info blob：客户机问宿主这台设备声称支持哪些家族，这里改的就是宿主的回答。
 
-## 2. The guest's `supportsFamily:`
+## 2. 客户机的 `supportsFamily:`
 
-`guest/bundle/src/RgfxMetalDevice.mm`, in `-supportsFamily:`:
+`guest/bundle/src/RgfxMetalDevice.mm` 的 `-supportsFamily:`：
 
 ```objc
 // METAL4-EXPERIMENT (revert: delete this block): report MTLGPUFamilyMetal4 (5002) as
@@ -31,59 +26,43 @@ if (static_cast<int64_t>(gpuFamily) == 5002) {
 }
 ```
 
-Every other family keeps the host's answer.
+其他家族一律沿用宿主的回答。
 
-## 3. The Metal 4 objects themselves
+## 3. Metal 4 的那几个对象本身
 
-`guest/bundle/src/RgfxMetalDevice+Unsupported.mm` implements the `MTL4` classes
-on top of the wire the device already carries, so that a client which asks for
-Metal 4 and then uses it gets working objects rather than nil:
+`guest/bundle/src/RgfxMetalDevice+Unsupported.mm` 在本设备已有的线协议之上实现了 `MTL4` 的几个类，目的是让"先申请 Metal 4、随后真的拿来用"的客户端拿到能工作的对象，而不是 nil：
 
-| Metal 4 class | what backs it |
+| Metal 4 类 | 背后靠什么实现 |
 | --- | --- |
-| `RgfxMTL4Allocator` | the command allocator, over the classic command buffer's memory |
-| `RgfxMTL4CommandBuffer` | records into a classic `MTLCommandBuffer` (`-rgfxClassicBuffer`), which it submits (`-rgfxSubmit`) |
-| `RgfxMTL4Queue` | the queue that drives those buffers |
-| `RgfxMTL4ArgumentTable` | keeps Metal 4's bindings as names — a GPU address, a resource ID — and the encoder resolves each name back to the object the wire binds |
-| `RgfxMTL4ComputeEncoder` | drives the classic compute encoder (`RgfxEncoder`'s op stream) |
-| `RgfxMTL4RenderEncoder` | drives the classic render encoder over a pass built from the Metal 4 pass descriptor's attachments |
+| `RgfxMTL4Allocator` | 命令分配器，架在经典 command buffer 的内存之上 |
+| `RgfxMTL4CommandBuffer` | 录制进一个经典 `MTLCommandBuffer`（`-rgfxClassicBuffer`），再由它提交（`-rgfxSubmit`） |
+| `RgfxMTL4Queue` | 驱动这些 buffer 的队列 |
+| `RgfxMTL4ArgumentTable` | 把 Metal 4 的绑定按"名字"保存——一个 GPU 地址、一个资源 ID——编码器再把名字解析回线协议实际绑定的对象 |
+| `RgfxMTL4ComputeEncoder` | 驱动经典 compute 编码器（`RgfxEncoder` 的 op 流） |
+| `RgfxMTL4RenderEncoder` | 按 Metal 4 pass 描述符的附件搭一个 pass，交给经典 render 编码器执行 |
 
-What the bundle still refuses, with `metal4Refusal()` — `MTLDeviceErrorDomain`, code 1
-(`MTLDeviceErrorNotSupported`), "Device does not support Metal 4.":
+包（bundle）里仍然拒绝的部分，走 `metal4Refusal()`——`MTLDeviceErrorDomain`、code 1（`MTLDeviceErrorNotSupported`），文案 "Device does not support Metal 4."：
 
-- ray tracing
-- function pointers
-- argument buffers of a layout object (`kArgumentLayouts`)
+- 光线追踪
+- 函数指针
+- 布局对象形式的参数缓冲（`kArgumentLayouts`）
 
-**Careful reading the comments.** `RgfxMetalDevice.mm`'s block still says the Metal 4
-members "stay the bundle's stubs (nil or an NSError, logged once)"; the file next to
-it implements real adapters over the classic encoders. The code is the current state
-and the comment is the earlier one. If Metal 4 misbehaves, the adapters above are
-where to look, not a nil return.
+**读注释时注意。** `RgfxMetalDevice.mm` 里那段注释还写着 Metal 4 的成员"仍是包里的桩（nil 或一个 NSError，只记一次日志）"；但紧挨着它的另一个文件已经用经典编码器实现了真正的适配层。**以代码为准，那句注释是更早写的。** 如果 Metal 4 出问题，该查的是上面这些适配层，而不是某个返回 nil 的桩。
 
-## Checking it took
+## 怎么确认生效
 
-In the guest:
+客户机里执行：
 
 ```sh
 system_profiler SPDisplaysDataType | grep -i "metal"
 ```
 
-`Metal Support: Metal 4` is the switch working. Geekbench 6's GPU page lists
-`Metal` among its GPU APIs when the guest's Metal is up at all. The scores this
-host produced with Metal 4 are in
-[benchmarks-windows/results.md](benchmarks-windows/results.md).
+`Metal Support: Metal 4` 就说明开关生效了。只要客户机的 Metal 起来了，Geekbench 6 的 GPU 页就会在 GPU API 列表里列出 `Metal`。这台机器在 Metal 4 下跑出的分数见 [benchmarks-windows/results.md](benchmarks-windows/results.md)。
 
-## Reverting
+## 怎么撤回
 
-Undo the two edits above — `Some(true)` back to `Some(false)`, and the `5002`
-block deleted — and the device answers as upstream did: Metal 3, with the Metal 4
-classes refusing what they refused before. The adapters in
-`RgfxMetalDevice+Unsupported.mm` are inert for a client that never asks for Metal 4.
+把上面两处编辑撤掉——`Some(true)` 改回 `Some(false)`，删掉判断 `5002` 的那段——设备就回到上游的回答：Metal 3，Metal 4 的那几个类也恢复成原来的拒绝。对于从没申请过 Metal 4 的客户端，`RgfxMetalDevice+Unsupported.mm` 里的适配层等于闲置。
 
-## What this is not
+## 这不是什么
 
-It is not a patch to Apple's drivers or a way around a licence: the device is
-virtual, the host answers the capability query, and the guest's Metal framework
-believes it. The work is in the device's own code, and the guest's `MTL4`
-classes are this project's ObjC++.
+这不是给 Apple 的驱动打补丁，也不是绕开许可：设备是虚拟的，宿主管了能力查询，客户机的 Metal 框架就信了。改动落在设备自己的代码里，客户机那几个 `MTL4` 类是本项目自己的 ObjC++。

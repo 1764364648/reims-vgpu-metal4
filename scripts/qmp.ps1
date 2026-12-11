@@ -19,7 +19,7 @@ function Pump {
     return $false
 }
 
-# drain greeting
+# 读掉握手用的问候包
 Pump $s ([ref]$buf) | Out-Null
 while ($buf -notmatch '"QMP".*\}\s*$' -and $buf.TrimEnd() -notmatch '\}$') {
     if (-not (Pump $s ([ref]$buf))) { break }

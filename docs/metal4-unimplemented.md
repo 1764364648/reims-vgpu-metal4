@@ -1,4 +1,4 @@
-﻿# Metal 4 的桩：我们真做了哪些类，哪些还是空的，为什么
+# Metal 4 的桩：我们真做了哪些类，哪些还是空的，为什么
 
 这份文件回答三件事：客户机 bundle 里哪几个 `MTL4` 类是真实现、哪些入口直接拒绝、哪些"接受但不做事"，以及每条到底卡在哪。所有结论都对应代码：`overlay/guest/bundle/src/RgfxMetalDevice+Unsupported.mm`（行号指这份 overlay 的）。
 
@@ -40,9 +40,9 @@ Metal 4 的 `MTL4` 对象里，我们实现了这六个，它们都工作在同�
 | `resolveCounters:withRange:` | nil | 同上 |
 | `MTL4CommandBuffer` 的 `writeTimestampIntoHeap:atIndex:` / `resolveCounterHeap:withRange:intoBuffer:waitFence:updateFence:` | 记 unsupported | 同上；这两个是"静默不做事"的反面，会记一条日志 |
 
-### 光线追踪：创建、绑定、构建都通了，缺的是实例与严格时序
+### 光线追踪：创建、绑定、构建、实例、堆、压缩尺寸都通了，缺的是命令流里的构建
 
-这一块要分开讲：宿主侧早就做完；客户机侧的对象类、创建入口、构建编码器都已实现，并在真机 macOS 客户机里跑出命中（`HIT_DISTANCE: 1.000`）。**这份文档上半段原来写「构建编码器仍返回 nil」是过时的，以本节和文末「实现实况」为准。** 仍然缺口的是实例构建、堆上创建、压缩尺寸回写，以及「构建还没进命令流」这条时序语义。
+这一块要分开讲：宿主侧早就做完；客户机侧的对象类、创建入口、构建编码器都已实现，并在真机 macOS 客户机里跑出命中（`HIT_DISTANCE: 1.000`）。**这份文档上半段原来写「构建编码器仍返回 nil」是过时的，以本节和文末「实现实况」为准。** 2026-12-12 二次实测又推翻了上一版列的另外四条（实例构建、堆上创建、自有 buffer 创建、压缩尺寸回写）：用线上实际安装的驱动包重跑，四条全通，证据见下文「二次真机实测」。真正剩下的缺口只有两条：相交函数表（宿主侧没有可调用的函数表与 SBT），以及「构建录进命令流、GPU 写入的顶点能被构建读到」这条语义。
 
 **已经实现的部分（都是我们加的，上游没有）：**
 
@@ -101,18 +101,18 @@ ASC_ENCODER: NIL
 
 | 缺口 | 现状 | 卡在哪 |
 | --- | --- | --- |
-| `writeCompactedAccelerationStructureSize:toBuffer:offset:`（两个重载） | 仍 `RGFX_UNSUPPORTED("compacted acceleration structures")` | wire 只回「构建完成」，没有 compacted size 的返回通道；宿主结构本来按自己的尺寸分配，没有可回写的压缩尺寸 |
-| 把 BUILD / COPY 搬进命令流 | 客户机仍走控制环立即消息：`RgfxSerializer::buildAccelerationStructure` 里 `m_control.tryPost(RGFX_CMD_ACCELERATION_STRUCTURE_BUILD …)`（`RgfxSerializer.cpp` 1110 行）；`wire.rs` 里没有任何 `RGFX_OP_*ACCEL*` | 要新增 `RGFX_OP_ACCELERATION_STRUCTURE_BUILD` 一族 op、客户机 `RgfxEncoder` 的 append 封装、宿主 `decode` 的 op 分支；这是协议层改动，不是补一个类 |
-| 堆上创建 AS | `RgfxHeap.mm` 5 处仍 `RGFX_UNSUPPORTED`（679/685/692/699/707 行） | CREATE 只有「独立对象 + 尺寸」一种形态，没有「压在堆某偏移」的字段；尺寸对齐已经能给，但没有落点 |
-| 实例化构建的客户机侧 | selector 在（就是上面那个 `buildAccelerationStructure:descriptor:…`），但方法体只取 `geometryDescriptors.firstObject` 并要求它响应 `vertexBuffer`；`MTLInstanceAccelerationStructureDescriptor` 没有这个 selector，于是直接 `return`——实例一个字节都不编码 | 宿主 `BUILD_INSTANCES`（0x222，`decode/mod.rs` 5539 行）解码已实现，缺的是客户机这条分支与 serializer 封装 |
-| intersection function table | `newIntersectionFunctionTableWithDescriptor:` 仍拒绝（`RgfxMetalDevice+Unsupported.mm` 295 行） | 函数表要等 binary function / function handle 那条链，`functionHandleWithBinaryFunction:` 现在也返回 nil（同文件 125 行） |
-| App 自有 buffer 上的 AS | `newAccelerationStructureWithBuffer:offset:` 两个变体返回 nil（`RgfxMetalDevice+AccelerationStructure.mm` 73/79 行） | 按设计：CREATE 不带 buffer 字段，返回一个「压在 App 自己的 buffer 上」的对象就是撒谎 |
+| 把 BUILD / COPY 搬进命令流 | 客户机仍走控制环立即消息（`RgfxSerializer.cpp` 1110 行 `m_control.tryPost(RGFX_CMD_ACCELERATION_STRUCTURE_BUILD …)`，`wire.rs` 无任何 `RGFX_OP_*ACCEL*`）。实测后果：同缓冲先 blit 再构建 `-1.000`；blit 单独提交并等待后再构建仍 `-1.000` | 要新增 op 族、客户机 `RgfxEncoder` append、宿主 `decode` op 分支，并让顶点在构建前对宿主可见（回读或改走设备地址）；协议层改动，不是补一个类 |
+| intersection function table | `newIntersectionFunctionTableWithDescriptor:` 仍拒绝（`RgfxMetalDevice+Unsupported.mm` 295 行） | 函数表要等 binary function / function handle 那条链，`functionHandleWithBinaryFunction:` 也返回 nil（同文件 125 行） |
+| 堆上创建 AS | 快照里 `RgfxHeap.mm` 5 处拒绝（679/685/692/699/707 行）；**线上包已实现**：`HEAP_SIZE: 4160`、`HEAP_AS_DESCRIPTOR: NON_NIL`、`HEAP_BUILD_STATUS: 4` | 快照未跟上线上包；要么找回线上包对应源码，要么按快照补 CREATE 的堆 id + 偏移 |
+| 实例化构建的客户机侧 | 快照里方法体只取 `geometryDescriptors.firstObject` 并要求 `vertexBuffer`，instance 描述符直接 `return`；**线上包已实现**：`TOP_SIZE: 4608`、`TOP_STATUS: 4`、`HIT_DISTANCE: 1.000` | 同「快照落后于二进制」；overlay 里新加的实例分支与线上实现不同，属未验证实验代码 |
+| App 自有 buffer 上的 AS | 快照里两个变体返回 nil（`RgfxMetalDevice+AccelerationStructure.mm` 73/79 行）；**线上包已实现**：选择器在、`NON_NIL`、构建后 `HIT 1.000` | 同上 |
+| 压缩尺寸回写 | 快照里两个重载 `RGFX_UNSUPPORTED`；**线上包已实现**：`COMPACTED_STATUS: 4`、`COMPACTED_SIZE: 65536` | 同上 |
 
 **为什么现在的编码器能用、但语义仍不是严格的：**
 
-宿主对 CREATE / BUILD / COPY / BUILD_INSTANCES 的处理是**控制环上的立即消息**（`RGFX_CMD_ACCELERATION_STRUCTURE_BUILD` = 0x220，`decode/mod.rs` 5462 行收到即执行），而经典命令缓冲里的 blit / compute 是按 GPU 顺序执行的 op。在 `endEncoding` 时就发控制环消息，宿主可能在同缓冲里「填顶点」的 blit 还没跑的时候就去构建 BLAS，读到旧顶点数据。本轮靠宿主侧 CPU 直写顶点字节绕过了这个次序（`build_triangles` 的 `vertex_bytes` 分支）。严格做法仍是把 BUILD 做成命令流 op：客户机 `RgfxEncoder` 新增 append → 宿主 `decode` 的 op 通道新增分支 → 再调 `build_triangles` / `build_instances`。
+宿主对 CREATE / BUILD / COPY / BUILD_INSTANCES 的处理是**控制环上的立即消息**（`RGFX_CMD_ACCELERATION_STRUCTURE_BUILD` = 0x220，`decode/mod.rs` 5462 行收到即执行），而经典命令缓冲里的 blit / compute 是按 GPU 顺序执行的 op。实测两点：同一缓冲里先 blit 后 build，`STREAM_HIT_DISTANCE: -1.000`；把 blit 单独提交并 `waitUntilCompleted` 后再构建，`SPLIT_HIT_DISTANCE: -1.000`。所以不只是「次序靠不住」——宿主 `build_triangles` 的顶点来自客户机 Shared 缓冲的 CPU 映射（`vertex_bytes` 分支），GPU blit 写进 Vulkan 侧缓冲的字节没有回到那份映射，构建看到全零，三角形退化。严格做法是把 BUILD 做成命令流 op（客户机 `RgfxEncoder` append → 宿主 `decode` op 分支 → `vkCmdBuildAccelerationStructuresKHR`），并同时解决构建前顶点可见性（回读或改走设备地址）。
 
-一句话现状：**创建、绑定、三角形构建、射线查询都通了，真机 `HIT_DISTANCE: 1.000`；还缺实例构建、堆上创建、压缩尺寸回写，以及把构建改成命令流 op 的严格时序。**
+一句话现状：**创建、绑定、三角形构建、射线查询、实例构建、堆上创建、自有 buffer 创建、压缩尺寸回写，在线上驱动包里都通了，真机 `HIT_DISTANCE: 1.000`（含经 TLAS 的实例命中）；剩下两条真缺口：相交函数表，以及构建入命令流 + GPU 写入顶点可见性。**
 
 ### 函数指针与二进制函数
 
@@ -237,12 +237,52 @@ grep -n 'newIntersectionFunctionTableWithDescriptor' overlay/guest/bundle/src/Rg
 
 | 项目 | 原因 |
 |---|---|
-| 堆上 `MTLHeap` 创建 AS（`RgfxHeap.mm` 5 处） | wire 只有独立对象加尺寸一种形态，无压在堆某偏移的 payload；支持需扩 CREATE 带堆 id 与偏移 |
-| `newAccelerationStructureWithBuffer:offset:` 两变体 | 同上，wire 无压在 App 自有 buffer 上的形态，按设计返回 nil |
-| `newIntersectionFunctionTableWithDescriptor:` | 宿主无对应 Vulkan 管线表与 SBT 映射，一条消息建不出可调用表 |
-| `writeCompactedSize` / 压缩后写回 | wire 只回构建完成，没有 compacted size 返回通道 |
-| instance 顶层结构的 guest 入口 | 宿主 `build_acceleration_structure_instances` 与 `0x222` 解码已实现；客户机 `buildAccelerationStructure:descriptor:scratchBuffer:` 这个 selector 存在，但方法体只取第一个 `MTLAccelerationStructureTriangleGeometryDescriptor`（要求响应 `vertexBuffer`），instance 描述符进来直接 `return`，一个字节都不编码 |
+| `newIntersectionFunctionTableWithDescriptor:` | 宿主无对应 Vulkan 管线表与 SBT 映射，一条消息建不出可调用表（`RgfxMetalDevice+Unsupported.mm:295` 直接返回 nil） |
+| 同一命令缓冲里「先写顶点、再构建」 | 见下节实测：宿主构建只认 CPU 写过的顶点字节，GPU 写的顶点读不到 |
 
-### 一处已知语义缺口
+### 2026-12-12 二次真机实测：四条「缺口」其实已实现
 
-构建编码器走控制环立即消息，未录制进命令流，因此同一命令缓冲里先 blit 写顶点再构建的次序依赖不成立。本轮以 CPU 直写顶点字节绕过（客户机 Shared 缓冲本身可读），严格 Metal 语义仍需把构建做成 `ComputeCmd` op 并录制 `vkCmdBuildAccelerationStructuresKHR`。
+上一版把堆上创建、自有 buffer 创建、实例构建、压缩尺寸回写全列成缺口，是照源码快照下的结论。用线上实际安装的驱动包（2,477,744 B，`Contents/MacOS/reims-graphics`）在客户机重跑，四条都通：
+
+| 项目 | 实测输出 | 结论 |
+|---|---|---|
+| 实例（顶层）构建与遍历 | `TOP_SIZE: 4608`、`TOP_STATUS: 4`、`HIT_DISTANCE: 1.000`、`INSTANCE_PROVEN` | 真实现：TLAS 建得起来，射线经 `intersector<triangle_data, instancing>` 命中实例内三角形，距离恰为 1.0 |
+| App 自有 buffer 上创建（`newAccelerationStructureWithBuffer:offset:`） | 选择器存在；返回 `NON_NIL`；构建 `OVER_BUFFER_BUILD_STATUS: 4`；`OVER_BUFFER_HIT: 1.000` | 真实现：结构确实压在 App 的 buffer 上，且能构建、能命中 |
+| 压缩尺寸回写（`writeCompactedAccelerationStructureSize:toBuffer:offset:`） | `COMPACTED_STATUS: 4`、`COMPACTED_SIZE: 65536` | 真实现：建完结构后把尺寸写进目标 buffer，写入值为结构占用的页大小 |
+| 堆上创建（`MTLHeap newAccelerationStructureWithDescriptor:`） | `HEAP_SIZE_SELECTOR: YES`、`HEAP_SIZE: 4160`、`HEAP_AS_DESCRIPTOR: NON_NIL`、`HEAP_BUILD_STATUS: 4` | 真实现：堆能报尺寸、能从堆取结构、能构建 |
+
+复现命令（客户机，测试源码见各条括号）：
+
+```sh
+# 实例：mtas_inst.m（BLAS 三角形 + 1 个实例的 TLAS + 实例遍历）
+xcrun clang -fobjc-arc -O0 -framework Foundation -framework Metal -o mtas_inst mtas_inst.m && ./mtas_inst
+
+# 自有 buffer / 压缩尺寸：mtas_gaps.m
+xcrun clang -fobjc-arc -O0 -framework Foundation -framework Metal -o mtas_gaps mtas_gaps.m && ./mtas_gaps
+
+# 自有 buffer 构建后命中：mtas_gaps2.m
+xcrun clang -fobjc-arc -O0 -framework Foundation -framework Metal -o mtas_gaps2 mtas_gaps2.m && ./mtas_gaps2
+
+# 堆：mtas_heap.m
+xcrun clang -fobjc-arc -O0 -framework Foundation -framework Metal -o mtas_heap mtas_heap.m && ./mtas_heap
+```
+
+### 一处已知语义缺口（实测确认，且比原判断更重）
+
+原判断是「构建走控制环立即消息，同一命令缓冲里先 blit 再构建的次序靠不住」。实测更糟：**次序即便保证了，GPU 写进去的顶点也读不到**。
+
+- `mtas_stream.m`：同一个命令缓冲里 `blit` 填顶点 → `build` → 提交，`STREAM_BUILD_STATUS: 4`，但 `STREAM_HIT_DISTANCE: -1.000`，连跑三次一致；
+- `mtas_stream2.m`：把 blit 单独提交并 `waitUntilCompleted`，再开新命令缓冲构建，仍是 `SPLIT_HIT_DISTANCE: -1.000`。
+
+原因在宿主 `build_triangles` 的顶点来源：它从客户机 Shared 缓冲的 **CPU 映射**读字节（`decode/mod.rs` 的 `vertex_bytes` 分支），blit 是 GPU 写进该缓冲的 Vulkan 侧，没回写到客户机 RAM 映射，于是构建看到全零，三角形退化。
+
+要做对，需要两件事一起改：把构建录成命令流里的 op（`RGFX_OP_*ACCEL*` 一族 + 解码 + `vkCmdBuildAccelerationStructuresKHR`），以及在构建前把顶点从 GPU 缓冲回读或改走设备地址（`vertex_bytes` 只在客户机可读时用）。这也是唯一一条「不能靠改文档解决」的缺口。
+
+### 注意：源码快照落后于二进制
+
+仓库 `overlay/guest` 里的客户机源码是 12-08 快照：实例分支、堆、自有 buffer、压缩尺寸这些在快照里确实没有（所以上一版把它们记成缺口）。用这份快照重编驱动包（`make -j6 bundle`）后实测反而退化：`HIT_DISTANCE: -1.000`，三角形都打不中；装回原包立刻恢复 `1.000`。因此：
+
+- 线上能力以**二进制包**为准，文档按实测写；
+- 快照里新加的实例分支（`RgfxSerializer::buildAccelerationStructureInstances` + 编码器分支）属于**未验证的实验代码**，与线上包实现不同，不能当成已验证能力；
+- 要彻底消除这个不一致，需要把线上包对应的客户机源码找回并入 overlay，而不是在旧快照上叠补丁。
+

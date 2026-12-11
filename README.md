@@ -44,7 +44,11 @@
 
 实测（macOS 26.7.3 客户机，`make bundle` 0 错误，产物 2,363,336 字节）：`BUILD_STATUS: 4`、`TRACE_STATUS: 4`、`HIT_DISTANCE: 1.000`、`HIT_PRIMITIVE: 0`。射线原点 `(0.2, 0.2, 1.0)`、方向 `(0, 0, -1)`，三角形 `(0,0,0)-(1,0,0)-(0,1,0)`，几何距离恰为 1.0——命中数是真的，不是返回的常量。
 
-还剩这些没做（都对过源码，不是凭印象）：堆上 `MTLHeap` 创建 AS（`RgfxHeap.mm` 5 处拒绝）、App 自有 buffer 上的创建（`newAccelerationStructureWithBuffer:offset:` 两变体，按设计返回 nil）、相交函数表（`newIntersectionFunctionTableWithDescriptor:` 拒绝）、压缩尺寸回写（`writeCompactedAccelerationStructureSize:` 两个重载拒绝）、实例构建的客户机分支（selector 在，但只处理第一个三角形几何，instance 描述符直接返回、一个字节不编码）。外加一处**语义缺口**如实记着：BUILD 目前走控制环上的立即消息、不是命令流里的 op，所以同一命令缓冲里「先 blit 填顶点、再构建」的次序靠不住；本轮是靠宿主侧 CPU 直写顶点绕过这个缺口的。逐条见 [docs/metal4-unimplemented.md](docs/metal4-unimplemented.md) 的「光线追踪」一节。
+2026-12-12 二次真机实测（跑的是线上实际安装的驱动包，不是重编产物）：实例顶层构建 `TOP_SIZE: 4608` / `TOP_STATUS: 4` / `HIT_DISTANCE: 1.000`（穿过 TLAS 命中实例内三角形）；自有 buffer 上创建 `NON_NIL` 且构建后 `HIT 1.000`；压缩尺寸回写 `COMPACTED_SIZE: 65536`；堆上创建 `NON_NIL` 且 `HEAP_BUILD_STATUS: 4`。**上一版 README 把后四项列为「没做」，是照 12-08 源码快照下的结论，实测作废。**
+
+真缺口剩两条：相交函数表（`newIntersectionFunctionTableWithDescriptor:` 返 nil，宿主没有可调用函数表与 SBT 映射）；以及「构建入命令流」这条语义——实测比原先判断更重，同一个命令缓冲里先 blit 填顶点再构建，`STREAM_HIT_DISTANCE: -1.000`；把 blit 单独提交并等待后再构建，仍 `-1.000`，因为宿主构建只从客户机 Shared 缓冲的 CPU 映射读顶点字节，GPU 写进去的读不到。
+
+还有一处必须写清：`overlay/guest` 的客户机源码是 12-08 快照，比线上包旧；用它 `make bundle` 重编后实测三角形都打不中（`HIT_DISTANCE: -1.000`），装回原包立刻恢复 `1.000`。所以线上能力以**二进制包为准**，overlay 里的实例分支属于未验证实验代码。逐条证据与复现命令见 [docs/metal4-unimplemented.md](docs/metal4-unimplemented.md) 的「光线追踪」一节。
 
 ## 怎么用这份 overlay
 

@@ -58,3 +58,19 @@ printf '%s\n' a252775517 | sudo -S cp build/reims-graphics.bundle/Contents/MacOS
 ```
 
 装完 `cmp -s` 校验。unsigned 也能加载（对该系统路径 `codesign` 报 `Operation not permitted`）。
+## 六、一键脚本
+
+上面两节固化成脚本，已在本机实跑验证：
+
+- `scripts/build-lib.ps1` —— 设 PATH、`xtask dist`、校验四个产物、检查头里三个新增 API 面
+- `scripts/build-qemu.sh` —— 检查 ABI、配 configure（带 `--disable-werror`）、只编 exe 目标
+
+```powershell
+pwsh -File scripts\build-lib.ps1 -SrcDir D:\ReimsGo\rv-src\reims-vgpu-master
+```
+
+```bash
+/c/msys64/usr/bin/bash.exe scripts/build-qemu.sh
+```
+
+验证输出：库 `OK lib\libreims_vgpu.a 295011564 B` 等四行；QEMU `ABI 检查通过`、`ninja: no work to do`、`255746048 B` exe。

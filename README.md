@@ -2,7 +2,7 @@
 
 [reims-vgpu](https://github.com/steelbrain/reims-vgpu) 是一个虚拟 GPU：它借助宿主 GPU 的 Vulkan 驱动，加上一套自己的 macOS 驱动，让 QEMU 里的 x86-64 macOS 拿到硬件加速图形。
 
-本仓库**不包含这个项目本身**，只放三类东西：我们**改动过的文件**、它们在一台 Windows 宿主机上产生的**实测分数**，以及驱动这台虚拟机用的**宿主端脚本**（当时没有 SSH，全靠它们操作）。
+本仓库**不包含这个项目本身**，只放四类东西：我们**改动过的文件**、它们在一台 Windows 宿主机上产生的**实测分数**、驱动这台虚拟机用的**宿主端脚本**（当时没有 SSH，全靠它们操作），以及把源码编出来的**构建产物**（走 Release，不进 git，见下文「构建产物」）。
 
 项目归上游所有。安装、读文档、报 issue 请去上游：<https://github.com/steelbrain/reims-vgpu>。
 
@@ -35,11 +35,20 @@
 
 哪些 `MTL4` 类是**真实现**（六个：分配器、命令缓冲、队列、参数表、计算编码器、渲染编码器），哪些入口**直接拒绝**（编译器、归档、计数器、动态库、参数布局、tensor 等），哪些是**接受但不做事**的空实现，以及每条卡在线上协议、宿主后端还是 Apple 私有对象的哪一层：**逐条写在 [docs/metal4-unimplemented.md](docs/metal4-unimplemented.md) 里**。
 
-光线追踪单独说（2026-12-12 更新）：宿主 Vulkan 后端（新增 `rt_platform/acceleration.rs`）、四条线命令（0x21f–0x222）、宿主解码、客户机绑定（compute 8224、render 4191）、客户机 `MTLAccelerationStructure` 对象类与 4 个创建入口**都已完成**，并在 macOS 26.7.3 客户机里 `make bundle` 编译通过（0 错误，产物 2,350,536 字节，导出 `_OBJC_CLASS_$_RgfxAccelerationStructure`）。还缺的是构建这一段：`accelerationStructureCommandEncoder` 仍返回 nil，因为 BUILD 现在是控制环上的立即消息、不是命令流 op，直接发会在填顶点的 blit 之前就构建。细节与证据见 [docs/metal4-unimplemented.md](docs/metal4-unimplemented.md) 的「光线追踪」一节。
+光线追踪单独说（2026-12-12 更新）：这一条已经从「只有创建」推进到**真命中**，整条链路都通了。
+
+- 宿主 Vulkan 后端 `crates/reims-vgpu-vulkan/src/rt_platform/acceleration.rs`：三角形构建现在接受宿主侧 CPU 顶点字节，解决的是「客户端三角形在 shared 内存、没有对应 Vulkan 缓冲，于是 `bytes copied 0`、构建出来的结构是空的」那个根因。
+- 四条线命令 0x21f–0x222（CREATE / BUILD / COPY / BUILD_INSTANCES）及其宿主解码。
+- 客户机 `MTLAccelerationStructure` 对象类与 4 个创建入口（size、size+resourceIndex、descriptor、size+descriptor）。
+- 客户机 `RgfxAccelerationStructureCommandEncoder` 是**真编码器**，不是占位：解析 `MTLPrimitiveAccelerationStructureDescriptor` 的首个三角形几何，取顶点/索引缓冲的对象 id、偏移、`vertexStride`、`triangleCount`、`indexType`，索引可读时扫索引求真 `max_vertex`，`copy` 与 `copyAndCompact` 转成 COPY，`refit` 按整构建处理。
+
+实测（macOS 26.7.3 客户机，`make bundle` 0 错误，产物 2,363,336 字节）：`BUILD_STATUS: 4`、`TRACE_STATUS: 4`、`HIT_DISTANCE: 1.000`、`HIT_PRIMITIVE: 0`。射线原点 `(0.2, 0.2, 1.0)`、方向 `(0, 0, -1)`，三角形 `(0,0,0)-(1,0,0)-(0,1,0)`，几何距离恰为 1.0——命中数是真的，不是返回的常量。
+
+仍未实现 5 项（堆上创建、相交函数表等），外加一处**语义缺口**如实记着：BUILD 目前走控制环上的立即消息、不是命令流里的 op，所以同一命令缓冲里「先 blit 填顶点、再构建」的次序靠不住；本轮是靠宿主侧 CPU 直写顶点绕过这个缺口的。逐条见 [docs/metal4-unimplemented.md](docs/metal4-unimplemented.md) 的「光线追踪」一节。
 
 ## 怎么用这份 overlay
 
-`overlay/` 的目录结构与上游树一一对应，收录 45 个文件、4.20MB，都是我们改过的。把它覆盖到上游的检出目录上，再按上游 README 的说法编译。
+`overlay/` 的目录结构与上游树一一对应，收录 48 个文件、4.39 MB，都是我们改过的。把它覆盖到上游的检出目录上，再按上游 README 的说法编译。
 
 ```sh
 git clone https://github.com/steelbrain/reims-vgpu
@@ -71,7 +80,24 @@ robocopy D:\path\to\this\repo\overlay . /E
 
 ### 这份清单是怎么来的
 
-这份树是 2026-12-08 凌晨 02:xx 解包的（有 1,973 个文件带这个时间戳）。修改时间晚于那个时刻的，就是之后被动过的：共 40 个，其中 `dist3.log` 是一份散落的编译日志，没有收进来。**修改时间只能证明文件被写入过，不能证明它与上游内容不同。** 按 overlay 整份覆盖是安全的——没改的文件复制回去也一模一样；但要按 hunk 做 diff，得先有同一 commit 的上游树，这个我们没做。
+这份树是 2026-12-08 凌晨 02:xx 解包的（有 1,973 个文件带这个时间戳）。修改时间晚于那个时刻的，就是之后被动过的：当时是 40 个，其中 `dist3.log` 是一份散落的编译日志，没有收进来。后来光追那一轮又动了几个文件，overlay 现在共 48 个（4.39 MB）。**修改时间只能证明文件被写入过，不能证明它与上游内容不同。** 按 overlay 整份覆盖是安全的——没改的文件复制回去也一模一样；但要按 hunk 做 diff，得先有同一 commit 的上游树，这个我们没做。
+
+## 构建产物（Release 附件）
+
+`overlay/` 是源码，编出来的东西不放进 git，放在本仓库 Releases 里。**这些产物不是上游发布的，是我们把 `overlay/` 覆盖到上游源码后自己编的**；上游只对源码负责，不对这几个文件负责。
+
+| 附件 | 大小 | 是什么 |
+| --- | --- | --- |
+| `qemu-system-x86_64.exe` | 255,746,048 B | 用本仓库编译出的 `libreims_vgpu.a` 重链的 QEMU（`--target-list=x86_64-softmmu`、`--disable-werror`）。这台机器上就是拿它跑起来的，光追命中那组结果出自它。 |
+| `reims-graphics.bundle` | 2,363,336 B | 客户机侧 Metal 驱动包，未签名，装到 `CoreTypes.bundle/Contents/Library/ai.aneesiqbal.reims-graphics/reims-graphics.bundle`。 |
+| `libreims_vgpu.a` | 295,011,564 B | 静态库，重链 QEMU 需要它，加 `lib/pkgconfig/reims-vgpu.pc` 与 `include/reims_vgpu.h`。 |
+| `libreims_vgpu.dll` | 179,432,448 B | 同一份代码的 DLL 形态，宿主进程内直连时用。 |
+
+**对应源码在哪**：本仓库 `overlay/` 里每个文件都是整文件替换，把它盖到上游 `steelbrain/reims-vgpu` 的同名路径上，得到的就是编出这些产物的树。怎么编见 [docs/build.md](docs/build.md)，两个脚本 `scripts/build-lib.ps1` 与 `scripts/build-qemu.sh` 在这台机器上实跑过。
+
+**一个诚实的缺口**：本地源码树没有 git 历史，所以拿不出 reims-vgpu 上游的 commit SHA——这几个二进制对应上游哪一次提交，只能说到「2026-12-09 前后检出的 master」这个粒度。QEMU 侧倒是能钉死：基线是 `c143c2f437a0c6388bc90091aab8518624ec1b9f`，而本仓库**没有改 QEMU 源码一个字**（`git status --porcelain` 只有 `?? build-reims/`，`git diff HEAD --stat` 为空），所以 QEMU 那边补上游源码即可。
+
+**许可**：按上游条款再分发，GPL-2.0-or-later 或 LGPL-3.0-or-later 由接收方选；QEMU 侧是 GPL-2.0-or-later。GPL 要求分发二进制时能给出对应源码，上面「对应源码在哪」这段就是那个答案。
 
 ## 宿主端脚本
 
@@ -91,7 +117,7 @@ robocopy D:\path\to\this\repo\overlay . /E
 ## 边界
 
 - `vendor/qemu` 不在本仓库里，它是上游的 submodule。
-- 任何地方都没有提交：macOS 磁盘镜像、QEMU 构建产物、任何工具链。
+- 仓库里不提交二进制：macOS 磁盘镜像、QEMU 构建产物、工具链都不入库，编出来的几个大文件只放在 Release 附件里。
 - 一台宿主机、一块 GPU、一个 macOS 构建。这里的每个数字都是在这台机器上测的；文中给的波动是同机多次之间的，不是跨机器的。
 - Geekbench 6 与 Geekbench 7 的分数不可比，详见跑分明细页。
 

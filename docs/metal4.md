@@ -49,6 +49,8 @@ if (static_cast<int64_t>(gpuFamily) == 5002) {
 
 **读注释时注意。** `RgfxMetalDevice.mm` 里那段注释还写着 Metal 4 的成员"仍是包里的桩（nil 或一个 NSError，只记一次日志）"；但紧挨着它的另一个文件已经用经典编码器实现了真正的适配层。**以代码为准，那句注释是更早写的。** 如果 Metal 4 出问题，该查的是上面这些适配层，而不是某个返回 nil 的桩。
 
+哪几个类是"真实现"、哪些入口直接返回 nil、哪些接受但不做事，以及每条为什么做不到（是线上没有命令、宿主没有后端，还是 Apple 的私有对象才有的语义），见 [metal4-unimplemented.md](metal4-unimplemented.md)。
+
 ## 怎么确认生效
 
 客户机里执行：

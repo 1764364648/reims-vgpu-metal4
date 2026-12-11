@@ -92,12 +92,19 @@ robocopy D:\path\to\this\repo\overlay . /E
 | `reims-graphics.bundle` | 2,363,336 B | 客户机侧 Metal 驱动包，未签名，装到 `CoreTypes.bundle/Contents/Library/ai.aneesiqbal.reims-graphics/reims-graphics.bundle`。 |
 | `libreims_vgpu.a` | 295,011,564 B | 静态库，重链 QEMU 需要它，加 `lib/pkgconfig/reims-vgpu.pc` 与 `include/reims_vgpu.h`。 |
 | `libreims_vgpu.dll` | 179,432,448 B | 同一份代码的 DLL 形态，宿主进程内直连时用。 |
+| `reims-vgpu-source-snapshot-20261208.zip` | 19.6 MB（解包 56 MB） | 编出上面这批东西的整棵源码树快照，2,005 个文件，去掉构建目录。GPL 的源码义务由它履行。 |
 
-**对应源码在哪**：本仓库 `overlay/` 里每个文件都是整文件替换，把它盖到上游 `steelbrain/reims-vgpu` 的同名路径上，得到的就是编出这些产物的树。怎么编见 [docs/build.md](docs/build.md)，两个脚本 `scripts/build-lib.ps1` 与 `scripts/build-qemu.sh` 在这台机器上实跑过。
+**对应源码在哪（这条改过，因为查下来发现原来的说法不成立）**：一开始以为产物 = 上游某次 master 提交 + `overlay/`。2026-12-12 拉下上游仓库逐文件比对，这个说法被推翻：
 
-**一个诚实的缺口**：本地源码树没有 git 历史，所以拿不出 reims-vgpu 上游的 commit SHA——这几个二进制对应上游哪一次提交，只能说到「2026-12-09 前后检出的 master」这个粒度。QEMU 侧倒是能钉死：基线是 `c143c2f437a0c6388bc90091aab8518624ec1b9f`，而本仓库**没有改 QEMU 源码一个字**（`git status --porcelain` 只有 `?? build-reims/`，`git diff HEAD --stat` 为空），所以 QEMU 那边补上游源码即可。
+- 上游 HEAD 当时是 `e9ac43bc`（12-11）。以它为基线，我们的树在源码范围内有 **201 个文件内容不同、24 个上游有而我们没有**。
+- 而 `overlay/` 收了 **48 个文件**，其中 47 个确实与上游不同（43 个改 + 4 个上游根本没有的新文件），另 1 个与上游一模一样。剩下的约 150 个差异文件不是我们改的，是那棵树本身就和当前上游不同版。
+- 又拿 12-06 到 12-09 之间的 323 个上游提交逐个比，差异条目最少的一次仍有 225 条（202 改 + 23 删）。**没有一个上游提交能复原这棵树。**
 
-**许可**：按上游条款再分发，GPL-2.0-or-later 或 LGPL-3.0-or-later 由接收方选；QEMU 侧是 GPL-2.0-or-later。GPL 要求分发二进制时能给出对应源码，上面「对应源码在哪」这段就是那个答案。
+所以这几个二进制对应的是一棵 **2026-12-08 02:xx 解包的源码树**，它不等于上游任何一个提交，也就不写「上游 X 提交 + overlay」这种漂亮话。对应源码以 Release 附件 `reims-vgpu-source-snapshot-20261208.zip` 为准：2,017 个文件、56 MB，去掉 `vendor/`、`target/`、`build/` 这些构建目录，其余原样打包，编出这些二进制的就是它。怎么编见 [docs/build.md](docs/build.md)。
+
+QEMU 侧不受这个影响，能钉死：基线 `c143c2f437a0c6388bc90091aab8518624ec1b9f`，且本仓库**没有改 QEMU 源码一个字**（`git status --porcelain` 只有 `?? build-reims/`，`git diff HEAD --stat` 为空），QEMU 补上游源码即可。
+
+**许可**：上游代码按 GPL-2.0-or-later 或 LGPL-3.0-or-later（由接收方选）再分发，版权归上游作者；QEMU 侧 GPL-2.0-or-later。GPL 要求分发二进制时能给出对应源码，`reims-vgpu-source-snapshot-20261208.zip` 就是这份源码——所以这个组合是合规的，也不是把上游源码塞进 git 仓库。
 
 ## 宿主端脚本
 

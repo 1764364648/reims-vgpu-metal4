@@ -74,3 +74,27 @@ pwsh -File scripts\build-lib.ps1 -SrcDir D:\ReimsGo\rv-src\reims-vgpu-master
 ```
 
 验证输出：库 `OK lib\libreims_vgpu.a 295011564 B` 等四行；QEMU `ABI 检查通过`、`ninja: no work to do`、`255746048 B` exe。
+
+## 七、2026-12-12 取入上游的窗口比例实现
+
+上游有两条我们只抄了声明、没有实现的东西，这次把真实现拿了进来：
+
+- 窗口按整步比例保留：上游 `de3b20bd`（32 个文件、+2,879 行）。取入的是该提交那一刻的树，共 38 个文件；`crates/reims-vgpu-window` 的几何、原生各后端、`shape_checks` 都换了。
+- 启动扫描按脏写重画：上游 `ddf1b04f` 的实现在 `de3b20bd` 的树里**不存在**（两条分支，后者没合进前者）。所以这次只保留了 `scanout_written` 的声明（`reims_vgpu.h` 397 行、`graphics.rs` 333 行），供 QEMU 编译与建回调用，宿主侧的重画逻辑仍是空的。
+
+取入时踩到的两处：
+
+1. `reims-vgpu-window/src/lib.rs` 里 `mod icon;` 找不到文件——图标模块是上游 12-08 晚上才加的，配套取了 `src/icon.rs` 与 `icon/*.png`。
+2. `crates/reims-vgpu/src/graphics.rs` 若直接取 `de3b20bd` 版，会引用我们树里还没有的 `refused::Cause`、`limit_host_memory`、`Pool::new(guest_ram)`（那是 12-08 22:31 之后的内存改动），编不过。最终取 `8b6ad7bb`（12-07 17:13）那一版：`copy_counts` 已有、内存改动还没来，编得过。`graphics/tests.rs` 同版。
+
+验证（换掉运行目录的 exe 后，在同一台 macOS 客户机重编并跑）：
+
+```
+BUILD_STATUS: 4
+TRACE_STATUS: 4
+HIT_DISTANCE: 1.000
+HIT_PRIMITIVE: 0
+BUILD_PROVEN: hit the triangle at distance ~1
+```
+
+库产物：`libreims_vgpu.a` 295,267,008 B、`libreims_vgpu.dll` 179,622,400 B、`reims_vgpu.h` 76,896 B；QEMU 重链 255,936,512 B。

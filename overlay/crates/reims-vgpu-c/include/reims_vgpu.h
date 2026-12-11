@@ -392,14 +392,13 @@ typedef void (*RvgGraphicsPoolAddFn)(void *ctx,
 typedef void (*RvgGraphicsPoolRemoveFn)(void *ctx, uint64_t physical_address, uint64_t length);
 
 // Whether the guest may have written any of the `length` bytes at `offset` in BAR `bar`
-// (display `display`'s scanout) since the display's last call. A host built before it, whose`r
+// (display `display`'s scanout) since the display's last call. A host built before it, whose
 // `struct_size` ends before it, gives none.
 typedef bool (*RvgGraphicsScanoutWrittenFn)(void *ctx,
                                             uint32_t display,
                                             uint32_t bar,
                                             uint64_t offset,
                                             uint64_t length);
-
 // The graphics device's callbacks.
 //
 // The cursor's three tell the host the guest's cursor on the device's display, for a host that
@@ -574,9 +573,18 @@ typedef struct {
   uint16_t mode_width;
   // As `mode_width`.
   uint16_t mode_height;
-  // The ratio the window keeps, `ratio_width:ratio_height` (16 and 9 for 16:9), where both
-  // are above 0; 0 in either, the window resizes freely. A ratio whose step is more than
-  // RVG_WINDOW_RATIO_STEP_MAX pixels either way is refused.
+  // The ratio the window keeps, `ratio_width:ratio_height` (16 and 9 for 16:9), where both are
+  // above 0; 0 in either, the window resizes freely. The ratio's step is the least size of the
+  // ratio a multiple of 16 pixels wide and 2 high (16:9's is 32 x 18, 16:10's 16 x 10, 4:3's
+  // 16 x 12): every size the person drags the window to is a whole number of steps, so the
+  // guest is offered the window's pixels whole and the image fills the window, unscaled; where
+  // the system picks the window's size (maximized or zoomed, full screen, snapped to a side
+  // of the screen on Windows), the guest is offered the largest size of whole steps inside
+  // it, drawn centred between black bars. The window opens at the largest size of whole steps
+  // inside `mode_width` x `mode_height`, or where they give none at the largest at most 1080
+  // rows high (16:9 at 1920 x 1080, 16:10 at 1728 x 1080, 4:3 at 1440 x 1080), shrunk as
+  // above. A ratio whose step is more than RVG_WINDOW_RATIO_STEP_MAX pixels either way
+  // (43:18's is 688 x 288) is refused (RVG_ERR_INVALID_ARGUMENT).
   uint16_t ratio_width;
   // As `ratio_width`.
   uint16_t ratio_height;
@@ -652,10 +660,14 @@ typedef struct {
   // is a copy of its pages in the region. On a host GPU that shares the CPU's memory the device
   // answers `recommendedMaxWorkingSetSize` as three quarters of the RAM the map holds, rounded
   // down to 16 KiB, or the host GPU's answer where that is less; with no map, and on a GPU of
-  // its own memory, the host GPU's. The map's pages stay the guest's RAM, mapped, until the
-  // process exits (`RvgMemoryRange`): a host that discards guest RAM (a balloon, virtio-mem,
-  // hot-unplug) passes NULL. Its ranges may not overlap: a map whose ranges overlap, or one
-  // of whose ranges runs past the address space, is refused (RVG_ERR_INVALID_ARGUMENT).
+  // its own memory, the host GPU's. With a map, the host memory the device holds for the
+  // guest's GPU memory beside the map (its Shared buffers, and its Private ones the GPU's own
+  // memory does not hold) is at most the RAM the map holds: the device refuses, as out of
+  // memory, an allocation of the guest's past it. The map's pages stay the guest's RAM, mapped,
+  // until the process exits (`RvgMemoryRange`): a host that discards guest RAM (a balloon,
+  // virtio-mem, hot-unplug) passes NULL. Its ranges may not overlap: a map whose ranges
+  // overlap, or one of whose ranges runs past the address space, is refused
+  // (RVG_ERR_INVALID_ARGUMENT).
   const RvgMemoryMap *memory_map;
   // With `memory_map`: the files behind its ranges, NULL for none, one entry per range, each
   // duplicated during the create. Refused (RVG_ERR_INVALID_ARGUMENT), in this order: files
@@ -709,8 +721,9 @@ typedef struct {
   // The first guest physical address of the range the host can give the guest's Shared pool,
   // with no RAM or device under it, which the device fills with blocks of host memory as the
   // pool grows (pool_add). The device takes from its start as many bytes as its GPU's memory
-  // heaps hold, every heap summed, rounded up to 2 MiB, at most `pool_physical_length`, and none
-  // where the GPU answers no heap; rvg_graphics_device_pool_range answers what it took, which
+  // heaps hold, every heap summed, at most the guest's RAM that `memory_map` holds (the heaps
+  // alone where it is NULL), rounded up to 2 MiB, at most `pool_physical_length`, and none where
+  // the GPU answers no heap; rvg_graphics_device_pool_range answers what it took, which
   // the host keeps free while the device lives. 0, with `pool_physical_length` 0, for none, as a
   // host built before this field, whose `struct_size` ends before it, has. Refused
   // (RVG_ERR_INVALID_ARGUMENT): a range not in whole multiples of 2 MiB, one past the address
@@ -822,10 +835,11 @@ RvgStatus rvg_graphics_device_pool_grow(RvgGraphicsDevice *device, uint64_t leng
 // where it is not NULL, its length, a multiple of 2 MiB; 0 and 0 for a device without a pool. The
 // device takes it at its creation: from the config's address, as many bytes as the GPU's memory
 // heaps hold, every heap summed, whatever memory lies under each (on the Vulkan platform, their
-// sizes in VkPhysicalDeviceMemoryProperties), rounded up to 2 MiB, at most the config's length,
-// and logs a warning where the config's length holds less; none, with a warning, where the GPU
-// answers no heap. QEMU reserves it at realize, after the create, and gives the firmware its end.
-// Calls back: never.
+// sizes in VkPhysicalDeviceMemoryProperties), at most the guest's RAM that the config's
+// `memory_map` holds (the heaps alone without one), rounded up to 2 MiB, at most the config's
+// length, and logs a warning where the config's length holds less; none, with a warning, where
+// the GPU answers no heap. QEMU reserves it at realize, after the create, and gives the firmware
+// its end. Calls back: never.
 //
 // # Safety
 // `device` is a live graphics device handle; `length` is NULL or writable.

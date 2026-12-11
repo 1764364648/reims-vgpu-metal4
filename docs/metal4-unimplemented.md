@@ -1,4 +1,4 @@
-# Metal 4 的桩：我们真做了哪些类，哪些还是空的，为什么
+﻿# Metal 4 的桩：我们真做了哪些类，哪些还是空的，为什么
 
 这份文件回答三件事：客户机 bundle 里哪几个 `MTL4` 类是真实现、哪些入口直接拒绝、哪些"接受但不做事"，以及每条到底卡在哪。所有结论都对应代码：`overlay/guest/bundle/src/RgfxMetalDevice+Unsupported.mm`（行号指这份 overlay 的）。
 
@@ -40,18 +40,18 @@ Metal 4 的 `MTL4` 对象里，我们实现了这六个，它们都工作在同�
 | `resolveCounters:withRange:` | nil | 同上 |
 | `MTL4CommandBuffer` 的 `writeTimestampIntoHeap:atIndex:` / `resolveCounterHeap:withRange:intoBuffer:waitFence:updateFence:` | 记 unsupported | 同上；这两个是"静默不做事"的反面，会记一条日志 |
 
-### 光线追踪：宿主到客户机对象类都通了，只差构建编码器
+### 光线追踪：创建、绑定、构建都通了，缺的是实例与严格时序
 
-这一块要分开讲：宿主侧早就做完；客户机侧的对象类和创建入口是 2026-12-12 补上、并在真机 macOS 客户机里编译通过的；剩下的是 build 编码器，它卡在协议层，不是差一个类。
+这一块要分开讲：宿主侧早就做完；客户机侧的对象类、创建入口、构建编码器都已实现，并在真机 macOS 客户机里跑出命中（`HIT_DISTANCE: 1.000`）。**这份文档上半段原来写「构建编码器仍返回 nil」是过时的，以本节和文末「实现实况」为准。** 仍然缺口的是实例构建、堆上创建、压缩尺寸回写，以及「构建还没进命令流」这条时序语义。
 
 **已经实现的部分（都是我们加的，上游没有）：**
 
 | 层 | 具体做了什么 | 怎么验证 |
 | --- | --- | --- |
-| 宿主 Vulkan 后端 | 新增 `crates/reims-vgpu-vulkan/src/rt_platform/acceleration.rs`（66,036 字节）：`make`、`build_triangles`、`build_instances`、`copy_to`（含 compact 形式）、`sizes_for_triangles`、`gpu_address`、`destroy`，最终落到 `VkAccelerationStructureKHR` | 上游 `rt_platform/` 只有 7 个文件，**没有 acceleration.rs** |
+| 宿主 Vulkan 后端 | 新增 `crates/reims-vgpu-vulkan/src/rt_platform/acceleration.rs`（67,447 字节，1,342 行）：`make`、`build_triangles`、`build_instances`、`copy_to`（含 compact 形式）、`sizes_for_triangles`、`gpu_address`、`destroy`，最终落到 `VkAccelerationStructureKHR` | 上游 `rt_platform/` 只有 7 个文件，**没有 acceleration.rs** |
 | 平台对象 | `core/platform/device.rs` 的 `new_acceleration_structure`、build、copy 三个口子；`rt_platform.rs` 里 `type AccelerationStructure = acceleration::Acceleration`、`pub mod acceleration` | 上游无这两个文件里的这些成员 |
 | 线协议 | 四条命令：`RGFX_CMD_ACCELERATION_STRUCTURE_CREATE`（0x21f）、`_BUILD`（0x220）、`_COPY`（0x221）、`_BUILD_INSTANCES`（0x222） | 上游 `wire.rs` 里 `ACCELERATION_STRUCTURE` 总共只出现 1 次，命令为零 |
-| 宿主解码 | `crates/reims-vgpu/src/graphics/decode/mod.rs` 四个分支：CREATE（5444 行）、BUILD（5461）、COPY（5502）、BUILD_INSTANCES（5520），并按对象 ID 管生命周期（`ObjHandle::AccelerationStructure`） | 上游解码器里这几个命令**一个分支都没有** |
+| 宿主解码 | `crates/reims-vgpu/src/graphics/decode/mod.rs` 四个分支：CREATE（5445 行）、BUILD（5462）、COPY（5521）、BUILD_INSTANCES（5539），并按对象 ID 管生命周期（`ObjHandle::AccelerationStructure`） | 上游解码器里这几个命令**一个分支都没有** |
 | 客户机绑定 | compute 的 `setAccelerationStructure:atBufferIndex:`（op 8224）和 render 的 vertex/fragment/tile/object/mesh 五阶段（op 4191）**从「空实现」改成真编码**（`computeSetAccelerationStructure` / `renderSetAccelerationStructure`） | 上游这几条是 `if (as != nil) RGFX_UNSUPPORTED("ray tracing")`，一个字节都不发 |
 | C 头文件 | `include/reims_graphics_wire.h` 同步了这四条 op 与绑定 op | 上游无 |
 
@@ -90,28 +90,29 @@ ASC_ENCODER: NIL
 退出码=0
 ```
 
-三条结论：创建真的落地了（客户机这段逻辑在宿主拒绝或状态非 OK 时返回 nil，这里返回的是 `NON_NIL`，说明 CREATE 走完了线、宿主回了 OK）；按 1000 个三角形估出 167,936 / 229,376 字节，与 160 B、224 B 的估计 + 4 KiB 页对齐一致；编码器 selector 存在、返回 nil，不再抛 unrecognized selector。
+三条结论：创建真的落地了（客户机这段逻辑在宿主拒绝或状态非 OK 时返回 nil，这里返回的是 `NON_NIL`，说明 CREATE 走完了线、宿主回了 OK）；按 1000 个三角形估出 167,936 / 229,376 字节，与 160 B、224 B 的估计 + 4 KiB 页对齐一致；测试当时编码器 selector 已存在、返回 nil（下面第 2 条讲它后来怎么变成真对象）。
 
-这轮真机跑还暴露并修掉两个问题（都算实现的一部分）：
+这轮真机跑暴露并修掉的问题（都算实现的一部分）：
 
 1. 尺寸估计原先只读描述符自己的 `triangleCount`，读 `MTLPrimitiveAccelerationStructureDescriptor`（几何放在 `geometryDescriptors` 数组里）时拿到 0，于是 1000 个三角形只报 4096 字节——会欠分配。现在按 `geometryDescriptors` 求和，实例描述符按 `instanceCount` 计（每个实例按一个单位估，偏大）。
-2. `accelerationStructureCommandEncoder` / `…WithDescriptor:` 在驱动里**根本没有实现**，App 一调就是 `unrecognized selector` 崩溃。现在补上这两个 selector，返回 nil 并记一条日志（真实的 build 编码器要等下一节那条协议改动）。
+2. `accelerationStructureCommandEncoder` / `…WithDescriptor:` 当时在驱动里根本没有实现，App 一调就是 `unrecognized selector` 崩溃。先补了这两个 selector（返回 nil），**随后把它们实现成真编码器**：`RgfxAccelerationStructureCommandEncoder`（`RgfxCommandObjects.mm` 1869–2118 行，250 行），实现 `buildAccelerationStructure:descriptor:scratchBuffer:scratchBufferOffset:`、`copyAccelerationStructure:toAccelerationStructure:`、两个 `refitAccelerationStructure:` 重载（按整次构建实现）、`copyAndCompactAccelerationStructure:toAccelerationStructure:`（按 copy 实现）、`endEncoding`；真机跑出 `ASC_ENCODER: NON_NIL`、`BUILD_STATUS: 4`、`HIT_DISTANCE: 1.000`。**这两条 selector 现在不返回 nil 了，这里原来写「仍 RGFX_UNSUPPORTED」是旧话。**
 
 **还没做的部分：**
 
 | 缺口 | 现状 | 卡在哪 |
 | --- | --- | --- |
-| build / refit / copy / writeCompacted 的编码器 | `accelerationStructureCommandEncoder` 与 `…WithDescriptor:` 仍 `RGFX_UNSUPPORTED("ray tracing")` 返回 nil | 见下一条：BUILD 现在是控制环上的立即消息，不是命令流 op，照现在这样发会在错误的时机构建 |
-| 把 BUILD 搬进命令流 | 客户机没有任何 BUILD 类 op，只有绑定 op（compute 8224 / render 4191） | 要新增 `RGFX_OP_ACCELERATION_STRUCTURE_BUILD` 一族 op、客户机 `RgfxEncoder` 的 append 封装、宿主 `decode` 的 op 分支；这是协议层改动，不是补一个类 |
-| 堆上创建 AS | `RgfxHeap.mm` 5 处仍 `RGFX_UNSUPPORTED`（679/685/692/699/707 行） | 堆的分配器还没接 AS：尺寸对齐已经能给，但「从堆上切一段给结构」没有落点 |
-| 实例化构建的客户机侧 | 没有对应 selector | 宿主能收 `BUILD_INSTANCES`（0x222），客户机发不出来 |
-| intersection function table | `newIntersectionFunctionTableWithDescriptor:` 仍拒绝 | 函数表要等 binary function / function handle 那条链，`functionHandleWithBinaryFunction:` 现在也返回 nil |
+| `writeCompactedAccelerationStructureSize:toBuffer:offset:`（两个重载） | 仍 `RGFX_UNSUPPORTED("compacted acceleration structures")` | wire 只回「构建完成」，没有 compacted size 的返回通道；宿主结构本来按自己的尺寸分配，没有可回写的压缩尺寸 |
+| 把 BUILD / COPY 搬进命令流 | 客户机仍走控制环立即消息：`RgfxSerializer::buildAccelerationStructure` 里 `m_control.tryPost(RGFX_CMD_ACCELERATION_STRUCTURE_BUILD …)`（`RgfxSerializer.cpp` 1110 行）；`wire.rs` 里没有任何 `RGFX_OP_*ACCEL*` | 要新增 `RGFX_OP_ACCELERATION_STRUCTURE_BUILD` 一族 op、客户机 `RgfxEncoder` 的 append 封装、宿主 `decode` 的 op 分支；这是协议层改动，不是补一个类 |
+| 堆上创建 AS | `RgfxHeap.mm` 5 处仍 `RGFX_UNSUPPORTED`（679/685/692/699/707 行） | CREATE 只有「独立对象 + 尺寸」一种形态，没有「压在堆某偏移」的字段；尺寸对齐已经能给，但没有落点 |
+| 实例化构建的客户机侧 | selector 在（就是上面那个 `buildAccelerationStructure:descriptor:…`），但方法体只取 `geometryDescriptors.firstObject` 并要求它响应 `vertexBuffer`；`MTLInstanceAccelerationStructureDescriptor` 没有这个 selector，于是直接 `return`——实例一个字节都不编码 | 宿主 `BUILD_INSTANCES`（0x222，`decode/mod.rs` 5539 行）解码已实现，缺的是客户机这条分支与 serializer 封装 |
+| intersection function table | `newIntersectionFunctionTableWithDescriptor:` 仍拒绝（`RgfxMetalDevice+Unsupported.mm` 295 行） | 函数表要等 binary function / function handle 那条链，`functionHandleWithBinaryFunction:` 现在也返回 nil（同文件 125 行） |
+| App 自有 buffer 上的 AS | `newAccelerationStructureWithBuffer:offset:` 两个变体返回 nil（`RgfxMetalDevice+AccelerationStructure.mm` 73/79 行） | 按设计：CREATE 不带 buffer 字段，返回一个「压在 App 自己的 buffer 上」的对象就是撒谎 |
 
-**为什么 build 编码器不能「顺手」写掉：**
+**为什么现在的编码器能用、但语义仍不是严格的：**
 
-宿主对 CREATE / BUILD / COPY / BUILD_INSTANCES 的处理是**控制环上的立即消息**（`RGFX_CMD_ACCELERATION_STRUCTURE_BUILD` = 0x220，`decode/mod.rs` 收到即执行，5461 行起），而经典命令缓冲里的 blit / compute 是按 GPU 顺序执行的 op。若在 `endEncoding` 时就发控制环消息，宿主可能在同缓冲里「填顶点」的 blit 还没跑的时候就去构建 BLAS，读到旧顶点数据。正确做法是把 BUILD 做成命令流 op：客户机 `RgfxEncoder` 新增 append → 宿主 `decode` 的 op 通道新增分支 → 再调 `build_triangles` / `build_instances`。这条改动跨客户机与服务端，属数小时量级，做完才能让 `accelerationStructureCommandEncoder` 从 nil 变成真对象。
+宿主对 CREATE / BUILD / COPY / BUILD_INSTANCES 的处理是**控制环上的立即消息**（`RGFX_CMD_ACCELERATION_STRUCTURE_BUILD` = 0x220，`decode/mod.rs` 5462 行收到即执行），而经典命令缓冲里的 blit / compute 是按 GPU 顺序执行的 op。在 `endEncoding` 时就发控制环消息，宿主可能在同缓冲里「填顶点」的 blit 还没跑的时候就去构建 BLAS，读到旧顶点数据。本轮靠宿主侧 CPU 直写顶点字节绕过了这个次序（`build_triangles` 的 `vertex_bytes` 分支）。严格做法仍是把 BUILD 做成命令流 op：客户机 `RgfxEncoder` 新增 append → 宿主 `decode` 的 op 通道新增分支 → 再调 `build_triangles` / `build_instances`。
 
-一句话现状：**创建这条路已经通了（对象类 + 4 个入口 + 线命令 + 尺寸查询，编译验证过），构建这条路卡在协议层。** 现在一个 App 能拿到 AS 对象、能把它绑进编码器（绑定 op 早就是真编码），但还 build 不了。
+一句话现状：**创建、绑定、三角形构建、射线查询都通了，真机 `HIT_DISTANCE: 1.000`；还缺实例构建、堆上创建、压缩尺寸回写，以及把构建改成命令流 op 的严格时序。**
 
 ### 函数指针与二进制函数
 
@@ -161,13 +162,13 @@ ASC_ENCODER: NIL
 2. **宿主侧没有对应后端。** 就算把包编出来，宿主也得有东西执行：tile 管线、稀疏堆、ML 推理都没有现成实现。
 3. **Metal 4 的部分语义长在 Apple 的私有对象上。** `MTL4Compiler`、`MTL4Archive`、`MTL4BinaryFunction`、layout 对象——这些对象的行为定义在 Apple 的驱动里，bundle 只能造等价物；而等价物要么需要新的线上命令，要么根本不知道 Apple 的二进制格式。
 4. **和经典线协议结构性冲突。** Metal 4 是"按表绑定、按线程调度、按队列提交"，经典线是"逐槽绑定、按组调度、单个队列"。能对上的我们已经都对上了（表→逐槽、线程→组、commit→经典 commit）；对不上的（间接 threads-per-grid、并行 render 编码器选项）只能不编码，而不是假装实现。
-5. **有的只差最后一环。** 光线追踪属于这一类，而且 2026-12-12 又推进了一环：宿主 Vulkan 后端（`rt_platform/acceleration.rs`）、四条线命令、宿主解码、客户机绑定、客户机 `MTLAccelerationStructure` 对象类与 4 个创建入口都已完成并在真机客户机编译通过；只剩 `accelerationStructureCommandEncoder` 与那族 BUILD op。
+5. **有的只差最后一环。** 光线追踪属于这一类，而且 2026-12-12 连推进两环：宿主 Vulkan 后端（`rt_platform/acceleration.rs`，67,447 字节）、四条线命令、宿主解码、客户机绑定、客户机 `MTLAccelerationStructure` 对象类与 4 个创建入口、**以及构建编码器（`RgfxAccelerationStructureCommandEncoder`，真发 BUILD/COPY，真机 `HIT_DISTANCE: 1.000`）都已完成**；剩下的环是实例构建的客户机分支、堆上创建、压缩尺寸回写，以及把 BUILD 从控制环立即消息改成命令流 op。
 
 ## 五、要继续往下做，各自缺什么
 
 | 想补的能力 | 要动的地方 | 难点 |
 | --- | --- | --- |
-| Metal 4 光线追踪 | 只剩构建这一段：把 BUILD / COPY / BUILD_INSTANCES 从控制环立即消息改成命令流 op（客户机 `RgfxEncoder` append、宿主 `decode` 的 op 分支），再开 `accelerationStructureCommandEncoder`；顺带把 `RgfxHeap.mm` 的 5 处拒绝接上 | 时序：同缓冲里填顶点的 blit 必须先于 build 执行，所以才必须走命令流而不是收到即执行 |
+| Metal 4 光线追踪 | 构建编码器已经能用，还剩三件：① 实例构建的客户机分支（`buildAccelerationStructure:` 里认 `MTLInstanceAccelerationStructureDescriptor`，调 serializer 发 0x222）；② `RgfxHeap.mm` 5 处堆上创建；③ 把 BUILD / COPY 从控制环立即消息改成命令流 op（客户机 `RgfxEncoder` append、宿主 `decode` 的 op 分支） | 时序：同缓冲里填顶点的 blit 必须先于 build 执行，所以才必须走命令流而不是收到即执行；实例这条还要求本地按 instance 描述符取 buffer 与 transform |
 | Metal 4 编译器 / 管线集合 | 新 op：管线描述符 → 二进制；以及集合序列化 | 等于在宿主侧再开一条编译链路，和现有经典管线编译要么合并要么并置 |
 | 计数器 / 时间戳（`MTL4CounterHeap`） | 新增 GPU 时间戳查询 op + 宿主 `vkCmdWriteTimestamp` 路径 | 时间域换算、resolve 的 buffer 布局 |
 | ML 编码器 | 一整族新 op 和后端 | 目前完全是空白，没有可复用的基础 |
@@ -192,9 +193,14 @@ ls overlay/guest/bundle/src | grep -i Acceleration
 grep -n 'accelerationStructureWithSize' overlay/guest/bundle/src/RgfxMetalDevice+AccelerationStructure.mm
 grep -n 'createAccelerationStructure' overlay/guest/bundle/src/RgfxSerializer.cpp
 
-# 光线追踪：还有哪些点拒着（这些才是真缺口）
+# 光线追踪：构建编码器是真对象（不是拒绝）
+grep -n '@implementation RgfxAccelerationStructureCommandEncoder' overlay/guest/bundle/src/RgfxCommandObjects.mm
 grep -n 'accelerationStructureCommandEncoder' overlay/guest/bundle/src/RgfxCommandObjects.mm
+
+# 光线追踪：还有哪些点真拒着（这些才是缺口）
 grep -n 'RGFX_UNSUPPORTED' overlay/guest/bundle/src/RgfxHeap.mm
+grep -n 'compacted acceleration structures' overlay/guest/bundle/src/RgfxCommandObjects.mm
+grep -n 'newIntersectionFunctionTableWithDescriptor' overlay/guest/bundle/src/RgfxMetalDevice+Unsupported.mm
 ```
 
 搜不到，就是那条能力在线上确实不存在；搜得到却还是被拒，就是"没写完"，第五节的表会告诉你缺在哪一层。
@@ -225,7 +231,7 @@ grep -n 'RGFX_UNSUPPORTED' overlay/guest/bundle/src/RgfxHeap.mm
 | `newAccelerationStructureWithBuffer:offset:` 两变体 | 同上，wire 无压在 App 自有 buffer 上的形态，按设计返回 nil |
 | `newIntersectionFunctionTableWithDescriptor:` | 宿主无对应 Vulkan 管线表与 SBT 映射，一条消息建不出可调用表 |
 | `writeCompactedSize` / 压缩后写回 | wire 只回构建完成，没有 compacted size 返回通道 |
-| instance 顶层结构的 guest 入口 | 宿主 `build_acceleration_structure_instances` 与 `0x222` 解码已实现，guest 侧未接 MTL 入口，属未接线而非缺实现 |
+| instance 顶层结构的 guest 入口 | 宿主 `build_acceleration_structure_instances` 与 `0x222` 解码已实现；客户机 `buildAccelerationStructure:descriptor:scratchBuffer:` 这个 selector 存在，但方法体只取第一个 `MTLAccelerationStructureTriangleGeometryDescriptor`（要求响应 `vertexBuffer`），instance 描述符进来直接 `return`，一个字节都不编码 |
 
 ### 一处已知语义缺口
 

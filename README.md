@@ -44,7 +44,7 @@
 
 实测（macOS 26.7.3 客户机，`make bundle` 0 错误，产物 2,363,336 字节）：`BUILD_STATUS: 4`、`TRACE_STATUS: 4`、`HIT_DISTANCE: 1.000`、`HIT_PRIMITIVE: 0`。射线原点 `(0.2, 0.2, 1.0)`、方向 `(0, 0, -1)`，三角形 `(0,0,0)-(1,0,0)-(0,1,0)`，几何距离恰为 1.0——命中数是真的，不是返回的常量。
 
-仍未实现 5 项（堆上创建、相交函数表等），外加一处**语义缺口**如实记着：BUILD 目前走控制环上的立即消息、不是命令流里的 op，所以同一命令缓冲里「先 blit 填顶点、再构建」的次序靠不住；本轮是靠宿主侧 CPU 直写顶点绕过这个缺口的。逐条见 [docs/metal4-unimplemented.md](docs/metal4-unimplemented.md) 的「光线追踪」一节。
+还剩这些没做（都对过源码，不是凭印象）：堆上 `MTLHeap` 创建 AS（`RgfxHeap.mm` 5 处拒绝）、App 自有 buffer 上的创建（`newAccelerationStructureWithBuffer:offset:` 两变体，按设计返回 nil）、相交函数表（`newIntersectionFunctionTableWithDescriptor:` 拒绝）、压缩尺寸回写（`writeCompactedAccelerationStructureSize:` 两个重载拒绝）、实例构建的客户机分支（selector 在，但只处理第一个三角形几何，instance 描述符直接返回、一个字节不编码）。外加一处**语义缺口**如实记着：BUILD 目前走控制环上的立即消息、不是命令流里的 op，所以同一命令缓冲里「先 blit 填顶点、再构建」的次序靠不住；本轮是靠宿主侧 CPU 直写顶点绕过这个缺口的。逐条见 [docs/metal4-unimplemented.md](docs/metal4-unimplemented.md) 的「光线追踪」一节。
 
 ## 怎么用这份 overlay
 

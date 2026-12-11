@@ -33,7 +33,9 @@
 
 想保持 Metal 3，复制 overlay 时跳过这三个文件即可。
 
-哪些 `MTL4` 类是**真实现**（六个：分配器、命令缓冲、队列、参数表、计算编码器、渲染编码器），哪些入口**直接拒绝**（编译器、归档、计数器、光线追踪、动态库、参数布局、tensor 等），哪些是**接受但不做事**的空实现，以及每条卡在线上协议、宿主后端还是 Apple 私有对象的哪一层：**逐条写在 [docs/metal4-unimplemented.md](docs/metal4-unimplemented.md) 里**。
+哪些 `MTL4` 类是**真实现**（六个：分配器、命令缓冲、队列、参数表、计算编码器、渲染编码器），哪些入口**直接拒绝**（编译器、归档、计数器、动态库、参数布局、tensor 等），哪些是**接受但不做事**的空实现，以及每条卡在线上协议、宿主后端还是 Apple 私有对象的哪一层：**逐条写在 [docs/metal4-unimplemented.md](docs/metal4-unimplemented.md) 里**。
+
+光线追踪单独说：宿主 Vulkan 后端（新增 `rt_platform/acceleration.rs`）、四条线命令（0x21f–0x222）、宿主解码、客户机绑定（compute 8224、render 4191）都已经做完；只差客户机侧一个 `MTLAccelerationStructure` 对象类与 build 编码器，创建入口才不是 nil。细节见同一份文档「光线追踪」一节。
 
 ## 怎么用这份 overlay
 

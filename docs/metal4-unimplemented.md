@@ -40,11 +40,32 @@ Metal 4 的 `MTL4` 对象里，我们实现了这六个，它们都工作在同�
 | `resolveCounters:withRange:` | nil | 同上 |
 | `MTL4CommandBuffer` 的 `writeTimestampIntoHeap:atIndex:` / `resolveCounterHeap:withRange:intoBuffer:waitFence:updateFence:` | 记 unsupported | 同上；这两个是"静默不做事"的反面，会记一条日志 |
 
-### 光线追踪
+### 光线追踪：主机侧我们已经做了，客户机侧还没开门
 
-`newAccelerationStructureWithSize:`、`…WithDescriptor:`、`…WithBuffer:offset:`、`…WithBuffer:offset:resourceIndex:`、`…WithSize:resourceIndex:`、`…WithSize:withDescriptor:`、`newIntersectionFunctionTableWithDescriptor:` —— 七条全部返回 nil。
+这一块要分开讲，因为它**不是「没做」**，而是「做完了后三段，缺了最前面一个对象」。
 
-原因值得单独说，因为它不是"线上没有"：线协议里其实已经有 `RGFX_CMD_ACCELERATION_STRUCTURE_CREATE`（0x21f）、`_BUILD`（0x220）、`_COPY`（0x221）、`_BUILD_INSTANCES`（0x222），都标着 `RAYTRACING-HOST-EXPERIMENT`；宿主 Vulkan 后端有 `rt_platform/acceleration.rs`；客户机编码器里的绑定也接了（compute 的 8224、render 的 4191，覆盖 vertex/fragment/tile/object/mesh 五阶段）。**缺的是 bundle 里一个 `MTLAccelerationStructure` 的对象类**——没有这个类，创建设备对象时只能返回 nil。所以这条是"没写完"，不是"写不了"。
+**已经实现的部分（都是我们加的，上游没有）：**
+
+| 层 | 具体做了什么 | 怎么验证 |
+| --- | --- | --- |
+| 宿主 Vulkan 后端 | 新增 `crates/reims-vgpu-vulkan/src/rt_platform/acceleration.rs`（66,036 字节）：`make`、`build_triangles`、`build_instances`、`copy_to`（含 compact 形式）、`sizes_for_triangles`、`gpu_address`、`destroy`，最终落到 `VkAccelerationStructureKHR` | 上游 `rt_platform/` 只有 7 个文件，**没有 acceleration.rs** |
+| 平台对象 | `core/platform/device.rs` 的 `new_acceleration_structure`、build、copy 三个口子；`rt_platform.rs` 里 `type AccelerationStructure = acceleration::Acceleration`、`pub mod acceleration` | 上游无这两个文件里的这些成员 |
+| 线协议 | 四条命令：`RGFX_CMD_ACCELERATION_STRUCTURE_CREATE`（0x21f）、`_BUILD`（0x220）、`_COPY`（0x221）、`_BUILD_INSTANCES`（0x222） | 上游 `wire.rs` 里 `ACCELERATION_STRUCTURE` 总共只出现 1 次，命令为零 |
+| 宿主解码 | `crates/reims-vgpu/src/graphics/decode/mod.rs` 四个分支：CREATE（5444 行）、BUILD（5461）、COPY（5502）、BUILD_INSTANCES（5520），并按对象 ID 管生命周期（`ObjHandle::AccelerationStructure`） | 上游解码器里这几个命令**一个分支都没有** |
+| 客户机绑定 | compute 的 `setAccelerationStructure:atBufferIndex:`（op 8224）和 render 的 vertex/fragment/tile/object/mesh 五阶段（op 4191）**从「空实现」改成真编码**（`computeSetAccelerationStructure` / `renderSetAccelerationStructure`） | 上游这几条是 `if (as != nil) RGFX_UNSUPPORTED("ray tracing")`，一个字节都不发 |
+| C 头文件 | `include/reims_graphics_wire.h` 同步了这四条 op 与绑定 op | 上游无 |
+
+**还没做的部分（所以现在还跑不通一条完整的 RT 帧）：**
+
+| 缺口 | 现状 | 后果 |
+| --- | --- | --- |
+| 客户机侧 `MTLAccelerationStructure` 对象类 | `newAccelerationStructureWithSize:`、`…WithDescriptor:`、`…WithBuffer:offset:`、`…WithBuffer:offset:resourceIndex:`、`…WithSize:resourceIndex:`、堆上的三个创建变体、`accelerationStructureSizesWithDescriptor:`、`heapAccelerationStructureSizeAndAlign…`，全部仍 `RGFX_UNSUPPORTED("ray tracing")` 返回 nil / 零值 | App 连结构对象都拿不到，前面那四条命令没有入口被发出 |
+| 客户机侧构建入口 | `accelerationStructureCommandEncoder` / `…WithDescriptor:` 仍返回 nil | 经典的 build / refit / copy 编码器没开 |
+| 实例化构建的客户机侧 | 没有对应 selector | 宿主能收 `BUILD_INSTANCES`，客户机发不出来 |
+
+一句话：**管道铺好了，阀门没装。** 补上客户机那一个 AS 对象类加一个 build 编码器，创建、构建、复制、实例化就直接落到已有的四条命令上，宿主与协议不用再动。
+
+剩下这几条创建入口的返回值列在这里备查：七条创建（含 `newIntersectionFunctionTableWithDescriptor:`）返回 nil，`accelerationStructureSizesWithDescriptor:` 返回 `{0,0,0}`，堆上的两个 size/align 返回 `{0,0}`。
 
 ### 函数指针与二进制函数
 
@@ -94,13 +115,13 @@ Metal 4 的 `MTL4` 对象里，我们实现了这六个，它们都工作在同�
 2. **宿主侧没有对应后端。** 就算把包编出来，宿主也得有东西执行：tile 管线、稀疏堆、ML 推理都没有现成实现。
 3. **Metal 4 的部分语义长在 Apple 的私有对象上。** `MTL4Compiler`、`MTL4Archive`、`MTL4BinaryFunction`、layout 对象——这些对象的行为定义在 Apple 的驱动里，bundle 只能造等价物；而等价物要么需要新的线上命令，要么根本不知道 Apple 的二进制格式。
 4. **和经典线协议结构性冲突。** Metal 4 是"按表绑定、按线程调度、按队列提交"，经典线是"逐槽绑定、按组调度、单个队列"。能对上的我们已经都对上了（表→逐槽、线程→组、commit→经典 commit）；对不上的（间接 threads-per-grid、并行 render 编码器选项）只能不编码，而不是假装实现。
-5. **有的只是没写。** 光线追踪属于这一类：线协议、宿主后端、编码器绑定都在，只差 bundle 里一个 `MTLAccelerationStructure` 对象类。
+5. **有的只差最后一环。** 光线追踪属于这一类：宿主 Vulkan 后端（新增的 `rt_platform/acceleration.rs`）、四条线命令、宿主解码、客户机绑定，这四段都做完了；只差客户机侧一个 AS 对象类和 build 编码器，创建入口才不是 nil。
 
 ## 五、要继续往下做，各自缺什么
 
 | 想补的能力 | 要动的地方 | 难点 |
 | --- | --- | --- |
-| Metal 4 光线追踪 | 在 bundle 里新增加速结构对象类，映射到 0x21f–0x222，绑定沿用 8224/4191 | Metal 的 size/offset 语义要和 Vulkan 的 buffer 布局对齐；`MTLAccelerationStructureDescriptor` 里的几何描述要翻译成 Vulkan 的几何输入 |
+| Metal 4 光线追踪 | 只剩客户机侧：写 `MTLAccelerationStructure` 对象类 + `accelerationStructureCommandEncoder`（宿主 Vulkan 后端、四条线命令、解码、绑定都已完成） | 对象的 size/offset 语义要和 Vulkan 的 buffer 布局对齐；`MTLAccelerationStructureDescriptor` 的三角形/实例几何要翻译成 `build_triangles` / `build_instances` 的载荷 |
 | Metal 4 编译器 / 管线集合 | 新 op：管线描述符 → 二进制；以及集合序列化 | 等于在宿主侧再开一条编译链路，和现有经典管线编译要么合并要么并置 |
 | 计数器 / 时间戳（`MTL4CounterHeap`） | 新增 GPU 时间戳查询 op + 宿主 `vkCmdWriteTimestamp` 路径 | 时间域换算、resolve 的 buffer 布局 |
 | ML 编码器 | 一整族新 op 和后端 | 目前完全是空白，没有可复用的基础 |

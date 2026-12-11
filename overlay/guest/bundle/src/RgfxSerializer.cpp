@@ -1088,6 +1088,45 @@ RgfxCreated RgfxSerializer::createAccelerationStructure(uint64_t size, uint32_t 
 	return out;
 }
 
+RgfxCreated RgfxSerializer::buildAccelerationStructure(
+    uint64_t as_obj_id, uint64_t vertex_buffer_obj_id, uint64_t vertex_offset,
+    uint64_t index_buffer_obj_id, uint64_t index_offset, uint32_t stride, uint32_t max_vertex,
+    uint32_t triangle_count, uint32_t index_type)
+{
+	RgfxCreated out = {};
+	if (as_obj_id == 0 || vertex_buffer_obj_id == 0 || triangle_count == 0)
+		return out;
+
+	RgfxOpAccelerationStructureBuild msg = {};
+	msg.as_obj_id = as_obj_id;
+	msg.vertex_buffer_obj_id = vertex_buffer_obj_id;
+	msg.vertex_offset = vertex_offset;
+	msg.index_buffer_obj_id = index_buffer_obj_id;
+	msg.index_offset = index_offset;
+	msg.stride = stride;
+	msg.max_vertex = max_vertex;
+	msg.triangle_count = triangle_count;
+	msg.index_type = index_type;
+	out.posted =
+	    m_control.tryPost(RGFX_CMD_ACCELERATION_STRUCTURE_BUILD, &msg, sizeof(msg), &out.seqno);
+	return out;
+}
+
+RgfxCreated RgfxSerializer::copyAccelerationStructure(uint64_t as_obj_id,
+                                                     uint64_t destination_obj_id)
+{
+	RgfxCreated out = {};
+	if (as_obj_id == 0 || destination_obj_id == 0)
+		return out;
+
+	RgfxOpAccelerationStructureCopy msg = {};
+	msg.as_obj_id = as_obj_id;
+	msg.destination_obj_id = destination_obj_id;
+	out.posted =
+	    m_control.tryPost(RGFX_CMD_ACCELERATION_STRUCTURE_COPY, &msg, sizeof(msg), &out.seqno);
+	return out;
+}
+
 RgfxCreated RgfxSerializer::createSampler(const RgfxSamplerParams &params)
 {
 	RgfxCreated out = {};

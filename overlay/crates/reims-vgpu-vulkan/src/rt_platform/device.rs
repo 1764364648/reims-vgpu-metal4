@@ -2811,6 +2811,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         triangles: u32,
         index_buffer: u64,
         index_type: u32,
+        vertex_bytes: Option<&[u8]>,
     ) -> bool {
         let ok = structure
             .with(|structure| {
@@ -2823,6 +2824,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
                     max_vertex,
                     triangles,
                     (index_buffer != 0).then_some((index_buffer, index_type)),
+                    vertex_bytes,
                 )
             })
             .unwrap_or(false);

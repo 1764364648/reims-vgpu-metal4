@@ -83,29 +83,8 @@ static uint32_t RgfxAccelerationStructureTypeOf(id descriptor)
 	return nil;
 }
 
-// --- the build encoders -------------------------------------------------------------
-//
-// A build encodes from buffers the app fills on the same command buffer, and the host runs BUILD
-// the moment it arrives (a control-ring message, not a command op). An encoder here would build before
-// the app's vertex blits ran, so it answers nil — as Metal answers an encoder the device cannot make.
-// The fix is to put BUILD on the command stream (docs/metal4-unimplemented.md, 光线追踪一节).
-
-- (id<MTLAccelerationStructureCommandEncoder>)accelerationStructureCommandEncoder
-{
-	static char site;
-	if (rgfxLogFirst(&site))
-		rgfxLogLine(@"RGFX: accelerationStructureCommandEncoder: none (BUILD is not a command op yet)");
-	return nil;
-}
-
-- (id<MTLAccelerationStructureCommandEncoder>)accelerationStructureCommandEncoderWithDescriptor:
-    (MTLAccelerationStructurePassDescriptor *)descriptor
-{
-	static char site;
-	if (rgfxLogFirst(&site))
-		rgfxLogLine(@"RGFX: accelerationStructureCommandEncoderWithDescriptor: none (BUILD is not "
-		            @"a command op yet)");
-	return nil;
-}
+// The build encoder is the command buffer's (`RgfxAccelerationStructureCommandEncoder`,
+// RgfxCommandObjects.mm): it asks the host to build the structure over the triangles the
+// descriptor names.
 
 @end

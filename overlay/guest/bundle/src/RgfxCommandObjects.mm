@@ -50,6 +50,7 @@
 
 #import "RgfxCommandObjects.h"
 #include "RgfxLogOnce.hpp"
+#include "RgfxSerializer.hpp"
 #import "RgfxBuffer.h"
 #import "RgfxComputePipelineState.h"
 #import "RgfxEvent.h"
@@ -59,6 +60,7 @@
 #import "RgfxIndirectCommandBuffer.h"
 #import "RgfxInterop.h"
 #import "RgfxMetalError.h"
+#import "RgfxMetalDevice.h"
 #import "RgfxMetalPrivate.h"
 #import "RgfxRenderPipelineState.h"
 #import "RgfxResidencySet.h"
@@ -1843,6 +1845,278 @@ enum RgfxStage : unsigned {
 	kRgfxStageCount,
 };
 
+// --- acceleration structure command encoder (RAYTRACING-HOST-EXPERIMENT) --------
+//
+// Metal's acceleration structure encoder. A build is the host's to run, so each selector
+// posts its control-ring message (`RGFX_CMD_ACCELERATION_STRUCTURE_BUILD`,
+// `_COPY`) as it is encoded, over the triangles the descriptor's first triangle geometry
+// names: the host builds the structure over them and answers the message's status.
+//
+// What it does not do: the scratch buffer the app passes is not used (the host makes its
+// own, in memory the device may read), and a build over geometry the same command buffer's
+// blit has still to fill reads what the buffer holds when the message lands — so an app
+// whose vertices a pass writes must build after that pass has run (docs/metal4-unimplemented.md).
+
+@interface RgfxAccelerationStructureCommandEncoder : NSObject <MTLAccelerationStructureCommandEncoder>
+- (instancetype)initWithDevice:(nullable id<MTLDevice>)device NS_DESIGNATED_INITIALIZER;
+- (instancetype)init NS_UNAVAILABLE;
+@end
+@interface RgfxAccelerationStructureCommandEncoder ()
+// The command buffer that made it (commandBuffer).
+- (void)rgfxSetCommandBuffer:(id<MTLCommandBuffer>)commandBuffer;
+@end
+
+@implementation RgfxAccelerationStructureCommandEncoder {
+	__weak id<MTLDevice> _device;
+	__weak id<MTLCommandBuffer> _commandBuffer;
+	id<MTLCommandBuffer> _commandBufferHold;
+	NSString *_encLabel;
+}
+
+- (instancetype)initWithDevice:(id<MTLDevice>)device
+{
+	self = [super init];
+	if (self)
+		_device = device;
+	return self;
+}
+
+- (void)rgfxSetCommandBuffer:(id<MTLCommandBuffer>)commandBuffer
+{
+	_commandBuffer = commandBuffer;
+	_commandBufferHold = commandBuffer;
+}
+
+- (id<MTLCommandBuffer>)commandBuffer
+{
+	return _commandBuffer;
+}
+
+- (id<MTLDevice>)device
+{
+	return _device;
+}
+
+- (nullable RgfxSerializer *)rgfxSerializer
+{
+	RgfxMetalDevice *device = (RgfxMetalDevice *)_device;
+	return device != nil ? [device serializer] : nullptr;
+}
+
+- (NSString *)label
+{
+	return _encLabel;
+}
+
+- (void)setLabel:(NSString *)label
+{
+	_encLabel = [label copy];
+}
+
+- (void)endEncoding
+{
+	_commandBufferHold = nil;
+}
+
+// The object id a resource of ours answers, else 0: a resource an app made elsewhere names
+// nothing the host made.
+static uint64_t RgfxAccelerationStructureObjId(id resource)
+{
+	if (resource == nil || ![resource respondsToSelector:@selector(rgfxObjId)])
+		return 0;
+	return [(id)resource rgfxObjId];
+}
+
+// The largest vertex index the geometry's triangles name: the indices', where it is indexed,
+// else every vertex the triangle count fills.
+static uint32_t RgfxAccelerationStructureMaxVertex(
+    MTLAccelerationStructureTriangleGeometryDescriptor *triangles)
+{
+	if (triangles.triangleCount == 0)
+		return 0;
+	uint32_t max = triangles.triangleCount * 3u - 1u;
+	id<MTLBuffer> indices = triangles.indexBuffer;
+	const void *bytes = indices != nil ? indices.contents : nullptr;
+	if (bytes == nullptr)
+		return max;
+	size_t width = triangles.indexType == MTLIndexTypeUInt32 ? 4u : 2u;
+	uint64_t base = triangles.indexBufferOffset;
+	uint64_t need = (uint64_t)triangles.triangleCount * 3u * width;
+	if (indices == nil || base + need > indices.length)
+		return max;
+	uint32_t found = 0;
+	const uint8_t *at = (const uint8_t *)bytes + base;
+	for (uint64_t i = 0; i < (uint64_t)triangles.triangleCount * 3u; i++) {
+		uint32_t index = width == 4u ? ((const uint32_t *)at)[i] : ((const uint16_t *)at)[i];
+		if (index > found)
+			found = index;
+	}
+	return found;
+}
+
+- (void)buildAccelerationStructure:(id<MTLAccelerationStructure>)accelerationStructure
+                        descriptor:(MTLAccelerationStructureDescriptor *)descriptor
+                     scratchBuffer:(id<MTLBuffer>)scratchBuffer
+               scratchBufferOffset:(NSUInteger)scratchBufferOffset
+{
+	(void)scratchBuffer;
+	(void)scratchBufferOffset;
+	RgfxSerializer *serializer = [self rgfxSerializer];
+	if (serializer == nullptr || accelerationStructure == nil || descriptor == nil)
+		return;
+	NSArray *geometries = nil;
+	if ([descriptor respondsToSelector:@selector(geometryDescriptors)])
+		geometries = [(id)descriptor geometryDescriptors];
+	if (geometries.count == 0)
+		return;
+	id geometry = geometries.firstObject;
+	if (![geometry respondsToSelector:@selector(vertexBuffer)])
+		return;
+	MTLAccelerationStructureTriangleGeometryDescriptor *triangles = (id)geometry;
+	uint64_t structure = RgfxAccelerationStructureObjId((id)accelerationStructure);
+	uint64_t vertices = RgfxAccelerationStructureObjId(triangles.vertexBuffer);
+	uint64_t indices = RgfxAccelerationStructureObjId(triangles.indexBuffer);
+	serializer->buildAccelerationStructure(structure, vertices,
+	                                       triangles.vertexBufferOffset, indices,
+	                                       triangles.indexBufferOffset,
+	                                       (uint32_t)triangles.vertexStride,
+	                                       RgfxAccelerationStructureMaxVertex(triangles),
+	                                       triangles.triangleCount,
+	                                       (uint32_t)triangles.indexType);
+}
+
+- (void)copyAccelerationStructure:(id<MTLAccelerationStructure>)source
+          toAccelerationStructure:(id<MTLAccelerationStructure>)destination
+{
+	RgfxSerializer *serializer = [self rgfxSerializer];
+	if (serializer == nullptr)
+		return;
+	serializer->copyAccelerationStructure(RgfxAccelerationStructureObjId((id)source),
+	                                     RgfxAccelerationStructureObjId((id)destination));
+}
+
+- (void)writeCompactedAccelerationStructureSize:(id<MTLAccelerationStructure>)accelerationStructure
+                                       toBuffer:(id<MTLBuffer>)buffer
+                                       offset:(NSUInteger)offset
+{
+	RGFX_UNSUPPORTED("compacted acceleration structures");
+}
+
+- (void)writeCompactedAccelerationStructureSize:(id<MTLAccelerationStructure>)accelerationStructure
+                                       toBuffer:(id<MTLBuffer>)buffer
+                                 offset:(NSUInteger)offset
+                                 sizeDataType:(MTLDataType)dataType
+{
+	RGFX_UNSUPPORTED("compacted acceleration structures");
+}
+
+// A refit rebuilds over the same triangles' new positions: the host's builds are full builds,
+// so this is one (the descriptor comes from the refit's own geometry descriptors).
+- (void)refitAccelerationStructure:(id<MTLAccelerationStructure>)sourceAccelerationStructure
+                        descriptor:(MTLAccelerationStructureDescriptor *)descriptor
+                       destination:(id<MTLAccelerationStructure>)destination
+                     scratchBuffer:(id<MTLBuffer>)scratchBuffer
+               scratchBufferOffset:(NSUInteger)scratchBufferOffset
+{
+	[self buildAccelerationStructure:destination
+	                       descriptor:descriptor
+	                    scratchBuffer:scratchBuffer
+	              scratchBufferOffset:scratchBufferOffset];
+}
+
+- (void)refitAccelerationStructure:(id<MTLAccelerationStructure>)sourceAccelerationStructure
+                        descriptor:(MTLAccelerationStructureDescriptor *)descriptor
+                       destination:(id<MTLAccelerationStructure>)destination
+                     scratchBuffer:(id<MTLBuffer>)scratchBuffer
+               scratchBufferOffset:(NSUInteger)scratchBufferOffset
+                           options:(MTLAccelerationStructureRefitOptions)options
+{
+	(void)options;
+	[self refitAccelerationStructure:sourceAccelerationStructure
+	                       descriptor:descriptor
+	                      destination:destination
+	                    scratchBuffer:scratchBuffer
+	              scratchBufferOffset:scratchBufferOffset];
+}
+
+// Compacted structures are copies here: the host's structures are its own size, and a copy
+// carries the bytes over as `copyAccelerationStructure:toAccelerationStructure:` does.
+- (void)copyAndCompactAccelerationStructure:(id<MTLAccelerationStructure>)sourceAccelerationStructure
+                      toAccelerationStructure:(id<MTLAccelerationStructure>)destinationAccelerationStructure
+{
+	[self copyAccelerationStructure:sourceAccelerationStructure
+	          toAccelerationStructure:destinationAccelerationStructure];
+}
+
+// Fences and counters are the command buffer's, which this encoder does not carry: the build
+// is a message the host runs where it lands.
+- (void)updateFence:(id<MTLFence>)fence
+{
+	(void)fence;
+}
+
+- (void)waitForFence:(id<MTLFence>)fence
+{
+	(void)fence;
+}
+
+- (void)sampleCountersInBuffer:(id<MTLCounterSampleBuffer>)sampleBuffer
+                atSampleIndex:(NSUInteger)sampleIndex
+                  withBarrier:(BOOL)barrier
+{
+	(void)sampleBuffer;
+	(void)sampleIndex;
+	(void)barrier;
+}
+
+- (void)barrierAfterQueueStages:(MTLStages)afterQueueStages beforeStages:(MTLStages)beforeStages
+{
+	(void)afterQueueStages;
+	(void)beforeStages;
+}
+
+- (void)useResource:(id<MTLResource>)resource usage:(MTLResourceUsage)usage
+{
+	(void)resource;
+	(void)usage;
+}
+
+- (void)useResources:(const id<MTLResource> __unsafe_unretained *)resources
+               count:(NSUInteger)count
+               usage:(MTLResourceUsage)usage
+{
+	(void)resources;
+	(void)count;
+	(void)usage;
+}
+
+- (void)useHeap:(id<MTLHeap>)heap
+{
+	(void)heap;
+}
+
+- (void)useHeaps:(const id<MTLHeap> __unsafe_unretained *)heaps count:(NSUInteger)count
+{
+	(void)heaps;
+	(void)count;
+}
+
+- (void)pushDebugGroup:(NSString *)string
+{
+	(void)string;
+}
+
+- (void)popDebugGroup
+{
+}
+
+- (void)insertDebugSignpost:(NSString *)string
+{
+	(void)string;
+}
+
+@end
+
 @implementation RgfxCmdBuffer {
 	RgfxCommandQueue *_queue; // kept alive, as Metal's command buffers keep their queue
 	RgfxEncoder *_encoder; // owned: built incrementally, posted on commit
@@ -3520,18 +3794,23 @@ static NSError *rgfxInvalidInputError()
 }
 
 // --- unsupported: the device answers NO for these features -----------------------
-// No encoder of these kinds can be made: nil, as Metal answers a device without them.
+// The device answers it: ray traced structures are made over the host's Vulkan ray tracing
+// set, and this encoder asks the host to build them (RAYTRACING-HOST-EXPERIMENT).
 
 - (nullable id<MTLAccelerationStructureCommandEncoder>)accelerationStructureCommandEncoder
 {
-	RGFX_UNSUPPORTED("ray tracing");
-	return nil;
+	RgfxAccelerationStructureCommandEncoder *enc =
+	    [[RgfxAccelerationStructureCommandEncoder alloc] initWithDevice:self.device];
+	[enc rgfxSetCommandBuffer:self];
+	return enc;
 }
 - (id<MTLAccelerationStructureCommandEncoder>)accelerationStructureCommandEncoderWithDescriptor:
     (MTLAccelerationStructurePassDescriptor *)descriptor
 {
-	RGFX_UNSUPPORTED("ray tracing");
-	return nil;
+	// The pass descriptor carries no state this encoder uses: the host builds the structure
+	// the selector names.
+	(void)descriptor;
+	return [self accelerationStructureCommandEncoder];
 }
 - (nullable id<MTLResourceStateCommandEncoder>)resourceStateCommandEncoder
 {

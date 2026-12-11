@@ -563,6 +563,9 @@ pub trait GpuDevice<P: Platform>: Handle {
         _triangles: u32,
         _index_buffer: u64,
         _index_type: u32,
+        // RAYTRACING-HOST-EXPERIMENT: the vertices' bytes where the guest keeps them in memory the
+        // device cannot read by address, else `None`.
+        _vertex_bytes: Option<&[u8]>,
     ) -> bool {
         false
     }

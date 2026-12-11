@@ -5481,6 +5481,23 @@ impl<P: Platform> GraphicsDecoder<P> {
                 let Some(ObjHandle::AccelerationStructure(structure)) = self.named(m.as_obj_id) else {
                     return Ok(Err(DecodeError::Malformed));
                 };
+                // RAYTRACING-HOST-EXPERIMENT: vertices the guest wrote in a block this device cannot
+                // read by address (a shared one) go to the platform as their CPU bytes.
+                let vertex_len = (u64::from(m.max_vertex) + 1) * u64::from(m.stride);
+                let vertex_bytes = {
+                    let contents = buffer.contents();
+                    if contents.is_null() || m.vertex_offset + vertex_len > buffer.length() {
+                        None
+                    } else {
+                        // SAFETY: the buffer's mapping outlives the call, and the range lies in it.
+                        Some(unsafe {
+                            std::slice::from_raw_parts(
+                                contents.as_ptr::<u8>().add(m.vertex_offset as usize),
+                                vertex_len as usize,
+                            )
+                        })
+                    }
+                };
                 if !device.build_acceleration_structure(
                     structure,
                     vertices,
@@ -5494,6 +5511,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     m.triangle_count,
                     indices,
                     m.index_type,
+                    vertex_bytes,
                 ) {
                     return Ok(Err(DecodeError::Refused));
                 }

@@ -708,6 +708,26 @@ public:
 	/// A `size` of 0 posts nothing, as Metal makes no structure of no bytes.
 	RgfxCreated createAccelerationStructure(uint64_t size, uint32_t ty);
 
+	/// Builds `as_obj_id` (a bottom level structure) over the triangles the buffer
+	/// `vertex_buffer_obj_id` holds from `vertex_offset`, `stride` bytes between vertices, the
+	/// largest index `max_vertex`, `triangle_count` triangles, indexed through
+	/// `index_buffer_obj_id` from `index_offset` of `index_type` (an `MTLIndexType`: 0
+	/// `UInt16`, 1 `UInt32`), or unindexed where that id is 0. Posts an
+	/// `RGFX_CMD_ACCELERATION_STRUCTURE_BUILD` through the control ring.
+	///
+	/// The host runs the build where the message lands, so the guests' vertices must be in the
+	/// buffer by then: a caller whose triangles a command buffer writes posts it after that
+	/// buffer is under way, not while its blit is still to run.
+	RgfxCreated buildAccelerationStructure(uint64_t as_obj_id, uint64_t vertex_buffer_obj_id,
+	                                       uint64_t vertex_offset, uint64_t index_buffer_obj_id,
+	                                       uint64_t index_offset, uint32_t stride,
+	                                       uint32_t max_vertex, uint32_t triangle_count,
+	                                       uint32_t index_type);
+
+	/// Copies `as_obj_id`'s bytes into `destination_obj_id`, posting an
+	/// `RGFX_CMD_ACCELERATION_STRUCTURE_COPY` through the control ring.
+	RgfxCreated copyAccelerationStructure(uint64_t as_obj_id, uint64_t destination_obj_id);
+
 	// --- state objects --------------------------------------------------------
 
 	/// A sampler state. With an asker set, the device answers the create (SAMPLER_STATE):

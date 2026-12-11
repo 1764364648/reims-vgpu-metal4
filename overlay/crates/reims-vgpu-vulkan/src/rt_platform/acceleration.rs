@@ -490,6 +490,9 @@ impl AccelerationStructure {
         max_vertex: u32,
         triangle_count: u32,
         indices: Option<(u64, u32)>,
+        // RAYTRACING-HOST-EXPERIMENT: the vertices' bytes where the guest keeps them in memory this
+        // device cannot read by address; `None` where the buffer's device copy carries them.
+        vertex_bytes: Option<&[u8]>,
     ) -> bool {
         let raw = device.raw();
         let vk_device = raw.device;
@@ -522,12 +525,30 @@ impl AccelerationStructure {
         // there. Its bytes are copied on the device into a buffer the build may read, and the
         // build reads that one.
         let vertex_len = (u64::from(max_vertex) + 1) * stride;
-        let copy = if source == 0 {
-            None
-        } else {
-            host_buffer(device, vertex_len)
+        // RAYTRACING-HOST-EXPERIMENT: vertices the guest wrote in memory this device cannot read by
+        // address (a shared block's) arrive as their CPU bytes and are written into the host buffer
+        // here. Vertices in a buffer the device holds keep the copy the command buffer makes below.
+        let mut written = false;
+        let copy = match vertex_bytes {
+            Some(bytes) => {
+                let taken = host_buffer(device, vertex_len);
+                if let Some((_, _, _, mapped)) = &taken {
+                    // SAFETY: the buffer's mapping is this call's and at least `vertex_len` bytes.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            bytes.as_ptr(),
+                            *mapped,
+                            bytes.len().min(vertex_len as usize),
+                        );
+                    }
+                    written = true;
+                }
+                taken
+            }
+            None if source == 0 => None,
+            None => host_buffer(device, vertex_len),
         };
-        if source != 0 && copy.is_none() {
+        if !written && source != 0 && copy.is_none() {
             // SAFETY: the pool is this call's and holds the one command buffer made above.
             unsafe { vk_device.destroy_command_pool(pool, None) };
             return false;
@@ -592,8 +613,10 @@ impl AccelerationStructure {
             match vk_device.begin_command_buffer(command, &begin) {
                 Ok(()) => {
                     // RAYTRACING-HOST-EXPERIMENT: the vertices the build reads arrive first,
-                    // in this command buffer, and the build waits on that copy.
-                    if let Some((vertex_copy_handle, _, _, _)) = &copy {
+                    // in this command buffer, and the build waits on that copy. Bytes this call
+                    // wrote into the buffer itself need no copy.
+                    let device_copy = if written { None } else { copy.as_ref() };
+                    if let Some((vertex_copy_handle, _, _, _)) = device_copy {
                         let region = vk::BufferCopy::default()
                             .src_offset(source_offset)
                             .size(vertex_len);

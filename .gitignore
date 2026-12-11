@@ -1,3 +1,4 @@
 *.ppm
 *.qcow2
 reims-vgpu-source-snapshot-*.zip
+reims-graphics.bundle*.zip

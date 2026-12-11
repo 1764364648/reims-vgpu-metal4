@@ -98,3 +98,33 @@ BUILD_PROVEN: hit the triangle at distance ~1
 ```
 
 库产物：`libreims_vgpu.a` 295,267,008 B、`libreims_vgpu.dll` 179,622,400 B、`reims_vgpu.h` 76,896 B；QEMU 重链 255,936,512 B。
+
+## 八、2026-12-12 再取入上游的「Shared 池按客户机 RAM 封顶」
+
+上游 `a6db15eb`（12-08 22:31，`:bug: Bound the guest''s Shared pool by the guest''s RAM`，16 个文件 / +312 −97）解决的问题很具体：池的范围原来是「GPU 所有内存堆加起来」，这台机器上是 **23,843 MiB**；驱动不拒绝，于是 8 GiB 客户机能把宿主内存吃穿（上游在 RTX 2080 上量到 8 GiB 客户机拿到 23.7 GiB host-visible，最后 OOM killer 杀 VM）。改后范围是 `min(堆总和, 客户机 RAM)`，超出的申请按「范围没空间」拒绝，客户机 bundle 退到 nil。
+
+取入方式：`pool.rs`、`pool/takes.rs`、`pool/tests.rs`、`graphics/tests.rs`、`decode/managed.rs`、`decode/fuzz.rs` 六个文件整份取上游版；`graphics.rs` 不能整份覆盖（我们的版本是 `8b6ad7bb`，12-07 17:13），只手工合四处：
+
+1. `pool_range` 增加 `guest_ram: Option<u64>` 参数，`room.sized(heaps, guest_ram)`，告警文案改成「the pool may take」；
+2. `guest_ram` 的计算从 `device_info` 之前挪到 `memory_heaps` 之后（因为池要用）；
+3. 池的启动日志多打印 `at most the guest's N MiB of RAM`；
+4. `Pool::new(range, guest_ram, host, now, source)` 多一个参数。
+
+头文件没动（这次上游只改注释，ABI 一个字节没变），所以 QEMU 侧不需要改。
+
+验证用的是一次 `REIMS_VGPU_LOG=error,reims_vgpu::graphics=info` 的临时启动（日常脚本是 error 级，看不到 info 行），池那行：
+
+```
+pool: 8192 MiB of guest addresses at 0xac0000000, of 742400 MiB the host can give,
+      for the GPU's 23843 MiB of memory heaps, at most the guest's 8192 MiB of RAM;
+      its blocks are the GPU's own memory
+```
+
+池从 23,843 MiB 压到 8,192 MiB。同一台客户机上重编 `mtas_query` 复跑：`HIT_DISTANCE: 1.000`、`HIT_PRIMITIVE: 0`、`BUILD_PROVEN: hit the triangle at distance ~1`，光追没有回退。库 `libreims_vgpu.a` 295,269,924 B、`.dll` 179,615,744 B；QEMU 重链 255,929,856 B。
+
+同批上游提交里**没有取**的，理由记在这里，免得以后重复讨论：
+
+- `128cd597`（Private 溢出按客户机 RAM 封顶）：要动 `rt_platform/device.rs` 与 `DeviceOptions::host_memory_limit`，正好压在光追补丁那条路径上；先看 Shared 封顶后的实际水位再决定。
+- `0e85c35c`（把宿主的拒绝原因传给客户机）：要改 `PAGES_BUFFER_ADDRESS` 的 wire 头文本，QEMU 侧与 option ROM 记录都得跟；单机自用只是缺错误码。
+- `be188d7e`（autorelease 泄漏）、`48634183`（池满时别答错像素）：都是「池满之后行为对不对」，前提是先有池上限，等真撞满再说。
+- `d2794e05`（跨上下文 pin 串味）：要两个客户机进程同时往对方的 Private 块里 pin 才触发；当前验证与日常都是单进程单上下文。

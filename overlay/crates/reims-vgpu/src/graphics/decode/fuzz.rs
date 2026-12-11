@@ -788,7 +788,7 @@ impl FuzzPool {
         };
         let source: Arc<dyn BlockSource> = Arc::new(HostBlocks::new());
         let now = Box::new(|| MonoTime::from_nanos(0));
-        let pool = SharedPool::new(range, host, now, source).expect("a pool");
+        let pool = SharedPool::new(range, None, host, now, source).expect("a pool");
         FuzzPool {
             ledger: pool.ledger(),
             pool,
@@ -1689,8 +1689,6 @@ fn function_handle(obj_id: u64) -> Vec<u8> {
             list: RGFX_LINKED_FUNCTIONS,
             ..RgfxLinkedFunction::default()
         },
-        stage: 0,
-        _pad: 0,
     }
     .as_bytes()
     .to_vec();
@@ -1709,8 +1707,6 @@ fn function_table(obj_id: u64, entries: u64) -> Vec<u8> {
         obj_id,
         pipeline_obj_id: PIPELINE,
         function_count: entries,
-        stage: 0,
-        _pad: 0,
     }
     .as_bytes()
     .to_vec()
@@ -2705,38 +2701,6 @@ fn seeded_render(rng: &mut Rng, tag: u16) -> Vec<u8> {
         }
         .as_bytes()
         .to_vec(),
-        // RAYTRACING-HOST-EXPERIMENT: a structure bound at a raster function's buffer slot, or nil
-        // at it: `setup` makes no structure, so the record names none and the decoder resolves
-        // nil, which is what a draw before any structure's build binds.
-        RGFX_OP_RENDER_SET_ACCELERATION_STRUCTURE => RgfxOpSetAccelerationStructure {
-            as_obj_id: 0,
-            index: index(rng),
-            stage: rng.below(5) as u32,
-            _pad: 0,
-        }
-        .as_bytes()
-        .to_vec(),
-        // C 档: a table at a raster function's buffer slot, or nil at it: `setup` makes no table,
-        // so the record names none and the decoder resolves nil, as a pass binds before any table.
-        RGFX_OP_RENDER_SET_VISIBLE_FUNCTION_TABLE => RgfxOpSetVisibleFunctionTable {
-            table_obj_id: 0,
-            index: index(rng),
-            stage: rng.below(5) as u32,
-            _pad: 0,
-        }
-        .as_bytes()
-        .to_vec(),
-        // C 档: a run of tables from a location on, each named nil here: the tail is `count` bare
-        // obj ids, which the decoder resolves as nil bindings.
-        RGFX_OP_RENDER_SET_VISIBLE_FUNCTION_TABLES => {
-            let head = RgfxOpSetVisibleFunctionTables {
-                location: index(rng),
-                count: 1 + rng.below(4),
-                stage: rng.below(5) as u32,
-                _pad: 0,
-            };
-            records(head.as_bytes(), head.count, || 0u64.as_bytes().to_vec())
-        }
         _ => unreachable!("{tag:#06x} is no render op seeded"),
     }
 }
@@ -3087,14 +3051,6 @@ fn seeded_compute(rng: &mut Rng, tag: u16) -> Vec<u8> {
             let head = RgfxComputeOpSetVisibleFunctionTables { location, length };
             records(head.as_bytes(), length, || TABLE.to_le_bytes().to_vec())
         }
-        // RAYTRACING-HOST-EXPERIMENT: a structure bound at a kernel's buffer slot, or nil at it:
-        // `setup` makes no structure, so the record names none and the decoder resolves nil.
-        RGFX_OP_COMPUTE_SET_ACCELERATION_STRUCTURE => RgfxComputeOpSetAccelerationStructure {
-            acceleration_structure_obj_id: 0,
-            index: index(rng),
-        }
-        .as_bytes()
-        .to_vec(),
         _ => unreachable!("{tag:#06x} is no compute op"),
     }
 }

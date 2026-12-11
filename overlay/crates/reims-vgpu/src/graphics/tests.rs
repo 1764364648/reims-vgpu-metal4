@@ -3453,6 +3453,45 @@ fn a_present_needs_the_surface_s_texture() {
     }
 }
 
+/// A present of a surface whose last texture was destroyed is answered invalid with nothing
+/// shown, as before, and counted ([`PRESENT_SURFACE_NO_TEXTURE`]): once for one, twice for two,
+/// and logged at WARN once a boot, the rest at debug
+#[test]
+fn a_present_of_a_surface_with_no_live_texture_is_counted_and_logged_once() {
+    use crate::platform::counted;
+    use reims_vgpu_vulkan::core::logging;
+
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&lines);
+    assert!(logging::set_hook(
+        log::LevelFilter::Warn,
+        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+    ));
+    let before = counted(PRESENT_SURFACE_NO_TEXTURE);
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, _platform) = headless_on(&raised);
+    let (mut guest, _ring) = surface_and_queue(&device);
+    guest.send(&device, object_destroy(obj(1, 3)));
+    for n in 1..=2 {
+        guest.send(&device, present_surface(0x77));
+        let seqno = guest.seqno;
+        assert_eq!(answer_of(&mut guest, seqno), RGFX_STATUS_INVALID_ARGUMENT);
+        assert_eq!(shown_width(&device), None);
+        assert_eq!(
+            counted(PRESENT_SURFACE_NO_TEXTURE) - before,
+            n,
+            "present {n} of a surface with no live texture"
+        );
+    }
+    logging::clear_hook();
+    let said = (lines.lock().iter())
+        .filter(|line| line.contains(PRESENT_SURFACE_NO_TEXTURE))
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("IOSurface 119 on display 0"), "{said:?}");
+}
+
 /// A headless device, with no window to draw its presents, answers each at its show and logs its
 /// timing line there, at debug, as a window's device logs it at a refresh. Its display does not
 /// refresh during the test ([`headless_unrefreshed`]): a refresh between the present's take and
@@ -15545,6 +15584,51 @@ fn the_pool_s_range_is_the_gpu_s_memory_heaps_at_most_the_addresses_given() {
     );
     let raised = Arc::new(AtomicU32::new(0));
     assert_eq!(headless(&raised).pool_range(), None);
+}
+
+/// The pool's range holds the GPU's memory heaps at most the guest's RAM that the config's memory
+/// map holds, rounded up to 2 MiB: the 1 MiB of RAM the fake GPU's guest has, not its 24 GiB of
+/// heaps
+#[test]
+fn the_pool_s_range_is_the_gpu_s_memory_heaps_at_most_the_guest_s_ram() {
+    use reims_vgpu_vulkan::core::testkit::GuestRam;
+
+    const BASE: u64 = 52 << 30;
+    let platform = Arc::new(FakePlatform::new());
+    let ram = GuestRam::with_range(0x10_0000, 0x10_0000).unwrap();
+    platform.fake_vm().adopt(&ram);
+    let mut map = crate::MemoryMap::new();
+    for r in ram.ranges() {
+        // SAFETY: the fake RAM stays mapped while the test, which holds it, runs.
+        unsafe {
+            map.push(
+                r.physical_address,
+                r.physical().physical_length,
+                r.host().as_ptr(),
+            );
+        }
+    }
+    let config = GraphicsConfig {
+        callbacks: GraphicsCallbacks {
+            pool_add: Some(Arc::new(|_, _, _| {})),
+            pool_remove: Some(Arc::new(|_, _| {})),
+            ..GraphicsCallbacks::default()
+        },
+        memory_map: Some(map),
+        pool: Some(PoolConfig {
+            physical_address: BASE,
+            physical_length: 43 << 30,
+        }),
+        ..GraphicsConfig::default()
+    };
+    let device = GraphicsDevice::with_platform(platform, config).unwrap();
+    assert_eq!(
+        device.pool_range(),
+        Some(PoolConfig {
+            physical_address: BASE,
+            physical_length: 2 << 20,
+        })
+    );
 }
 
 /// A device with no Shared pool writes one warning at its start that says why, whatever kept it

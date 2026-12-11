@@ -1,4 +1,4 @@
-# reims-vgpu：在 Windows 上跑 Metal，以及我们改了哪些文件
+﻿# reims-vgpu：在 Windows 上跑 Metal，以及我们改了哪些文件
 
 [reims-vgpu](https://github.com/steelbrain/reims-vgpu) 是一个虚拟 GPU：它借助宿主 GPU 的 Vulkan 驱动，加上一套自己的 macOS 驱动，让 QEMU 里的 x86-64 macOS 拿到硬件加速图形。
 
@@ -48,7 +48,7 @@
 
 ## 怎么用这份 overlay
 
-`overlay/` 的目录结构与上游树一一对应，收录 89 个文件、7.64 MB，都是我们改过的，或者 2026-12-12 从上游取入的（见 `docs/build.md` 第七节）。把它覆盖到上游的检出目录上，再按上游 README 的说法编译。
+`overlay/` 的目录结构与上游树一一对应，收录 93 个文件、8.02 MB，都是我们改过的，或者 2026-12-12 从上游取入的（见 `docs/build.md` 第七节）。把它覆盖到上游的检出目录上，再按上游 README 的说法编译。
 
 ```sh
 git clone https://github.com/steelbrain/reims-vgpu
@@ -80,7 +80,7 @@ robocopy D:\path\to\this\repo\overlay . /E
 
 ### 这份清单是怎么来的
 
-这份树是 2026-12-08 凌晨 02:xx 解包的（有 1,973 个文件带这个时间戳）。修改时间晚于那个时刻的，就是之后被动过的：当时是 40 个，其中 `dist3.log` 是一份散落的编译日志，没有收进来。后来光追那一轮又动了几个文件，2026-12-12 取入上游窗口比例与图标模块时又加了 44 个文件的副本，overlay 现在共 89 个（7.64 MB）。**修改时间只能证明文件被写入过，不能证明它与上游内容不同。** 按 overlay 整份覆盖是安全的——没改的文件复制回去也一模一样；但要按 hunk 做 diff，得先有同一 commit 的上游树，这个我们没做。
+这份树是 2026-12-08 凌晨 02:xx 解包的（有 1,973 个文件带这个时间戳）。修改时间晚于那个时刻的，就是之后被动过的：当时是 40 个，其中 `dist3.log` 是一份散落的编译日志，没有收进来。后来光追那一轮又动了几个文件，2026-12-12 取入上游窗口比例与图标模块时又加了 44 个文件的副本，overlay 现在共 93 个（8.02 MB）。**修改时间只能证明文件被写入过，不能证明它与上游内容不同。** 按 overlay 整份覆盖是安全的——没改的文件复制回去也一模一样；但要按 hunk 做 diff，得先有同一 commit 的上游树，这个我们没做。
 
 ## 构建产物（Release 附件）
 
@@ -88,19 +88,19 @@ robocopy D:\path\to\this\repo\overlay . /E
 
 | 附件 | 大小 | 是什么 |
 | --- | --- | --- |
-| `qemu-system-x86_64.exe` | 255,936,512 B | 用本仓库编译出的 `libreims_vgpu.a` 重链的 QEMU（`--target-list=x86_64-softmmu`、`--disable-werror`）。这台机器上就是拿它跑起来的，光追命中那组结果出自它。2026-12-12 02:36 重链，含上游窗口比例实现。 |
+| `qemu-system-x86_64.exe` | 255,929,856 B | 用本仓库编译出的 `libreims_vgpu.a` 重链的 QEMU（`--target-list=x86_64-softmmu`、`--disable-werror`）。这台机器上就是拿它跑起来的，光追命中那组结果出自它。2026-12-12 02:45 重链，含上游窗口比例实现与 Shared 池封顶。 |
 | `reims-graphics.bundle.zip` | 877,159 B（解包 2,477,744 B） | 客户机侧 Metal 驱动包，未签名，装到 `CoreTypes.bundle/Contents/Library/ai.aneesiqbal.reims-graphics/reims-graphics.bundle`。 |
-| `libreims_vgpu.a`（未附） | 295,267,008 B | 静态库，重链 QEMU 需要它，加 `lib/pkgconfig/reims-vgpu.pc` 与 `include/reims_vgpu.h`（76,896 B）。按 `docs/build.md` 自行编译即可，需要的话再补传。 |
-| `libreims_vgpu.dll`（未附） | 179,622,400 B | 同一份代码的 DLL 形态，宿主进程内直连时用。同上，自行编译或补传。 |
+| `libreims_vgpu.a`（未附） | 295,269,924 B | 静态库，重链 QEMU 需要它，加 `lib/pkgconfig/reims-vgpu.pc` 与 `include/reims_vgpu.h`（76,896 B）。按 `docs/build.md` 自行编译即可，需要的话再补传。 |
+| `libreims_vgpu.dll`（未附） | 179,615,744 B | 同一份代码的 DLL 形态，宿主进程内直连时用。同上，自行编译或补传。 |
 | `reims-vgpu-source-snapshot-20261208.zip` | 20,549,351 B（解包 56 MB） | 编出上面这批东西的整棵源码树快照，2,017 个文件，去掉构建目录。GPL 的源码义务由它履行。 |
 
 **对应源码在哪（这条改过，因为查下来发现原来的说法不成立）**：一开始以为产物 = 上游某次 master 提交 + `overlay/`。2026-12-12 拉下上游仓库逐文件比对，这个说法被推翻：
 
 - 上游 HEAD 当时是 `e9ac43bc`（12-11）。以它为基线，我们的树在源码范围内有 **201 个文件内容不同、24 个上游有而我们没有**。
-- 而 `overlay/` 收了 **89 个文件**：48 个来自光追那一轮（其中 47 个与上游不同、1 个与上游一模一样），另外 41 个是 2026-12-12 从上游 `de3b20bd` 取入的窗口比例实现及配套图标模块（含 3 张 png）。剩下的约 150 个差异文件不是我们改的，是那棵树本身就和当前上游不同版。
+- 而 `overlay/` 收了 **93 个文件**：48 个来自光追那一轮（其中 47 个与上游不同、1 个与上游一模一样），其余 45 个是 2026-12-12 从上游分两批取入的（`de3b20bd` 的窗口比例实现与配套图标模块 41 个，`a6db15eb` 的 Shared 池按客户机 RAM 封顶那一批，含 `pool.rs`、`pool/takes.rs`、`pool/tests.rs`）。剩下的约 150 个差异文件不是我们改的，是那棵树本身就和当前上游不同版。
 - 又拿 12-06 到 12-09 之间的 323 个上游提交逐个比，差异条目最少的一次仍有 225 条（202 改 + 23 删）。**没有一个上游提交能复原这棵树。**
 
-所以这几个二进制对应的是一棵 **2026-12-08 02:xx 解包的源码树 + 当前 `overlay/`（89 个文件）**，它不等于上游任何一个提交，也就不写「上游 X 提交 + overlay」这种漂亮话。对应源码以 Release 附件 `reims-vgpu-source-snapshot-20261208.zip` 为准：2,017 个文件、56 MB，去掉 `vendor/`、`target/`、`build/` 这些构建目录，其余原样打包，把它解开、再把 `overlay/` 整份覆盖上去，编出来的就是这几个二进制。怎么编见 [docs/build.md](docs/build.md)。
+所以这几个二进制对应的是一棵 **2026-12-08 02:xx 解包的源码树 + 当前 `overlay/`（93 个文件）**，它不等于上游任何一个提交，也就不写「上游 X 提交 + overlay」这种漂亮话。对应源码以 Release 附件 `reims-vgpu-source-snapshot-20261208.zip` 为准：2,017 个文件、56 MB，去掉 `vendor/`、`target/`、`build/` 这些构建目录，其余原样打包，把它解开、再把 `overlay/` 整份覆盖上去，编出来的就是这几个二进制。怎么编见 [docs/build.md](docs/build.md)。
 
 QEMU 侧不受这个影响，能钉死：基线 `c143c2f437a0c6388bc90091aab8518624ec1b9f`，且本仓库**没有改 QEMU 源码一个字**（`git status --porcelain` 只有 `?? build-reims/`，`git diff HEAD --stat` 为空），QEMU 补上游源码即可。
 

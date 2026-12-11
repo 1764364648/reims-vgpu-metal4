@@ -43,7 +43,7 @@ if (static_cast<int64_t>(gpuFamily) == 5002) {
 
 包（bundle）里仍然拒绝的部分，走 `metal4Refusal()`——`MTLDeviceErrorDomain`、code 1（`MTLDeviceErrorNotSupported`），文案 "Device does not support Metal 4."：
 
-- 光线追踪
+- 光线追踪的构建编码器（`accelerationStructureCommandEncoder`；创建入口与 `MTLAccelerationStructure` 对象类已实现）
 - 函数指针
 - 布局对象形式的参数缓冲（`kArgumentLayouts`）
 

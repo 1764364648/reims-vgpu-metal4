@@ -117,19 +117,8 @@ static MTLRenderPassDescriptor *RgfxClassicPass(MTL4RenderPassDescriptor *descri
 @implementation RgfxMetalDevice (Unsupported)
 
 // --- ray tracing ---------------------------------------------------------------------
-
-- (id<MTLAccelerationStructure>)newAccelerationStructureWithSize:(NSUInteger)size
-{
-	RGFX_UNSUPPORTED(kRayTracing);
-	return nil;
-}
-
-- (id<MTLAccelerationStructure>)newAccelerationStructureWithDescriptor:
-    (MTLAccelerationStructureDescriptor *)descriptor
-{
-	RGFX_UNSUPPORTED(kRayTracing);
-	return nil;
-}
+// The acceleration structures a device and a heap make are RgfxMetalDevice (AccelerationStructure)'s
+// and RgfxHeap's (RAYTRACING-HOST-EXPERIMENT); intersection function tables answer nil here.
 
 // --- function pointers and dynamic libraries ------------------------------------------
 
@@ -298,37 +287,10 @@ static MTLRenderPassDescriptor *RgfxClassicPass(MTL4RenderPassDescriptor *descri
 // each answers as the bundle's other unsupported members do. tests/inherited_tests.mm keeps every
 // base-class creator either answered by the device or in its list of those left to the base.
 
-// Ray tracing: acceleration structures over a buffer (`@32@0:8@16Q24`, `@40@0:8@16Q24Q32`), of a
-// size at a resource index (`@32@0:8Q16Q24`) or with a descriptor (`@32@0:8Q16@24`), and
-// intersection function tables (`@24@0:8@16`).
-- (id<MTLAccelerationStructure>)newAccelerationStructureWithBuffer:(id<MTLBuffer>)buffer
-                                                            offset:(NSUInteger)offset
-{
-	RGFX_UNSUPPORTED(kRayTracing);
-	return nil;
-}
-
-- (id<MTLAccelerationStructure>)newAccelerationStructureWithBuffer:(id<MTLBuffer>)buffer
-                                                            offset:(NSUInteger)offset
-                                                     resourceIndex:(NSUInteger)resourceIndex
-{
-	RGFX_UNSUPPORTED(kRayTracing);
-	return nil;
-}
-
-- (id<MTLAccelerationStructure>)newAccelerationStructureWithSize:(NSUInteger)size
-                                                   resourceIndex:(NSUInteger)resourceIndex
-{
-	RGFX_UNSUPPORTED(kRayTracing);
-	return nil;
-}
-
-- (id<MTLAccelerationStructure>)newAccelerationStructureWithSize:(NSUInteger)size
-                                                  withDescriptor:(id)descriptor
-{
-	RGFX_UNSUPPORTED(kRayTracing);
-	return nil;
-}
+// Ray tracing: a structure over a buffer (`@32@0:8@16Q24`, `@40@0:8@16Q24Q32`) answers nil in
+// RgfxMetalDevice (AccelerationStructure), which the wire has no form for; the ones of a size at a
+// resource index (`@32@0:8Q16Q24`) or with a descriptor (`@32@0:8Q16@24`) are that category's too;
+// intersection function tables (`@24@0:8@16`) answer nil here.
 
 - (id<MTLIntersectionFunctionTable>)newIntersectionFunctionTableWithDescriptor:(id)descriptor
 {

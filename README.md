@@ -29,17 +29,17 @@
 
 1. `crates/reims-vgpu/src/graphics/device_info.rs` 的 `lane()`：标记 `METAL4-HOST-EXPERIMENT`——宿主的家族表对 5002 回答"支持"。
 2. `guest/bundle/src/RgfxMetalDevice.mm` 的 `-supportsFamily:`：标记 `METAL4-EXPERIMENT`——在查表之前，遇到 5002 直接 `return YES`。
-3. `guest/bundle/src/RgfxMetalDevice+Unsupported.mm`——把 `MTL4` 的几个类（`MTL4CommandAllocator`、`MTL4CommandBuffer`、`MTL4CommandQueue`、`MTL4ArgumentTable`、`MTL4ComputeCommandEncoder`、`MTL4RenderCommandEncoder`）实现到经典编码器和线上的协议之上；光线追踪、函数指针、参数布局仍然拒绝。
+3. `guest/bundle/src/RgfxMetalDevice+Unsupported.mm`——把 `MTL4` 的几个类（`MTL4CommandAllocator`、`MTL4CommandBuffer`、`MTL4CommandQueue`、`MTL4ArgumentTable`、`MTL4ComputeCommandEncoder`、`MTL4RenderCommandEncoder`）实现到经典编码器和线上的协议之上；函数指针、参数布局仍然拒绝；光线追踪的创建入口已经接上（见下文）。
 
 想保持 Metal 3，复制 overlay 时跳过这三个文件即可。
 
 哪些 `MTL4` 类是**真实现**（六个：分配器、命令缓冲、队列、参数表、计算编码器、渲染编码器），哪些入口**直接拒绝**（编译器、归档、计数器、动态库、参数布局、tensor 等），哪些是**接受但不做事**的空实现，以及每条卡在线上协议、宿主后端还是 Apple 私有对象的哪一层：**逐条写在 [docs/metal4-unimplemented.md](docs/metal4-unimplemented.md) 里**。
 
-光线追踪单独说：宿主 Vulkan 后端（新增 `rt_platform/acceleration.rs`）、四条线命令（0x21f–0x222）、宿主解码、客户机绑定（compute 8224、render 4191）都已经做完；只差客户机侧一个 `MTLAccelerationStructure` 对象类与 build 编码器，创建入口才不是 nil。细节见同一份文档「光线追踪」一节。
+光线追踪单独说（2026-12-12 更新）：宿主 Vulkan 后端（新增 `rt_platform/acceleration.rs`）、四条线命令（0x21f–0x222）、宿主解码、客户机绑定（compute 8224、render 4191）、客户机 `MTLAccelerationStructure` 对象类与 4 个创建入口**都已完成**，并在 macOS 26.7.3 客户机里 `make bundle` 编译通过（0 错误，产物 2,350,536 字节，导出 `_OBJC_CLASS_$_RgfxAccelerationStructure`）。还缺的是构建这一段：`accelerationStructureCommandEncoder` 仍返回 nil，因为 BUILD 现在是控制环上的立即消息、不是命令流 op，直接发会在填顶点的 blit 之前就构建。细节与证据见 [docs/metal4-unimplemented.md](docs/metal4-unimplemented.md) 的「光线追踪」一节。
 
 ## 怎么用这份 overlay
 
-`overlay/` 的目录结构与上游树一一对应，收录 39 个文件、4.06MB，都是我们改过的。把它覆盖到上游的检出目录上，再按上游 README 的说法编译。
+`overlay/` 的目录结构与上游树一一对应，收录 45 个文件、4.20MB，都是我们改过的。把它覆盖到上游的检出目录上，再按上游 README 的说法编译。
 
 ```sh
 git clone https://github.com/steelbrain/reims-vgpu

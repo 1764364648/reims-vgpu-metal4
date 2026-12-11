@@ -73,6 +73,30 @@ Metal 4 的 `MTL4` 对象里，我们实现了这六个，它们都工作在同�
 - 产物符号：`nm -gU` 有 `_OBJC_CLASS_$_RgfxAccelerationStructure`、`_OBJC_METACLASS_$_RgfxAccelerationStructure`、`__ZN14RgfxSerializer27createAccelerationStructureEyj`；`strings` 里有类名和 5 个 `newAccelerationStructureWithSize…` selector。
 - 首轮唯一的报错是 `RgfxAccelerationStructure.mm` 用了 `rgfxLogFirst` 却没 include `RgfxLogOnce.hpp`，补 include 后 0 错误。
 
+**运行时验证（真机，新驱动装进系统加载路径后跑）：**
+
+测试程序 `mtas_create.m`（`MTLCreateSystemDefaultDevice()` → 建结构 → 问尺寸 → 问编码器），第二轮产物（2,355,288 字节，00:48）装到
+`/System/Volumes/Data/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/ai.aneesiqbal.reims-graphics/reims-graphics.bundle/Contents/MacOS/reims-graphics`
+（`/Library/GPUBundles/reims-graphics.bundle` 就指这里），跑出来：
+
+```
+DEVICE: AMD - GeForce RTX 5060 Ti
+CREATE_BY_SIZE: NON_NIL size=4096
+SIZES(1000 tri): as=167936 build=229376 refit=229376
+CREATE_BY_DESC: NON_NIL size=167936
+HEAP_ALIGN: size=4096 align=4096
+ASC_ENCODER_SELECTOR: PRESENT
+ASC_ENCODER: NIL
+退出码=0
+```
+
+三条结论：创建真的落地了（客户机这段逻辑在宿主拒绝或状态非 OK 时返回 nil，这里返回的是 `NON_NIL`，说明 CREATE 走完了线、宿主回了 OK）；按 1000 个三角形估出 167,936 / 229,376 字节，与 160 B、224 B 的估计 + 4 KiB 页对齐一致；编码器 selector 存在、返回 nil，不再抛 unrecognized selector。
+
+这轮真机跑还暴露并修掉两个问题（都算实现的一部分）：
+
+1. 尺寸估计原先只读描述符自己的 `triangleCount`，读 `MTLPrimitiveAccelerationStructureDescriptor`（几何放在 `geometryDescriptors` 数组里）时拿到 0，于是 1000 个三角形只报 4096 字节——会欠分配。现在按 `geometryDescriptors` 求和，实例描述符按 `instanceCount` 计（每个实例按一个单位估，偏大）。
+2. `accelerationStructureCommandEncoder` / `…WithDescriptor:` 在驱动里**根本没有实现**，App 一调就是 `unrecognized selector` 崩溃。现在补上这两个 selector，返回 nil 并记一条日志（真实的 build 编码器要等下一节那条协议改动）。
+
 **还没做的部分：**
 
 | 缺口 | 现状 | 卡在哪 |

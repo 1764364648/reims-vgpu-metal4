@@ -50,15 +50,38 @@ static NSUInteger RgfxAccelerationStructurePages(NSUInteger bytes)
 	return (bytes + kRgfxAccelerationStructurePage - 1) & ~(kRgfxAccelerationStructurePage - 1);
 }
 
-// The triangles `descriptor` describes: a triangle geometry descriptor's `triangleCount`, 0 for one
-// that answers no count (an instance descriptor, or a geometry not yet filled in). It answers an
-// NSUInteger, so it is taken through its own signature rather than performSelector's id.
+// The triangles `descriptor` describes: a triangle geometry descriptor's `triangleCount`, the sum
+// over a descriptor's `geometryDescriptors`, and an instance descriptor's `instanceCount` (each
+// instance sized as one unit, an over-estimate the host's buffers can afford), 0 for one that
+// answers no count. Counts are NSUInteger, so each is taken through its own signature rather than
+// performSelector's id.
 static NSUInteger RgfxAccelerationStructureTriangles(id descriptor)
 {
-	if (descriptor != nil && [descriptor respondsToSelector:@selector(triangleCount)]) {
+	if (descriptor == nil)
+		return 0;
+	if ([descriptor respondsToSelector:@selector(triangleCount)]) {
 		typedef NSUInteger (*CountFn)(id, SEL);
 		CountFn fn = reinterpret_cast<CountFn>([descriptor methodForSelector:@selector(triangleCount)]);
-		return fn(descriptor, @selector(triangleCount));
+		const NSUInteger count = fn(descriptor, @selector(triangleCount));
+		if (count != 0)
+			return count;
+	}
+	if ([descriptor respondsToSelector:@selector(geometryDescriptors)]) {
+		typedef id (*ArrayFn)(id, SEL);
+		ArrayFn fn =
+		    reinterpret_cast<ArrayFn>([descriptor methodForSelector:@selector(geometryDescriptors)]);
+		id geometries = fn(descriptor, @selector(geometryDescriptors));
+		if ([geometries isKindOfClass:[NSArray class]]) {
+			NSUInteger total = 0;
+			for (id geometry in (NSArray *)geometries)
+				total += RgfxAccelerationStructureTriangles(geometry);
+			return total;
+		}
+	}
+	if ([descriptor respondsToSelector:@selector(instanceCount)]) {
+		typedef NSUInteger (*CountFn)(id, SEL);
+		CountFn fn = reinterpret_cast<CountFn>([descriptor methodForSelector:@selector(instanceCount)]);
+		return fn(descriptor, @selector(instanceCount));
 	}
 	return 0;
 }

@@ -33,7 +33,7 @@
 
 想保持 Metal 3，复制 overlay 时跳过这三个文件即可。
 
-哪些 `MTL4` 类是**真实现**（六个：分配器、命令缓冲、队列、参数表、计算编码器、渲染编码器），哪些入口**直接拒绝**（编译器、归档、计数器、动态库、参数布局、tensor 等），哪些是**接受但不做事**的空实现，以及每条卡在线上协议、宿主后端还是 Apple 私有对象的哪一层：**逐条写在 [docs/metal4-unimplemented.md](docs/metal4-unimplemented.md) 里**。
+哪些 `MTL4` 类是**真实现**（六个：分配器、命令缓冲、队列、参数表、计算编码器、渲染编码器），哪些入口**直接拒绝**（编译器、归档、计数器、参数布局、tensor 等；动态库是例外——`newDynamicLibrary:error:` 与 `newDynamicLibraryWithURL:error:` 是真实现，宿主报了 `RGFX_FEATURE_DYNAMIC_LIBRARIES` 才通），哪些是**接受但不做事**的空实现，以及每条卡在线上协议、宿主后端还是 Apple 私有对象的哪一层：**逐条写在 [docs/metal4-unimplemented.md](docs/metal4-unimplemented.md) 里**。
 
 光线追踪单独说（2026-12-12 更新）：这一条已经从「只有创建」推进到**真命中**，整条链路都通了。
 

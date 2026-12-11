@@ -118,9 +118,17 @@ ASC_ENCODER: NIL
 
 - `functionHandleWithBinaryFunction:` → nil。线上的经典 function handle 命令（0x236）是有的，缺的是 `MTL4BinaryFunction` 这个对象本身：没有编译、没有序列化，handle 无从谈起。
 
-### 动态库
+### 动态库：两条真实现，四条拒绝
 
-`newDynamicLibrary:computeDescriptor:error:`、`newDynamicLibraryWithDescriptor:error:`、`newDynamicLibraryFromURL:error:`、`newDynamicLibraryWithURL:options:error:` → nil，`MTLDynamicLibraryDomain` / `MTLDynamicLibraryErrorUnsupported`。动态库要求把编译产物当资源加载并重定位，线上没有这一层。
+这条原稿写成「全部 nil、线上没有这一层」，与源码不符，2026-12-12 核对后改成：
+
+| 入口 | 实际 | 依据 |
+| --- | --- | --- |
+| `newDynamicLibrary:error:` | **真实现**：要求 `MTLLibrary.type == MTLLibraryTypeDynamic`，走 `RgfxDynamicLibrary` + `createDynamicLibrary`，宿主回 OK 才返回对象；非 dynamic 的回 `MTLBinaryArchiveDomain` 5（x86 Mac 上量到的同一句话） | `RgfxMetalDevice+Pipelines.mm:680`；`RgfxSerializer.cpp:1530`；`wire.rs:1478` 的 `RGFX_CMD_DYNAMIC_LIBRARY_CREATE = 0x239` |
+| `newDynamicLibraryWithURL:error:` | **真实现**：读文件里的 `.metallib`，按 x86 Mac 的答案报错（nil URL、读不到文件、AIR slice 缺失、类型不是 dynamic） | 同文件 725 行起 |
+| `newDynamicLibrary:computeDescriptor:error:`、`newDynamicLibraryWithDescriptor:error:`、`newDynamicLibraryFromURL:error:`、`newDynamicLibraryWithURL:options:error:` | 仍 nil，`MTLDynamicLibraryDomain` / `MTLDynamicLibraryErrorUnsupported` | `RgfxMetalDevice+Unsupported.mm:303–334` |
+
+能不能用还取决于宿主：能力位 `RGFX_FEATURE_DYNAMIC_LIBRARIES` 没置时，`setCarriesDynamicLibraries(false)`，前两条也直接回 unsupported（`RgfxMetalDevice.mm:1356`）。所以准确说法是「协议与客人侧都有，宿主报了这个能力才通」。
 
 ### 参数布局对象
 
@@ -141,20 +149,22 @@ ASC_ENCODER: NIL
 | `MTL4Queue` 的 `signalDrawable:` / `waitForDrawable:` | 记 unsupported | 呈现仍走经典 drawable，Metal 4 队列没有映示语义 |
 | `MTL4Queue` 的 `updateTextureMappings:` / `copyTextureMappings…` / `updateBufferMappings:` / `copyBufferMappings…` | 记 unsupported | 稀疏页映射没有线上命令 |
 
-## 三、接受但不做事：静默 no-op
+## 三、接受但降级，以及两处原先被误标成 no-op 的实现
 
-这几个入口不报错、不干预，调用方会以为生效了：
+这三条不报错，但确实少做了一部分，调用方容易以为全生效：
 
 | 入口 | 实际 |
 | --- | --- |
-| `MTL4CommandBuffer.useResidencySet:` / `useResidencySets:count:` | 空实现。资源常驻由宿主统一管，线上没有驻留集命令（wire 里 `RESIDENCY` 只有 buffer 的 escape 标记） |
-| `MTL4Queue.addResidencySet:` / `addResidencySets:count:` / `removeResidencySet:` / `removeResidencySets:count:` | 空实现，同上 |
-| `MTL4CommandBuffer` 的 `pushDebugGroup:` / `popDebugGroup` | 透传给经典 buffer（这一条是真的生效） |
-| `RgfxMTL4ComputeEncoder.setImageblockWidth:height:` | 空实现：经典 compute 编码器没有 imageblock 概念 |
-| `setAddress:attributeStride:atIndex:` | 记下地址，stride 丢弃：经典逐槽绑定没有 stride 参数 |
-| `renderCommandEncoderWithDescriptor:options:` | options 丢弃：Metal 4 的并行/挂起分割在经典线上不存在，两个编码器各自独立录制 |
+| `setAddress:attributeStride:atIndex:` | 记下地址、`stride` 丢弃（`RgfxMTL4ArgumentTable` 只存地址字典，`RgfxMetalDevice+Unsupported.mm:838–844`） |
+| `renderCommandEncoderWithDescriptor:options:` | 编码器真建（转给无 options 的那个），options 丢弃：Metal 4 的并行/挂起分割在经典线上不存在（`Unsupported.mm:550`） |
+| `MTL4CommandBuffer.useResidencySet:` / `useResidencySets:count:`、`MTL4Queue` 的 add/remove residency | 客人侧**真跟踪**：`RgfxResidencySet` 类实现了（`RgfxResidencySet.mm:57`），`RGFX_RESIDENCY_SETS_ON_X86 = 1`（`RgfxResidencySet.h:62`），按 NSCountedSet 记使用次数、按提交顺序记 allocations、提交时命名 IOSurface；线上不发驻留命令，是因为宿主本来就让这些分配从创建到释放一直常驻，语义已经成立 |
 
-如果哪天发现某个 App 在 Metal 4 下行为怪异，先查这张表：它可能就是走了"接受但不做事"的路径。
+**两处原稿写错、已纠正的实现（不是 no-op）：**
+
+- `RgfxMTL4ComputeEncoder.setImageblockWidth:height:`：原稿写"空实现：经典 compute 编码器没有 imageblock 概念"。实际编码成 `RGFX_OP_COMPUTE_SET_IMAGEBLOCK_WIDTH`（`RgfxEncoder.cpp` 的 `computeSetImageblockWidth`），宿主解码成 `ComputeCmd::SetImageblockWidth`，Vulkan 后端真的调 `e.set_imageblock_size(width, height)`（`rt_platform/compute.rs:363`）。
+- `MTL4CommandBuffer` 的 `pushDebugGroup:` / `popDebugGroup`：透传给经典 buffer，本来就是真生效（原稿也这么写，保留）。
+
+如果哪天发现某个 App 在 Metal 4 下行为怪异，先查这张表：它可能就是走了"接受但降级"的路径。
 
 ## 四、为什么这些做不了：五条根因
 

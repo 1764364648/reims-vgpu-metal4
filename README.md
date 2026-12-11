@@ -13,12 +13,23 @@ The project is upstream's. Read, install and file issues there:
 
 x86-64 macOS 26.7.3 (25G342), `iMac20,1`, 6 vCPU of an AMD Ryzen 5 9600X, 8GB, guest
 GPU reported as `AMD - GeForce RTX 5060 Ti`, `Metal Support: Metal 4`, WHPX on
-Windows 11. Geekbench 6.5.0, **Metal** compute:
+Windows 11. Geekbench 7, **Metal** compute:
 
-| run | score | result page |
-| --- | --- | --- |
-| 1, dirty host | 109,598 | <https://browser.geekbench.com/v6/compute/7011772> |
-| 2, host rebooted, only the VM running | **133,342** | <https://browser.geekbench.com/v6/compute/7011889> |
+| run | score |
+| --- | --- |
+| baseline, this build | 113,939 |
+| configuration final | 114,914 |
+| same build, same day, no core pinning | **117,956 — the highest measured here** |
+| all processes pinned to cores 0x555 | 101,215 (−14.2%, reverted) |
+
+The first baseline run has a public result page:
+<https://browser.geekbench.com/v7/gpu/488899>.
+
+**Only Geekbench 7 is quoted.** Geekbench 6.5.0 was run the day before and gave
+109,598 on a loaded host and 133,342 after a reboot — a 21.7% difference with no
+code change in between. That is the host's state, not a result anyone can
+reproduce, so those two numbers stay in `results.md` as a record and are not the
+number this repository asks you to trust.
 
 Numbers, per-field platform data, the Apple-side comparison and what must not be
 compared across Geekbench versions: [docs/benchmarks-windows/results.md](docs/benchmarks-windows/results.md).
@@ -113,8 +124,8 @@ posted coordinates the guest's own.
 
 - `vendor/qemu` is not here; it is upstream's submodule.
 - Not committed anywhere: the macOS disk image, the QEMU build, any toolchain.
-- One host, one GPU, one macOS build. Two runs, and the difference between them
-  is the host's state, not a code change.
+- One host, one GPU, one macOS build. Every number here was measured on this
+  machine; the spreads reported are run-to-run on it, not cross-machine.
 - Geekbench 6 and Geekbench 7 scores are not comparable; see the results page.
 
 ## License

@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use reims_vgpu::{
     GraphicsCallbacks, GraphicsConfig, GraphicsDevice, GraphicsRaiseFn, GuestArch, PoolAddFn,
-    PoolConfig, PoolRemoveFn, RawDoorbell,
+    PoolConfig, PoolRemoveFn, RawDoorbell, ScanoutWrittenFn,
 };
 #[cfg(not(windows))]
 use reims_vgpu::{GraphicsRouteDoorbellFn, GraphicsRouteDoorbellPageFn};
@@ -264,13 +264,15 @@ pub type RvgGraphicsPoolAddFn = Option<
 /// closed the pool, at its start; a call the pool thread began before that may still be running,
 /// and the release waits for it. The host removes every piece it added before it releases the
 /// device. May call: nothing of the library's. Needed with a pool.
-pub type RvgGraphicsScanoutWrittenFn = unsafe extern "C" fn(
-    ctx: *mut c_void,
-    display: u32,
-    bar: u32,
-    offset: u64,
-    length: u64,
-) -> bool;
+pub type RvgGraphicsScanoutWrittenFn = Option<
+    unsafe extern "C" fn(
+        ctx: *mut c_void,
+        display: u32,
+        bar: u32,
+        offset: u64,
+        length: u64,
+    ) -> bool,
+>;
 
 pub type RvgGraphicsPoolRemoveFn =
     Option<unsafe extern "C-unwind" fn(ctx: *mut c_void, physical_address: u64, length: u64)>;
@@ -718,6 +720,7 @@ unsafe fn create(
             route_doorbell_page,
             pool_add: pool_add(&table, callbacks.pool_add),
             pool_remove: pool_remove(&table, callbacks.pool_remove),
+            scanout_written: scanout_written(&table, callbacks.scanout_written),
         },
         window: window.is_some().then(|| window_configs.next()).flatten(),
         display_count: c.display_count,
@@ -769,6 +772,35 @@ fn pool_remove(table: &Arc<Table>, f: RvgGraphicsPoolRemoveFn) -> Option<PoolRem
         });
     });
     Some(remove)
+}
+
+/// The host's scanout_written, called with the table's ctx: a span at a region offset from
+/// `RGFX_SCANOUTS_OFFSET` lies in BAR 5 (RVG_GRAPHICS_PCI_BAR_SCANOUTS), named by its offset
+/// there; any other in BAR 2 (RVG_GRAPHICS_PCI_BAR_REGION). A watch's end is BAR 0, offset 0 and
+/// length 0.
+fn scanout_written(table: &Arc<Table>, f: RvgGraphicsScanoutWrittenFn) -> Option<ScanoutWrittenFn> {
+    let f = f?;
+    let t = table.clone();
+    let written: ScanoutWrittenFn = Arc::new(move |display, span| {
+        let (bar, offset, length) = scanout_bar(span);
+        // SAFETY: the host's function over its ctx.
+        ffi::host_call("scanout_written", || unsafe {
+            f(t.ctx(), display, bar, offset, length)
+        })
+    });
+    Some(written)
+}
+
+/// The BAR, the offset in it and the length scanout_written names a span at a region offset by,
+/// as [`scanout_written`] says; `None`, a watch's end, as `(0, 0, 0)`.
+fn scanout_bar(span: Option<(u64, u64)>) -> (u32, u64, u64) {
+    let Some((offset, length)) = span else {
+        return (0, 0, 0);
+    };
+    match offset.checked_sub(reims_vgpu_graphics::wire::RGFX_SCANOUTS_OFFSET) {
+        Some(in_bar) => (RVG_GRAPHICS_PCI_BAR_SCANOUTS, in_bar, length),
+        None => (RVG_GRAPHICS_PCI_BAR_REGION, offset, length),
+    }
 }
 
 /// The host mapped the pool's piece at `physical_address` that pool_add asked for: the guest's

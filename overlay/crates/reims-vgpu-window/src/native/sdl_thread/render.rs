@@ -224,13 +224,17 @@ impl Surface {
         });
     }
 
-    /// Whether the window is shown: nothing is drawn while it is not, and it is drawn again when
-    /// it shows.
+    /// Whether the window is shown: nothing is drawn while it is not, and it is drawn again each
+    /// time it is told it shows, hidden before or not. The UI thread tells it so at the window's
+    /// opening and for a batch of SDL's events whose last show or hide shows it (shown, exposed
+    /// or restored: `crate::sdl::shell::batch_over`), never for another event. An exposure of a
+    /// window that stayed shown is drawn: on X11 with no compositing manager, a window partly
+    /// covered and uncovered must paint the uncovered part again, and nothing else may draw it
+    /// while the guest writes nothing; so is a window hidden or minimized and shown again
+    /// within one batch, whose hide the surface was never told.
     pub(crate) fn set_visible(&self, visible: bool) {
         self.update(|s| {
-            if visible && !s.visible {
-                s.dirty = true;
-            }
+            s.dirty |= visible;
             s.visible = visible;
         });
     }

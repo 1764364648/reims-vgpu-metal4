@@ -148,9 +148,12 @@ impl AirAbi {
 
     /// Whether entry `ep` can call through a visible-function table: one it takes, or one a buffer
     /// it takes holds, at any depth of the buffer's `air.struct_type_info` layouts (a member whose
-    /// role is `air.visible_function_table`). Linear in the layouts.
+    /// role is `air.visible_function_table`), or an intersection function table (`air.intersection_table`)
+    /// whose entries the runtime calls on the entry's behalf. Linear in the layouts.
     pub fn reaches_function_tables(&self, ep: &EntryPoint) -> bool {
-        ep.reaches_role(&self.structs, |r| matches!(r, ParamRole::FunctionTable(_)))
+        ep.reaches_role(&self.structs, |r| {
+            matches!(r, ParamRole::FunctionTable(_) | ParamRole::IntersectionTable(_))
+        })
     }
 
     /// The entry point for function `func`.

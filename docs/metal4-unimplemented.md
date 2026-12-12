@@ -443,7 +443,7 @@ box_isect.air  -> DECODE OK: entries=0 structs=0 visible=0 isect=1
 k_noop.air     -> DECODE OK: entries=1
 ```
 
-`params=5` 正好是 `origin / direction / min_distance / max_distance / primitive_id`，与 WWDC20 展开式一致，无额外绑定缓冲。
+`params=5` 正好是 `origin / direction / min_distance / max_distance / primitive_id`，与 WWDC20 展开式一致，无额外绑定缓冲。相交函数现在也带名字（解码时从符号取），入口 `Entry` 里多了一个 `intersector: 表项字 → 函数`，派发实现时直接用它，不用再到 lowering 里另建一张表。
 
 **这条只到「能解码、能注册」，还不会命中。** 运行时派发一行未写，行为与 8.3 完全一致，所以文档口径不变。要真跑通还得三件事：
 

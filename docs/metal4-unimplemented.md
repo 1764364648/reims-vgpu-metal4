@@ -452,3 +452,12 @@ k_noop.air     -> DECODE OK: entries=1
 3. 相交函数读额外缓冲（`setBuffer:offset:atIndex:`）客人侧还没外传，宿主也没有这条通道。
 
 这就是现在这条缺口的准确形状：**不是「AIR 前端完全没有相交函数」，而是「前端有了，派发没有」**。AIR 的来源也记一笔：客户机没有 `metal` 命令行编译器，`MTLBinaryArchive` 序列化只出 102 B 空档，能用的是同层私有 SPI `-bitcodeData`（探针两行：声明 protocol，然后 `[(id<SPIProbe>)fn bitcodeData]`）。
+
+### 8.5 相交函数签名已解码、派发剩余范围收窄（2026-12-12 深夜，已提交 `6ebc59b`）
+
+派发要调相交函数，先得知道它的签名。Apple 的包围盒签名是固定的五项、顺序固定，结果是一个带 `accept_intersection` 与 `distance` 的结构体。现在这些不再是「文档里这么说」，而是代码里能取到的数据：`abi::IntersectionFunction::layout()` 按 kind 与参数个数给出 `Vec<IntersectionParam>`（`Origin / Direction / MinDistance / MaxDistance / PrimitiveId`）与 `IntersectionResult { accept, distance }`，三角形、曲线、以及参数个数不足五个的一律返回 `None`（这种就继续拒绝，不能拿错参数去调）。真机复核 `box_isect.air` 打印为 `params=5`、`layout=Some(...Origin, Direction, MinDistance, MaxDistance, PrimitiveId...)`，3 个单测通过。
+
+顺带把上一版文档里的一句话纠正掉：**SPIR-V 侧其实有「编第二个函数」的通道**，不是没有。`spirv/builder/module.rs:984` 的 `kept_routine(ret)` 就是给「由 lowering 定义一次、多处调用」的函数用的（现在已被 texel/采样 emulation 用着），`function.rs:339` 的 `param(ty)` 能加参数，`ops/memory.rs:191` 的 `call(func, args)` 能发 `OpFunctionCall`。所以「同模块里有一个带五参、返回 `{accept, distance}` 的函数，从 `traverse` 里调它」这条路 builder 层面是通的。
+
+真正剩下的只有一件，范围比原来窄：**把相交函数自己的 AIR body 编成那个 routine**。现在 `lower/emit.rs:1645` 的 `emit_module` 只取 `e.module.func(e.func)`（入口那一个 body），`EmitCx::for_new_function`（`emit.rs:288`）是「同一个 body 的包装函数、同 entry 同 plan」，换不到另一个 AIR 函数体；`Entry`（`canon/mod.rs:234`）也是整套 canonicalization（`ep`、`cfg`、`dom`、`structs`…）为一个入口函数产出的，没有第二份。于是派发落地的最小切口是：**让 canon 能为一个非入口函数产出可 lower 的单元**，再由 lowering 用 `kept_routine` 把它编出来，最后接 `traverse` 的 AABB 分支与 `GenerateIntersection`。这一段仍然是核心层改动，不是几行能对的，但边界已经清楚，不再是「不知道能不能做」。
+

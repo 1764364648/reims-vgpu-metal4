@@ -18,9 +18,10 @@ use reims_vgpu_graphics::ops::render::{
 };
 use reims_vgpu_graphics::wire::{
     RGFX_CMD_FUNCTION_HANDLE_CREATE, RGFX_CMD_FUNCTION_TABLE_CREATE,
-    RGFX_EVT_FUNCTION_POINTER_STATE, RGFX_LINKED_FUNCTIONS, RGFX_STATUS_INVALID_ARGUMENT,
-    RGFX_STATUS_NOT_FOUND, RGFX_STATUS_OK, RGFX_STATUS_REFUSED, RgfxFunctionHandleCreate,
-    RgfxFunctionPointerState, RgfxFunctionTableCreate, RgfxFunctionTableSet, RgfxMsgHeader,
+    RGFX_EVT_FUNCTION_POINTER_STATE, RGFX_FUNCTION_TABLE_OPAQUE, RGFX_LINKED_FUNCTIONS,
+    RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_NOT_FOUND, RGFX_STATUS_OK, RGFX_STATUS_REFUSED,
+    RgfxFunctionHandleCreate, RgfxFunctionPointerState, RgfxFunctionTableCreate, RgfxFunctionTableSet,
+    RgfxMsgHeader,
 };
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::function_table::VisibleFunctionTable;
@@ -219,18 +220,38 @@ impl<P: Platform> GraphicsDecoder<P> {
         let Some(ObjHandle::FunctionTable(table)) = self.named(m.obj_id) else {
             return Ok(Err(DecodeError::BadReference));
         };
-        let mut handles = Vec::with_capacity(ids.len());
-        for &id in &ids {
-            if id == 0 {
-                handles.push(None);
-                continue;
+        // An entry is a handle, nil (0), or Metal's opaque triangle intersection function
+        // (RGFX_FUNCTION_TABLE_OPAQUE, the reserved id no handle has), which the table sets as the
+        // reserved word: a run of its own kind goes through one call of the platform's.
+        let mut i = 0usize;
+        while i < ids.len() {
+            let opaque = ids[i] == RGFX_FUNCTION_TABLE_OPAQUE;
+            let mut j = i;
+            let mut handles = Vec::new();
+            while j < ids.len() && (ids[j] == RGFX_FUNCTION_TABLE_OPAQUE) == opaque {
+                if !opaque {
+                    let id = ids[j];
+                    if id == 0 {
+                        handles.push(None);
+                    } else {
+                        match self.named(id) {
+                            Some(ObjHandle::FunctionHandle(h)) => handles.push(Some(h)),
+                            _ => return Ok(Err(DecodeError::BadReference)),
+                        }
+                    }
+                }
+                j += 1;
             }
-            match self.named(id) {
-                Some(ObjHandle::FunctionHandle(h)) => handles.push(Some(h)),
-                _ => return Ok(Err(DecodeError::BadReference)),
+            let first = m.first.wrapping_add(u64::try_from(i).unwrap_or(u64::MAX));
+            let count = u64::try_from(j - i).unwrap_or(u64::MAX);
+            let range = NsRange::new(first, count);
+            if opaque {
+                table.set_opaque_triangles(range)?;
+            } else {
+                table.set_functions(&handles, range)?;
             }
+            i = j;
         }
-        table.set_functions(&handles, NsRange::new(m.first, m.count))?;
         Ok(Ok(()))
     }
 }

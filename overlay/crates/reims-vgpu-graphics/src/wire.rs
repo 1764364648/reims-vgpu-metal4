@@ -1466,6 +1466,13 @@ pub const RGFX_CMD_FUNCTION_TABLE_CREATE: u32 = 0x237;
 /// Metal's does. Not answered: a set the host cannot carry out (a table or handle it does not
 /// hold, a range past the table, a handle the platform refuses) sets none of its entries.
 pub const RGFX_CMD_FUNCTION_TABLE_SET: u32 = 0x238;
+/// A [`RGFX_CMD_FUNCTION_TABLE_SET`] entry's id for Metal's opaque triangle intersection
+/// function (`setOpaqueTriangleIntersectionFunctionWithSignature:atIndex:` and its range form):
+/// the id no handle has (every handle's id is a small object id). The host writes it as the
+/// reserved table word no handle has, which accepts a triangle's candidate as it stands: the
+/// traversal finds the hit itself. An intersection function table (`FUNCTION_TABLE_CREATE` with
+/// its `_pad` 1) and a visible function table hold the same words, so the message is the same.
+pub const RGFX_FUNCTION_TABLE_OPAQUE: u64 = u64::MAX;
 /// Command `DYNAMIC_LIBRARY_CREATE` ([`RgfxDynamicLibraryCreate`]), where the guest took
 /// [`RGFX_FEATURE_DYNAMIC_LIBRARIES`]: library `library_obj_id` as a dynamic library
 /// (`newDynamicLibrary:error:`), made under `obj_id`, answered by [`RGFX_EVT_COMPLETE`]:

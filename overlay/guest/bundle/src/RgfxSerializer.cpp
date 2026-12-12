@@ -447,6 +447,76 @@ RgfxCreated RgfxSerializer::createHeapOverPoolAt(uint64_t size_bytes, uint32_t o
 	return out;
 }
 
+// RAYTRACING-HOST-EXPERIMENT: the host makes a Vulkan acceleration structure (reims-vgpu-vulkan's
+// rt_platform/acceleration.rs) and keeps it under `obj_id`; the guest picks no address for it.
+RgfxCreated RgfxSerializer::createAccelerationStructure(uint64_t size, uint32_t ty)
+{
+	RgfxCreated out = {};
+	out.obj_id = m_ids.allocObjId();
+
+	RgfxOpAccelerationStructureCreate msg = {};
+	msg.as_obj_id = out.obj_id;
+	msg.size = size;
+	msg.ty = ty;
+	out.posted =
+	    m_control.tryPost(RGFX_CMD_ACCELERATION_STRUCTURE_CREATE, &msg, sizeof(msg), &out.seqno);
+	return out;
+}
+
+// RAYTRACING-HOST-EXPERIMENT: one build command at the command buffer's resource ops. The host's
+// decode builds it on the queue and waits for the fence (see the decoder's branch).
+bool RgfxSerializer::buildAccelerationStructure(RgfxObjId structure, RgfxObjId vertex_buffer,
+	                                                uint64_t vertex_offset, RgfxObjId index_buffer,
+	                                                uint64_t index_offset, uint32_t stride,
+	                                                uint32_t max_vertex, uint32_t triangles,
+	                                                uint32_t index_type)
+{
+	RgfxOpAccelerationStructureBuild msg = {};
+	msg.as_obj_id = structure;
+	msg.vertex_buffer_obj_id = vertex_buffer;
+	msg.vertex_offset = vertex_offset;
+	msg.index_buffer_obj_id = index_buffer;
+	msg.index_offset = index_offset;
+	msg.stride = stride;
+	msg.max_vertex = max_vertex;
+	msg.triangle_count = triangles;
+	msg.index_type = index_type;
+	bool posted =
+	    m_control.tryPost(RGFX_CMD_ACCELERATION_STRUCTURE_BUILD, &msg, sizeof(msg), nullptr);
+	return posted;
+}
+
+// RAYTRACING-HOST-EXPERIMENT: one copy command, as the build's, on the queue the host waits for.
+bool RgfxSerializer::copyAccelerationStructure(RgfxObjId structure, RgfxObjId destination)
+{
+	RgfxOpAccelerationStructureCopy msg = {};
+	msg.as_obj_id = structure;
+	msg.destination_obj_id = destination;
+	return m_control.tryPost(RGFX_CMD_ACCELERATION_STRUCTURE_COPY, &msg, sizeof(msg), nullptr);
+}
+
+// RAYTRACING-HOST-EXPERIMENT: one top level build, with the source structures' ids after the
+// record, where the host's decoder reads them.
+bool RgfxSerializer::buildAccelerationStructureInstances(
+    RgfxObjId structure, RgfxObjId instances, uint64_t offset, uint32_t count, uint32_t stride,
+    uint32_t descriptor_type, const RgfxObjId *sources, uint32_t source_count)
+{
+	const size_t head = sizeof(RgfxOpAccelerationStructureBuildInstances);
+	std::vector<uint8_t> record(head + sizeof(RgfxObjId) * static_cast<size_t>(source_count), 0);
+	auto *msg = reinterpret_cast<RgfxOpAccelerationStructureBuildInstances *>(record.data());
+	msg->as_obj_id = structure;
+	msg->instance_buffer_obj_id = instances;
+	msg->instance_offset = offset;
+	msg->instance_count = count;
+	msg->instance_stride = stride;
+	msg->descriptor_type = descriptor_type;
+	msg->source_count = source_count;
+	if (source_count != 0 && sources != nullptr)
+		std::memcpy(record.data() + head, sources, sizeof(RgfxObjId) * static_cast<size_t>(source_count));
+	return m_control.tryPost(RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_INSTANCES, record.data(),
+	                         static_cast<uint32_t>(record.size()), nullptr);
+}
+
 RgfxCreated RgfxSerializer::createBuffer(uint64_t length, uint32_t options, uint64_t align)
 {
 	RgfxCreated out = {};
@@ -1069,61 +1139,6 @@ RgfxCreated RgfxSerializer::createTextureFromIOSurface(RgfxObjId buffer, uint64_
 	msg.facts = facts;
 	out.posted =
 	    m_control.tryPost(RGFX_CMD_TEXTURE_FROM_IOSURFACE, &msg, sizeof(msg), &out.seqno);
-	return out;
-}
-
-RgfxCreated RgfxSerializer::createAccelerationStructure(uint64_t size, uint32_t ty)
-{
-	RgfxCreated out = {};
-	if (size == 0)
-		return out;
-	out.obj_id = m_ids.allocObjId();
-
-	RgfxOpAccelerationStructureCreate msg = {};
-	msg.as_obj_id = out.obj_id;
-	msg.size = size;
-	msg.ty = ty;
-	out.posted =
-	    m_control.tryPost(RGFX_CMD_ACCELERATION_STRUCTURE_CREATE, &msg, sizeof(msg), &out.seqno);
-	return out;
-}
-
-RgfxCreated RgfxSerializer::buildAccelerationStructure(
-    uint64_t as_obj_id, uint64_t vertex_buffer_obj_id, uint64_t vertex_offset,
-    uint64_t index_buffer_obj_id, uint64_t index_offset, uint32_t stride, uint32_t max_vertex,
-    uint32_t triangle_count, uint32_t index_type)
-{
-	RgfxCreated out = {};
-	if (as_obj_id == 0 || vertex_buffer_obj_id == 0 || triangle_count == 0)
-		return out;
-
-	RgfxOpAccelerationStructureBuild msg = {};
-	msg.as_obj_id = as_obj_id;
-	msg.vertex_buffer_obj_id = vertex_buffer_obj_id;
-	msg.vertex_offset = vertex_offset;
-	msg.index_buffer_obj_id = index_buffer_obj_id;
-	msg.index_offset = index_offset;
-	msg.stride = stride;
-	msg.max_vertex = max_vertex;
-	msg.triangle_count = triangle_count;
-	msg.index_type = index_type;
-	out.posted =
-	    m_control.tryPost(RGFX_CMD_ACCELERATION_STRUCTURE_BUILD, &msg, sizeof(msg), &out.seqno);
-	return out;
-}
-
-RgfxCreated RgfxSerializer::copyAccelerationStructure(uint64_t as_obj_id,
-                                                     uint64_t destination_obj_id)
-{
-	RgfxCreated out = {};
-	if (as_obj_id == 0 || destination_obj_id == 0)
-		return out;
-
-	RgfxOpAccelerationStructureCopy msg = {};
-	msg.as_obj_id = as_obj_id;
-	msg.destination_obj_id = destination_obj_id;
-	out.posted =
-	    m_control.tryPost(RGFX_CMD_ACCELERATION_STRUCTURE_COPY, &msg, sizeof(msg), &out.seqno);
 	return out;
 }
 
@@ -1936,7 +1951,7 @@ static void askFunctionPointer(RgfxSerializer::AskFn ask, void *askContext, cons
 	}
 }
 
-RgfxCreated RgfxSerializer::createFunctionHandle(RgfxObjId pipeline,
+RgfxCreated RgfxSerializer::createFunctionHandle(RgfxObjId pipeline, uint32_t stage,
                                                  const RgfxLinkedFunctionRef &function,
                                                  RgfxFunctionPointerState *state)
 {
@@ -1959,6 +1974,7 @@ RgfxCreated RgfxSerializer::createFunctionHandle(RgfxObjId pipeline,
 	RgfxFunctionHandleCreate msg = {};
 	msg.obj_id = out.obj_id;
 	msg.pipeline_obj_id = pipeline;
+	msg.stage = stage;
 	msg.function = linkedFunctionRecord(append, function);
 	const uint64_t total = roundUp8(head + tail.size());
 	if (total > m_control.dataSize() / 2)
@@ -1973,7 +1989,7 @@ RgfxCreated RgfxSerializer::createFunctionHandle(RgfxObjId pipeline,
 	return out;
 }
 
-RgfxCreated RgfxSerializer::createFunctionTable(RgfxObjId pipeline, uint64_t count,
+RgfxCreated RgfxSerializer::createFunctionTable(RgfxObjId pipeline, uint32_t stage, uint64_t count,
                                                 RgfxFunctionPointerState *state)
 {
 	RgfxCreated out = {};
@@ -1988,6 +2004,32 @@ RgfxCreated RgfxSerializer::createFunctionTable(RgfxObjId pipeline, uint64_t cou
 	msg.obj_id = out.obj_id;
 	msg.pipeline_obj_id = pipeline;
 	msg.function_count = count;
+	msg.stage = stage;
+	askFunctionPointer(m_ask, m_askContext, reinterpret_cast<const uint8_t *>(&msg), sizeof(msg),
+	                   out, state);
+	return out;
+}
+
+// An intersection table: the same message, its `_pad` 1 naming the kind (the host answers the
+// same words; the kind is what makes the guest keep the opaque triangle entry apart).
+RgfxCreated RgfxSerializer::createIntersectionFunctionTable(RgfxObjId pipeline, uint32_t stage,
+                                                            uint64_t count,
+                                                            RgfxFunctionPointerState *state)
+{
+	RgfxCreated out = {};
+	*state = {};
+	out.status = kRgfxNoAnswer;
+	if (!m_functionPointers || m_ask == nullptr)
+		return out;
+	out.obj_id = m_ids.allocObjId();
+	RgfxFunctionTableCreate msg = {};
+	msg.header.type = RGFX_CMD_FUNCTION_TABLE_CREATE;
+	msg.header.size = sizeof(msg);
+	msg.obj_id = out.obj_id;
+	msg.pipeline_obj_id = pipeline;
+	msg.function_count = count;
+	msg.stage = stage;
+	msg._pad = 1;
 	askFunctionPointer(m_ask, m_askContext, reinterpret_cast<const uint8_t *>(&msg), sizeof(msg),
 	                   out, state);
 	return out;
@@ -2015,6 +2057,40 @@ bool RgfxSerializer::setFunctionTable(RgfxObjId table, uint64_t first, const Rgf
 		if (n)
 			std::memcpy(buf.data() + head, handles + done, n * sizeof(RgfxObjId));
 		// Refused, the run waits, and the runs after it wait behind it (postWaitingWrites).
+		(void)postWrite(table, RGFX_CMD_FUNCTION_TABLE_SET, buf.data(),
+		                static_cast<uint32_t>(buf.size()));
+		done += n;
+	} while (done < count);
+	return true;
+}
+
+// Metal's opaque triangle intersection function, which a table's entry writes as the reserved id
+// no handle has: the host keeps entry words as function handles, and the reserved word is the one
+// an opaque triangle entry is (its translator's FunctionHandle::RESERVED_WORD).
+static const uint64_t kRgfxFunctionTableOpaque = ~static_cast<uint64_t>(0);
+
+bool RgfxSerializer::setFunctionTableEntriesOpaque(RgfxObjId table, uint64_t first, uint64_t count)
+{
+	if (!m_functionPointers)
+		return false;
+	const uint64_t head = sizeof(RgfxFunctionTableSet);
+	const uint64_t room = m_control.dataSize() / 2;
+	const uint64_t run = room > head ? (room - head) / sizeof(RgfxObjId) : 0;
+	if (run == 0)
+		return false;
+	uint64_t done = 0;
+	do {
+		const uint64_t n = std::min(count - done, run);
+		std::vector<uint8_t> buf(static_cast<size_t>(head + n * sizeof(RgfxObjId)), 0);
+		RgfxFunctionTableSet msg = {};
+		msg.obj_id = table;
+		msg.first = first + done;
+		msg.count = n;
+		std::memcpy(buf.data(), &msg, sizeof(msg));
+		for (uint64_t i = 0; i < n; ++i) {
+			const RgfxObjId opaque = kRgfxFunctionTableOpaque;
+			std::memcpy(buf.data() + head + i * sizeof(RgfxObjId), &opaque, sizeof(opaque));
+		}
 		(void)postWrite(table, RGFX_CMD_FUNCTION_TABLE_SET, buf.data(),
 		                static_cast<uint32_t>(buf.size()));
 		done += n;

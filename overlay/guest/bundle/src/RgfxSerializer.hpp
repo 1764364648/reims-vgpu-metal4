@@ -512,6 +512,36 @@ public:
 
 	// --- buffers --------------------------------------------------------------
 
+	// --- acceleration structures (RAYTRACING-HOST-EXPERIMENT) -----------------
+
+	/// An acceleration structure of `size` bytes of `ty` (an MTLAccelerationStructureType: 1
+	/// bottom level, 2 top level). The host makes its bytes on its own GPU; the guest picks no
+	/// GPU address for it, so the answer's `gpu_address` is 0.
+	RgfxCreated createAccelerationStructure(uint64_t size, uint32_t ty);
+
+	/// Builds `structure` (createAccelerationStructure's) over `triangles` triangles of the
+	/// vertices of the buffer `vertex_buffer` from `vertex_offset` bytes in, `stride` bytes
+	/// apart, the largest vertex index `max_vertex`. Answers whether the message went out.
+	bool buildAccelerationStructure(RgfxObjId structure, RgfxObjId vertex_buffer,
+	                               uint64_t vertex_offset, RgfxObjId index_buffer,
+	                               uint64_t index_offset, uint32_t stride,
+	                               uint32_t max_vertex, uint32_t triangles,
+	                               uint32_t index_type);
+
+	/// Copies `structure`'s bytes into `destination` (both createAccelerationStructure's), as
+	/// `copyAccelerationStructure:toAccelerationStructure:` and its compacting form do. Answers
+	/// whether the message went out.
+	bool copyAccelerationStructure(RgfxObjId structure, RgfxObjId destination);
+
+	/// Builds `structure` (a top level one) over `count` instances at `offset` bytes into the
+	/// buffer `instances`, Metal's default descriptors `stride` bytes apart, the structures the
+	/// descriptors name in `sources` (their indices); `descriptor_type` says which layout they
+	/// are. Answers whether the message went out.
+	bool buildAccelerationStructureInstances(RgfxObjId structure, RgfxObjId instances,
+	                                        uint64_t offset, uint32_t count, uint32_t stride,
+	                                        uint32_t descriptor_type, const RgfxObjId *sources,
+	                                        uint32_t source_count);
+
 	/// A device buffer of `length` bytes at a picked GPU address, in a Private block where the
 	/// process takes them (RgfxIdSpace::allocPrivateAddress).
 	RgfxCreated createBuffer(uint64_t length, uint32_t options,
@@ -699,35 +729,6 @@ public:
 	                                       uint64_t writers_offset,
 	                                       const RgfxSurfaceFacts &facts);
 
-	// --- ray tracing (RAYTRACING-HOST-EXPERIMENT) -------------------------------
-
-	/// An acceleration structure of `size` bytes of `ty` (an `MTLAccelerationStructureType`: 1
-	/// bottom level, 2 top level), posting an `RGFX_CMD_ACCELERATION_STRUCTURE_CREATE` through the
-	/// control ring with the objId `RgfxIdSpace` picks. The host makes it over the device's Vulkan
-	/// ray tracing set; where the device offers none it refuses the create, as `refused` answers.
-	/// A `size` of 0 posts nothing, as Metal makes no structure of no bytes.
-	RgfxCreated createAccelerationStructure(uint64_t size, uint32_t ty);
-
-	/// Builds `as_obj_id` (a bottom level structure) over the triangles the buffer
-	/// `vertex_buffer_obj_id` holds from `vertex_offset`, `stride` bytes between vertices, the
-	/// largest index `max_vertex`, `triangle_count` triangles, indexed through
-	/// `index_buffer_obj_id` from `index_offset` of `index_type` (an `MTLIndexType`: 0
-	/// `UInt16`, 1 `UInt32`), or unindexed where that id is 0. Posts an
-	/// `RGFX_CMD_ACCELERATION_STRUCTURE_BUILD` through the control ring.
-	///
-	/// The host runs the build where the message lands, so the guests' vertices must be in the
-	/// buffer by then: a caller whose triangles a command buffer writes posts it after that
-	/// buffer is under way, not while its blit is still to run.
-	RgfxCreated buildAccelerationStructure(uint64_t as_obj_id, uint64_t vertex_buffer_obj_id,
-	                                       uint64_t vertex_offset, uint64_t index_buffer_obj_id,
-	                                       uint64_t index_offset, uint32_t stride,
-	                                       uint32_t max_vertex, uint32_t triangle_count,
-	                                       uint32_t index_type);
-
-	/// Copies `as_obj_id`'s bytes into `destination_obj_id`, posting an
-	/// `RGFX_CMD_ACCELERATION_STRUCTURE_COPY` through the control ring.
-	RgfxCreated copyAccelerationStructure(uint64_t as_obj_id, uint64_t destination_obj_id);
-
 	// --- state objects --------------------------------------------------------
 
 	/// A sampler state. With an asker set, the device answers the create (SAMPLER_STATE):
@@ -761,14 +762,30 @@ public:
 	/// host makes no function pointers (carriesFunctionPointers), where no asker is set, or where
 	/// the message is past what the kext takes of a lifecycle message: `status` is then
 	/// kRgfxNoAnswer.
-	RgfxCreated createFunctionHandle(RgfxObjId pipeline, const RgfxLinkedFunctionRef &function,
+	RgfxCreated createFunctionHandle(RgfxObjId pipeline, uint32_t stage,
+	                                 const RgfxLinkedFunctionRef &function,
 	                                 RgfxFunctionPointerState *state);
 
 	/// A visible function table of `count` entries of compute pipeline `pipeline`
 	/// (FUNCTION_TABLE_CREATE), asked as createFunctionHandle: the state holds the table's
 	/// gpuResourceID, allocatedSize and resourceOptions.
-	RgfxCreated createFunctionTable(RgfxObjId pipeline, uint64_t count,
+	RgfxCreated createFunctionTable(RgfxObjId pipeline, uint32_t stage, uint64_t count,
 	                                RgfxFunctionPointerState *state);
+
+	/// An intersection function table of `count` entries of pipeline `pipeline` in `stage`
+	/// (FUNCTION_TABLE_CREATE with the message's `_pad` 1, which names the kind), asked as
+	/// createFunctionTable: the state holds the table's gpuResourceID, allocatedSize and
+	/// resourceOptions. The words are a visible table's; what it adds is Metal's opaque triangle
+	/// entry, which setFunctionTableEntriesOpaque writes.
+	RgfxCreated createIntersectionFunctionTable(RgfxObjId pipeline, uint32_t stage, uint64_t count,
+	                                            RgfxFunctionPointerState *state);
+
+	/// Sets `count` of table `table`'s entries from `first` to Metal's opaque triangle
+	/// intersection function (`setOpaqueTriangleIntersectionFunctionWithSignature:...`), through
+	/// FUNCTION_TABLE_SET messages whose entries are the reserved id
+	/// (RGFX_FUNCTION_TABLE_OPAQUE, which no handle has): the host writes the reserved word no
+	/// handle has, which accepts a triangle's candidate as it stands.
+	bool setFunctionTableEntriesOpaque(RgfxObjId table, uint64_t first, uint64_t count);
 
 	/// Sets `count` of table `table`'s entries from `first` to the handles `handles` names (0 a
 	/// nil entry) through FUNCTION_TABLE_SET messages, which the device does not answer and

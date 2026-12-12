@@ -1,4 +1,4 @@
-﻿# reims-vgpu：在 Windows 上跑 Metal，以及我们改了哪些文件
+# reims-vgpu：在 Windows 上跑 Metal，以及我们改了哪些文件
 
 [reims-vgpu](https://github.com/steelbrain/reims-vgpu) 是一个虚拟 GPU：它借助宿主 GPU 的 Vulkan 驱动，加上一套自己的 macOS 驱动，让 QEMU 里的 x86-64 macOS 拿到硬件加速图形。
 
@@ -46,7 +46,7 @@
 
 2026-12-12 二次真机实测（跑的是线上实际安装的驱动包，不是重编产物）：实例顶层构建 `TOP_SIZE: 4608` / `TOP_STATUS: 4` / `HIT_DISTANCE: 1.000`（穿过 TLAS 命中实例内三角形）；自有 buffer 上创建 `NON_NIL` 且构建后 `HIT 1.000`；压缩尺寸回写 `COMPACTED_SIZE: 65536`；堆上创建 `NON_NIL` 且 `HEAP_BUILD_STATUS: 4`。**上一版 README 把后四项列为「没做」，是照 12-08 源码快照下的结论，实测作废。**
 
-同一天还修掉一处能力位假缺口：`MTLDevice.supportsRaytracing` 以前一直答 NO（`rt_platform/answers.rs` 写死 `Some(false)`，`graphics/device_info.rs` 的 `lane()` 又强制砸成 false），而结构其实早就能建、能命中。现在这个位跟着 `VK_KHR_acceleration_structure` 是否真启用走，客人探针 `SUPPORTS_RAYTRACING: 0 → 1`；`supportsRaytracingFromRender` 仍留 false（片元发射线还没实测）。App 普遍先问这个位，答 NO 就直接走光栅路径——所以这条比补桩更要紧。剩下唯一的光追桩是相交函数表。
+同一天还修掉一处能力位假缺口：`MTLDevice.supportsRaytracing` 以前一直答 NO（`rt_platform/answers.rs` 写死 `Some(false)`，`graphics/device_info.rs` 的 `lane()` 又强制砸成 false），而结构其实早就能建、能命中。现在这个位跟着 `VK_KHR_acceleration_structure` 是否真启用走，客人探针 `SUPPORTS_RAYTRACING: 0 → 1`；`supportsRaytracingFromRender` 仍留 false（片元发射线还没实测）。App 普遍先问这个位，答 NO 就直接走光栅路径——所以这条比补桩更要紧。2026-12-12 又把相交函数表补齐了：管线状态上的创建入口（计算 1 条 + 渲染 5 条全 stage）、`RgfxIntersectionFunctionTable` 类、opaque triangle 入口、五个渲染 stage 与计算编码器的绑定全部实现，真机探针 `RESULT: PASS`（细节与实测输出见 `docs/metal4-unimplemented.md` 第八节）。同时补掉了渲染管线五个 stage 的 `xxxFunctionHandleWithFunction:` 空实现和五个 `newVisibleFunctionTableFromXxxStageWithDescriptor:` 误转 device 的桩。仍做不到的两条在翻译层：box/curve 的自定义 intersector，以及渲染着色器读可见表那个槽（`DrawInput { cause: Slot }`）。
 
 ## 「同缓冲先 blit 写顶点、再构建」——2026-12-12 已修
 
@@ -56,7 +56,7 @@
 
 修后真机实测：`mtas_stream`（同缓冲 blit→build）`-1.000 → 1.000`，`mtas_stream2 -1.000 → 1.000`，`mtas_stream3 -1.000 → 1.000`，`mtas_stream4` / `mtas_stream5` / `mtas_query` / `mtas_inst`（`INSTANCE_PROVEN`）全部不回退。宿主日志同步印证：修前 `REIMS_VERTS … written=false [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]`，修后同一支探针是 `[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]`。
 
-剩下的真缺口只有一条：相交函数表（`newIntersectionFunctionTableWithDescriptor:` 返 nil，宿主没有可调用函数表与 SBT 映射）。把 BUILD 做进客户机命令流（`RGFX_OP_*ACCEL*` 一族）现在是性能优化项，不再是语义缺口。
+相交函数表在 2026-12-12 已补齐（见第 49 行那段与文档第八节），只剩翻译层的两条边界。把 BUILD 做进客户机命令流（`RGFX_OP_*ACCEL*` 一族）现在是性能优化项，不再是语义缺口。
 
 
 还有一处必须写清：`overlay/guest` 的客户机源码是 12-08 快照，比线上包旧；用它 `make bundle` 重编后实测三角形都打不中（`HIT_DISTANCE: -1.000`），装回原包立刻恢复 `1.000`。所以线上能力以**二进制包为准**，overlay 里的实例分支属于未验证实验代码。逐条证据与复现命令见 [docs/metal4-unimplemented.md](docs/metal4-unimplemented.md) 的「光线追踪」一节。

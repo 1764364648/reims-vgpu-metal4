@@ -102,7 +102,7 @@ ASC_ENCODER: NIL
 | 缺口 | 现状 | 卡在哪 |
 | --- | --- | --- |
 | 把 BUILD / COPY 搬进命令流 | 客户机仍走控制环立即消息（`RgfxSerializer.cpp` 1110 行 `m_control.tryPost(RGFX_CMD_ACCELERATION_STRUCTURE_BUILD …)`，`wire.rs` 无任何 `RGFX_OP_*ACCEL*`）。**2026-12-12 已用宿主侧延迟冲刷补齐语义**：冲刷点挪到该缓冲 `finish_command_buffer` 之后，顶点改读设备侧拷贝，同缓冲 blit→build 由 `-1.000` 变 `1.000` | 语义已等价，只多一次提交；要彻底对齐 Metal 的编码顺序仍需协议层 op 族，属优化项 |
-| intersection function table | `newIntersectionFunctionTableWithDescriptor:` 仍拒绝（`RgfxMetalDevice+Unsupported.mm` 295 行） | 函数表要等 binary function / function handle 那条链，`functionHandleWithBinaryFunction:` 也返回 nil（同文件 125 行） |
+| intersection function table | **2026-12-12 已补**：管线状态的创建入口（计算 1 条 + 渲染 5 条全 stage）、`RgfxIntersectionFunctionTable` 类、opaque triangle 入口、五个渲染 stage 与计算编码器的绑定全部实现，真机探针 `RESULT: PASS`（见「八」） | 只剩自定义 intersector（box/curve）与渲染着色器读可见表槽两条，都在翻译层，见「八」的实测 |
 | 堆上创建 AS | 快照里 `RgfxHeap.mm` 5 处拒绝（679/685/692/699/707 行）；**线上包已实现**：`HEAP_SIZE: 4160`、`HEAP_AS_DESCRIPTOR: NON_NIL`、`HEAP_BUILD_STATUS: 4` | 快照未跟上线上包；要么找回线上包对应源码，要么按快照补 CREATE 的堆 id + 偏移 |
 | 实例化构建的客户机侧 | 快照里方法体只取 `geometryDescriptors.firstObject` 并要求 `vertexBuffer`，instance 描述符直接 `return`；**线上包已实现**：`TOP_SIZE: 4608`、`TOP_STATUS: 4`、`HIT_DISTANCE: 1.000` | 同「快照落后于二进制」；overlay 里新加的实例分支与线上实现不同，属未验证实验代码 |
 | App 自有 buffer 上的 AS | 快照里两个变体返回 nil（`RgfxMetalDevice+AccelerationStructure.mm` 73/79 行）；**线上包已实现**：选择器在、`NON_NIL`、构建后 `HIT 1.000` | 同上 |
@@ -237,7 +237,7 @@ grep -n 'newIntersectionFunctionTableWithDescriptor' overlay/guest/bundle/src/Rg
 
 | 项目 | 原因 |
 |---|---|
-| `newIntersectionFunctionTableWithDescriptor:` | 宿主无对应 Vulkan 管线表与 SBT 映射，一条消息建不出可调用表（`RgfxMetalDevice+Unsupported.mm:295` 直接返回 nil） |
+| ~~`newIntersectionFunctionTableWithDescriptor:`~~ | **2026-12-12 已补**：占用的是可见表那套词表（`FUNCTION_TABLE_CREATE` 的 `_pad` 置 1 作 kind），opaque triangle 项写保留字，绑定复用 `FUNCTION_TABLE_SET`。device 级入口仍 nil（它没有管线状态，填不了句柄），管线级 6 条全通 |
 | ~~同一命令缓冲里「先 blit 写顶点、再构建」~~ | **2026-12-12 已修**：构建改为延迟到该缓冲提交之后执行、顶点改读设备侧拷贝，`mtas_stream` / `stream2` / `stream3` 全部 `1.000`。见下节 |
 
 ### 2026-12-12 二次真机实测：四条「缺口」其实已实现
@@ -322,8 +322,10 @@ xcrun clang -fobjc-arc -O0 -framework Foundation -framework Metal -o mtas_heap m
 DEVICE: AMD - GeForce RTX 5060 Ti
 SUPPORTS_FNPTR: 1
 SUPPORTS_RAYTRACING: 0        <- 假缺口：结构能建、能命中，能力位却说没有
-DEVICE_INTERSECTION: NIL      <- 真缺口
+DEVICE_INTERSECTION: NIL      <- device 级入口仍 nil（Metal 的表由管线状态建），管线级已通
 ```
+
+device 级的 `newIntersectionFunctionTableWithDescriptor:` 保持 nil：它没有管线状态，也就没有该 stage 的句柄可填，和 device 级可见表入口同一条理由。真正的建表入口是管线状态上的那几条，2026-12-12 全部打通，见文末「八、相交函数表与渲染可见表」。
 
 改法是两处，少改一处都不生效：
 
@@ -346,5 +348,80 @@ REIMS_IDENTITY: flags […, 0, 1, 1, 0, 0, 0, 0]        <- 第 13 位 1、第 14
 
 函数指针那条也要说清：`newVisibleFunctionTableWithDescriptor:` 在 **device** 上返回 nil 是照 Metal 自己的弃用入口来的（表由管线建），不是宿主缺口；真正能建表的是 `MTLComputePipelineState` 的那条，而它已经实现。
 
-真机上唯一还剩的光追桩是相交函数表（`newIntersectionFunctionTableWithDescriptor:`、`functionHandleWithBinaryFunction:` 都是 nil）：`wire.rs` 里只有 `RGFX_ARGUMENT_INTERSECTION_FUNCTION_TABLE` 这个参数种类，没有 host 侧的相交表对象与 SBT 映射。
+真机上相交函数表已经补齐（2026-12-12，见文末「八」）：管线状态的创建入口、词表、opaque triangle 入口、五个渲染 stage 与计算编码器的绑定全在，真机探针 `RESULT: PASS`。仍然做不到的是箱体/曲线用的自定义 intersector（`setFunction` 只能填三角形可接受词，翻译层对 box/curve 相交仍 `not_implemented`），以及渲染着色器里**读**可见函数表那个槽（翻译层报 `DrawInput { cause: Slot }`）。两条边界都在「八」里写清了实测证据。
 
+
+## 八、相交函数表与渲染可见表：补齐后的实测（2026-12-12）
+
+前面各节把「相交函数表」记成剩下的真缺口，这一节是补齐之后的实况。结论先说：**相交函数表的对象、词表、opaque triangle 入口、五个渲染 stage 与计算编码器的绑定全部打通，真机探针 PASS**；渲染阶段的可见表也能建、能填句柄、能绑、能提交。仍然做不到的只有两条，都在 vendored 翻译层里，不是客人桩：自定义 intersector（box/curve）和「渲染着色器读可见表槽」。
+
+### 8.1 改了什么
+
+客人侧（线上包源码 `~/r/guest/bundle/src`）：
+
+| 文件 | 改动 |
+| --- | --- |
+| `RgfxFunctionTable.h/.mm` | 新增 `RgfxIntersectionFunctionTable`（实现 `MTLIntersectionFunctionTable`）：`+tableOfPipeline:stage:count:device:serializer:`、`setFunction:atIndex:`、`setFunctions:withRange:`、`setOpaqueTriangleIntersectionFunctionWithSignature:atIndex:` 与其 range 形式；`gpuResourceID` / `allocatedSize` / `resourceOptions` 由 create 应答填。`setBuffer:offset:atIndex:` 与 `setBuffers:` 只记一次日志不外传（宿主没有相交函数参数） |
+| `RgfxSerializer.hpp/.cpp` | `createIntersectionFunctionTable`（同一条 `FUNCTION_TABLE_CREATE`，`_pad` 置 1 作 kind）、`setFunctionTableEntriesOpaque`（条目 id 写 `0xFFFF…FFFF`，即「没有句柄的那个 id」） |
+| `RgfxComputePipelineState.mm` | `newIntersectionFunctionTableWithDescriptor:` 由 `RGFX_UNSUPPORTED("ray tracing")` 改成真建表（stage 0） |
+| `RgfxRenderPipelineState.mm` | 5 个 `newXxxIntersectionFunctionTableWithDescriptor:` 与 `newIntersectionFunctionTableWithDescriptor:stage:` 由转调 device / 返回 nil 改成按本管线 + 对应 stage 建表；5 个 `xxxFunctionHandleWithFunction:` 由空实现改成转调 `functionHandleWithFunction:stage:`；5 个 `newVisibleFunctionTableFromXxxStageWithDescriptor:` 由转调 device（device 恒 nil）改成转调本管线的 stage 版 |
+| `RgfxCommandObjects.mm` | 计算编码器 2 条 + 渲染 5 个 stage 各 2 条（单个与 range）`setIntersectionFunctionTable(s)` 由空实现改成真发 `computeSetVisibleFunctionTable(s)` / `renderSetVisibleFunctionTable(s)`：相交表与可见表的词与绑定语义完全相同 |
+
+宿主侧：
+
+| 文件 | 改动 |
+| --- | --- |
+| `crates/reims-vgpu-graphics/src/wire.rs` | 新增 `RGFX_FUNCTION_TABLE_OPAQUE = u64::MAX`，注释写清它是 opaque triangle 条目、不是句柄 |
+| `crates/reims-vgpu/src/graphics/decode/function_table.rs` | `function_table_set` 由「一条消息一次 `set_functions`」改成按同 kind 的 run 拆分：句柄 run 走 `set_functions`，opaque run 走 `set_opaque_triangles`，range 逐段推进 |
+| `crates/reims-vgpu-vulkan/src/core/platform/function_table.rs` | trait 加 `set_opaque_triangles(range)`，文档写清「保留字、三角形候选按原样接受」 |
+| `crates/reims-vgpu-vulkan/src/rt_platform/function_table.rs` | 实现：`range.location` 越过 32 位按 `u32::MAX` 计，越界是 rt 的拒绝并计数（`RtRefusal`） |
+| `crates/reims-vgpu-vulkan/src/core/testkit/impls/function_table.rs` | Fake 实现：条目从 `set` 移到 `opaque` 集合，越界不设 |
+| `vendor/metal2vulkan/crates/metal2vulkan-runtime/src/function_table.rs` | `VisibleFunctionTable` 加 `set_opaque_triangle(index)` 与 `set_opaque_triangles(first, count)`，写 `FunctionHandle::RESERVED_WORD`（与 `bind/table.rs` 的词布局一致） |
+
+### 8.2 真机探针（线上包，exe 256,009,216 字节）
+
+相交函数表（`mtas_itable`，计算管线 1 张 + 渲染 fragment stage 1 张，各 4 项，填 opaque 与 nil，绑到 buffer 0 后画一个三角形）：
+
+```
+DEVICE: AMD - GeForce RTX 5060 Ti
+SUPPORTS_RAYTRACING: 1
+COMPUTE_PIPELINE: OK
+COMPUTE_INTERSECTION_TABLE: OK
+COMPUTE_TABLE_RID: 170983424
+COMPUTE_TABLE_SIZE: 4096
+COMPUTE_TABLE_OPTIONS: 512
+COMPUTE_TABLE_ENTRIES: OK
+COMPUTE_TABLE_BUFFERS: OK
+RENDER_PIPELINE: OK
+RENDER_INTERSECTION_TABLE: OK
+RENDER_TABLE_RID: 171048960
+RENDER_COMMIT: COMPLETED
+PIXEL: ff407fbf
+RESULT: PASS (0 failures)
+```
+
+渲染阶段可见表（`mtas_vftbind`：`functionHandleWithFunction:stage:` 拿句柄 → 建 fragment 可见表 → `setFunction:atIndex:` → 绑 buffer 0 → 画三角形）：
+
+```
+RENDER_PIPELINE: OK
+FRAGMENT_HANDLE: OK
+FRAGMENT_VISIBLE_TABLE: OK
+TABLE_RID: 170983424
+COMMIT: COMPLETED
+RESULT: PASS (0 failures)
+```
+
+### 8.3 两条仍然做不到的，及其证据
+
+1. **自定义 intersector（box/curve）**。相交表的词能写、能绑，但翻译层对 box/curve 的相交仍是 `Unsupported::not_implemented(Feature::IntersectionFunctionTable)`（`vendor/metal2vulkan/.../lower/raytracing/mod.rs` 的 `intersection_candidates` 与 `select_table`）：只有「每个读者都是 intersect 调用、且只读这一张表」这一种形状被接受。所以现在能表达的是 Metal 契约里「三角形候选按原样接受」这一半，box/curve 的自定义 intersector 要等后端把该 feature 做出来。
+2. **渲染着色器读可见表那个槽**。建表、句柄、绑定、提交都通了（上一节 PASS），但把表真当输入读的片元着色器，管线会被翻译层拒：
+
+```
+RT identity slot: SlotRef { stage: Fragment, class: Buffer, index: 0 }
+newRenderPipelineStateWithDescriptor:error:: metal2vulkan-runtime refused it
+  (a render pipeline state with DrawInput { cause: Slot } is not built)
+```
+
+同一条探针把着色器里的表参数去掉、只保留绑定，则 `RENDER_PIPELINE: OK`、`COMMIT: COMPLETED`。所以边界很明确：**渲染阶段的表对象与绑定已经实现，读表还卡在翻译层的渲染输入槽**。
+
+相交函数参数（`setBuffer:offset:atIndex:`）客人侧只记一次日志、不外传：宿主没有相交函数参数这条通道，传过去也会被拒，写清楚比假装支持好。

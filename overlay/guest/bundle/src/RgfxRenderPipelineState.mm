@@ -13,6 +13,7 @@
 #include <vector>
 
 #import "RgfxFunction.h"
+#import "RgfxFunctionTable.h"
 #import "RgfxMetalError.h"
 #import "RgfxTexture.h" // rgfxAppleGPU
 
@@ -60,6 +61,26 @@ bool fillFunctionRef(RgfxFunctionRef &fr, id<MTLFunction> fn)
 	fr.constants = [rf rgfxConstants];
 	fr.constant_count = [rf rgfxConstantCount];
 	return true;
+}
+
+/// `MTLRenderStages` as the wire's `RGFX_STAGE_*`: the stage a render state's handle or table is
+/// asked of. Any other bit names no stage a state answers these of, and 0xff names none.
+static uint32_t rgfxWireStage(MTLRenderStages stage)
+{
+	switch (stage) {
+	case MTLRenderStageVertex:
+		return RGFX_STAGE_VERTEX;
+	case MTLRenderStageFragment:
+		return RGFX_STAGE_FRAGMENT;
+	case MTLRenderStageTile:
+		return RGFX_STAGE_TILE;
+	case MTLRenderStageObject:
+		return RGFX_STAGE_OBJECT;
+	case MTLRenderStageMesh:
+		return RGFX_STAGE_MESH;
+	default:
+		return 0xff;
+	}
 }
 
 /// The arguments of a stage with no function, which binds nothing: one for every pipeline.
@@ -1165,109 +1186,145 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 
 - (id)vertexFunctionHandleWithFunction:(id<MTLFunction>)function
 {
-	(void)function;
-	RGFX_UNSUPPORTED("function pointers");
-	return nil;
+	// The stage's handle, as functionHandleWithFunction:stage: makes it.
+	return [self functionHandleWithFunction:function stage:MTLRenderStageVertex];
 }
 
 - (id)fragmentFunctionHandleWithFunction:(id<MTLFunction>)function
 {
-	(void)function;
-	RGFX_UNSUPPORTED("function pointers");
-	return nil;
+	// The stage's handle, as functionHandleWithFunction:stage: makes it.
+	return [self functionHandleWithFunction:function stage:MTLRenderStageFragment];
 }
 
 - (id)tileFunctionHandleWithFunction:(id<MTLFunction>)function
 {
-	(void)function;
-	RGFX_UNSUPPORTED("function pointers");
-	return nil;
+	// The stage's handle, as functionHandleWithFunction:stage: makes it.
+	return [self functionHandleWithFunction:function stage:MTLRenderStageTile];
 }
 
 - (id)meshFunctionHandleWithFunction:(id<MTLFunction>)function
 {
-	(void)function;
-	RGFX_UNSUPPORTED("function pointers");
-	return nil;
+	// The stage's handle, as functionHandleWithFunction:stage: makes it.
+	return [self functionHandleWithFunction:function stage:MTLRenderStageMesh];
 }
 
 - (id)objectFunctionHandleWithFunction:(id<MTLFunction>)function
 {
-	(void)function;
-	RGFX_UNSUPPORTED("function pointers");
-	return nil;
+	// The stage's handle, as functionHandleWithFunction:stage: makes it.
+	return [self functionHandleWithFunction:function stage:MTLRenderStageObject];
 }
 
 // A stage's function tables, which the base asks its device for, as these do
 // (RgfxDeviceFunctionTables).
-- (id<MTLVisibleFunctionTable>)newVisibleFunctionTableFromVertexStageWithDescriptor:
-    (MTLVisibleFunctionTableDescriptor *)descriptor
+- (id<MTLVisibleFunctionTable>)newVisibleFunctionTableFromVertexStageWithDescriptor:(MTLVisibleFunctionTableDescriptor *)descriptor
 {
-	id<RgfxDeviceFunctionTables> device = (id<RgfxDeviceFunctionTables>)self.device;
-	return [device newVisibleFunctionTableWithDescriptor:descriptor];
+	// This pipeline's stage table, not the device's: a table's entries are the state's handles.
+	return [self newVisibleFunctionTableWithDescriptor:descriptor stage:MTLRenderStageVertex];
 }
 
 - (id<MTLIntersectionFunctionTable>)newVertexIntersectionFunctionTableWithDescriptor:
     (MTLIntersectionFunctionTableDescriptor *)descriptor
 {
-	id<RgfxDeviceFunctionTables> device = (id<RgfxDeviceFunctionTables>)self.device;
-	return [device newIntersectionFunctionTableWithDescriptor:descriptor];
+	RgfxSerializer *serializer = [self serializer];
+	if (serializer == nullptr || !serializer->carriesFunctionPointers()) {
+		RGFX_UNSUPPORTED("function pointers");
+		return nil;
+	}
+	// A table of this pipeline's vertex stage: its entries are the state's vertex handles.
+	return RgfxCounted(self.device, [RgfxIntersectionFunctionTable
+	    tableOfPipeline:_objId
+	              stage:rgfxWireStage(MTLRenderStageVertex)
+	              count:descriptor.functionCount
+	             device:self.device
+	         serializer:serializer]);
 }
 
-- (id<MTLVisibleFunctionTable>)newVisibleFunctionTableFromFragmentStageWithDescriptor:
-    (MTLVisibleFunctionTableDescriptor *)descriptor
+- (id<MTLVisibleFunctionTable>)newVisibleFunctionTableFromFragmentStageWithDescriptor:(MTLVisibleFunctionTableDescriptor *)descriptor
 {
-	id<RgfxDeviceFunctionTables> device = (id<RgfxDeviceFunctionTables>)self.device;
-	return [device newVisibleFunctionTableWithDescriptor:descriptor];
+	// This pipeline's stage table, not the device's: a table's entries are the state's handles.
+	return [self newVisibleFunctionTableWithDescriptor:descriptor stage:MTLRenderStageFragment];
 }
 
 - (id<MTLIntersectionFunctionTable>)newFragmentIntersectionFunctionTableWithDescriptor:
     (MTLIntersectionFunctionTableDescriptor *)descriptor
 {
-	id<RgfxDeviceFunctionTables> device = (id<RgfxDeviceFunctionTables>)self.device;
-	return [device newIntersectionFunctionTableWithDescriptor:descriptor];
+	RgfxSerializer *serializer = [self serializer];
+	if (serializer == nullptr || !serializer->carriesFunctionPointers()) {
+		RGFX_UNSUPPORTED("function pointers");
+		return nil;
+	}
+	return RgfxCounted(self.device, [RgfxIntersectionFunctionTable
+	    tableOfPipeline:_objId
+	              stage:rgfxWireStage(MTLRenderStageFragment)
+	              count:descriptor.functionCount
+	             device:self.device
+	         serializer:serializer]);
 }
 
-- (id<MTLVisibleFunctionTable>)newVisibleFunctionTableFromTileStageWithDescriptor:
-    (MTLVisibleFunctionTableDescriptor *)descriptor
+- (id<MTLVisibleFunctionTable>)newVisibleFunctionTableFromTileStageWithDescriptor:(MTLVisibleFunctionTableDescriptor *)descriptor
 {
-	id<RgfxDeviceFunctionTables> device = (id<RgfxDeviceFunctionTables>)self.device;
-	return [device newVisibleFunctionTableWithDescriptor:descriptor];
+	// This pipeline's stage table, not the device's: a table's entries are the state's handles.
+	return [self newVisibleFunctionTableWithDescriptor:descriptor stage:MTLRenderStageTile];
 }
 
 - (id<MTLIntersectionFunctionTable>)newTileIntersectionFunctionTableWithDescriptor:
     (MTLIntersectionFunctionTableDescriptor *)descriptor
 {
-	id<RgfxDeviceFunctionTables> device = (id<RgfxDeviceFunctionTables>)self.device;
-	return [device newIntersectionFunctionTableWithDescriptor:descriptor];
+	RgfxSerializer *serializer = [self serializer];
+	if (serializer == nullptr || !serializer->carriesFunctionPointers()) {
+		RGFX_UNSUPPORTED("function pointers");
+		return nil;
+	}
+	return RgfxCounted(self.device, [RgfxIntersectionFunctionTable
+	    tableOfPipeline:_objId
+	              stage:rgfxWireStage(MTLRenderStageTile)
+	              count:descriptor.functionCount
+	             device:self.device
+	         serializer:serializer]);
 }
 
-- (id<MTLVisibleFunctionTable>)newVisibleFunctionTableFromMeshStageWithDescriptor:
-    (MTLVisibleFunctionTableDescriptor *)descriptor
+- (id<MTLVisibleFunctionTable>)newVisibleFunctionTableFromMeshStageWithDescriptor:(MTLVisibleFunctionTableDescriptor *)descriptor
 {
-	id<RgfxDeviceFunctionTables> device = (id<RgfxDeviceFunctionTables>)self.device;
-	return [device newVisibleFunctionTableWithDescriptor:descriptor];
+	// This pipeline's stage table, not the device's: a table's entries are the state's handles.
+	return [self newVisibleFunctionTableWithDescriptor:descriptor stage:MTLRenderStageMesh];
 }
 
 - (id<MTLIntersectionFunctionTable>)newMeshIntersectionFunctionTableWithDescriptor:
     (MTLIntersectionFunctionTableDescriptor *)descriptor
 {
-	id<RgfxDeviceFunctionTables> device = (id<RgfxDeviceFunctionTables>)self.device;
-	return [device newIntersectionFunctionTableWithDescriptor:descriptor];
+	RgfxSerializer *serializer = [self serializer];
+	if (serializer == nullptr || !serializer->carriesFunctionPointers()) {
+		RGFX_UNSUPPORTED("function pointers");
+		return nil;
+	}
+	return RgfxCounted(self.device, [RgfxIntersectionFunctionTable
+	    tableOfPipeline:_objId
+	              stage:rgfxWireStage(MTLRenderStageMesh)
+	              count:descriptor.functionCount
+	             device:self.device
+	         serializer:serializer]);
 }
 
-- (id<MTLVisibleFunctionTable>)newVisibleFunctionTableFromObjectStageWithDescriptor:
-    (MTLVisibleFunctionTableDescriptor *)descriptor
+- (id<MTLVisibleFunctionTable>)newVisibleFunctionTableFromObjectStageWithDescriptor:(MTLVisibleFunctionTableDescriptor *)descriptor
 {
-	id<RgfxDeviceFunctionTables> device = (id<RgfxDeviceFunctionTables>)self.device;
-	return [device newVisibleFunctionTableWithDescriptor:descriptor];
+	// This pipeline's stage table, not the device's: a table's entries are the state's handles.
+	return [self newVisibleFunctionTableWithDescriptor:descriptor stage:MTLRenderStageObject];
 }
 
 - (id<MTLIntersectionFunctionTable>)newObjectIntersectionFunctionTableWithDescriptor:
     (MTLIntersectionFunctionTableDescriptor *)descriptor
 {
-	id<RgfxDeviceFunctionTables> device = (id<RgfxDeviceFunctionTables>)self.device;
-	return [device newIntersectionFunctionTableWithDescriptor:descriptor];
+	RgfxSerializer *serializer = [self serializer];
+	if (serializer == nullptr || !serializer->carriesFunctionPointers()) {
+		RGFX_UNSUPPORTED("function pointers");
+		return nil;
+	}
+	return RgfxCounted(self.device, [RgfxIntersectionFunctionTable
+	    tableOfPipeline:_objId
+	              stage:rgfxWireStage(MTLRenderStageObject)
+	              count:descriptor.functionCount
+	             device:self.device
+	         serializer:serializer]);
 }
 
 // A tile pipeline with more binary functions: binary functions, as
@@ -1446,8 +1503,20 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 - (id<MTLFunctionHandle>)functionHandleWithFunction:(id<MTLFunction>)function
                                               stage:(MTLRenderStages)stage
 {
-	RGFX_UNSUPPORTED("function pointers");
-	return nil;
+	RgfxSerializer *serializer = [self serializer];
+	if (serializer == nullptr || !serializer->carriesFunctionPointers()) {
+		RGFX_UNSUPPORTED("function pointers");
+		return nil;
+	}
+	if (function == nil)
+		return nil;
+	// The stage's handle, made as a compute state's kernel handle is; nil, also the host's, for a
+	// function that stage links none of.
+	return [RgfxFunctionHandle handleOfFunction:function
+	                                   pipeline:_objId
+	                                      stage:rgfxWireStage(stage)
+	                                     device:self.device
+	                                 serializer:serializer];
 }
 
 - (id<MTLFunctionHandle>)functionHandleWithName:(NSString *)name stage:(MTLRenderStages)stage
@@ -1491,16 +1560,37 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
                                    (MTLVisibleFunctionTableDescriptor *)descriptor
                                                                stage:(MTLRenderStages)stage
 {
-	RGFX_UNSUPPORTED("function pointers");
-	return nil;
+	RgfxSerializer *serializer = [self serializer];
+	if (serializer == nullptr || !serializer->carriesFunctionPointers()) {
+		RGFX_UNSUPPORTED("function pointers");
+		return nil;
+	}
+	id<MTLDevice> device = self.device;
+	// The stage only names the stage the table serves; its entries are the state's handles of it.
+	return RgfxCounted(device, [RgfxVisibleFunctionTable tableOfPipeline:_objId
+	                                                              stage:rgfxWireStage(stage)
+	                                                              count:descriptor.functionCount
+	                                                             device:device
+	                                                         serializer:serializer]);
 }
 
 - (id<MTLIntersectionFunctionTable>)
     newIntersectionFunctionTableWithDescriptor:(MTLIntersectionFunctionTableDescriptor *)descriptor
                                          stage:(MTLRenderStages)stage
 {
-	RGFX_UNSUPPORTED("ray tracing");
-	return nil;
+	RgfxSerializer *serializer = [self serializer];
+	if (serializer == nullptr || !serializer->carriesFunctionPointers()) {
+		RGFX_UNSUPPORTED("function pointers");
+		return nil;
+	}
+	// The stage only names the stage the table serves; its entries are the state's handles of it,
+	// and its opaque triangle entries behave alike in every stage.
+	return RgfxCounted(self.device, [RgfxIntersectionFunctionTable
+	    tableOfPipeline:_objId
+	              stage:rgfxWireStage(stage)
+	              count:descriptor.functionCount
+	             device:self.device
+	         serializer:serializer]);
 }
 
 @end

@@ -297,6 +297,48 @@ pub enum IntersectionKind {
     Curve,
 }
 
+/// One intersection parameter of an intersection function's type, in parameter order: an id the
+/// function's signature tag names (`air.origin`, `air.direction`, ...), the value a dispatch
+/// passes the call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IntersectionParam {
+    /// `air.origin` (`[[origin]]`): the candidate ray's origin.
+    Origin,
+    /// `air.direction` (`[[direction]]`): the candidate ray's direction.
+    Direction,
+    /// `air.min_distance` (`[[min_distance]]`): the nearest distance the query accepts.
+    MinDistance,
+    /// `air.max_distance` (`[[max_distance]]`): the farthest distance the query accepts.
+    MaxDistance,
+    /// `air.primitive_id` (`[[primitive_id]]`): the candidate's id within its instance.
+    PrimitiveId,
+}
+
+/// The result an intersection function answers, as the fields its return type names
+/// (`air.accept_intersection`, `air.distance`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct IntersectionResult {
+    /// Whether it accepts the candidate (`air.accept_intersection`).
+    pub accept: bool,
+    /// The distance it states (`air.distance`), read when it accepts.
+    pub distance: bool,
+}
+
+/// An intersection function's signature, when it is one a dispatch can call: the ids its
+/// parameters are, in order, and the fields its result states.
+///
+/// Apple states the bounding-box signature (`[[intersection(bounding_box)]]`) as the five ids
+/// [`IntersectionFunc::layout`] returns, in that order, before the function's own arguments (the
+/// buffers a table binds); its result is a struct of `accept_intersection` and `distance`. The
+/// triangle and curve signatures are not modelled here, so they have no layout.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct IntersectionLayout {
+    /// The intersection parameters, in parameter order, before the function's own arguments.
+    pub params: Vec<IntersectionParam>,
+    /// The fields its result states.
+    pub result: IntersectionResult,
+}
+
 /// An intersection function a module exports: its `!air.intersection` entry.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct IntersectionFunction {
@@ -311,6 +353,36 @@ pub struct IntersectionFunction {
     /// `min_distance`, `max_distance`, `primitive_id`, the ids the tag names) and, after them, the
     /// function's own arguments (the buffers the table binds).
     pub params: u32,
+}
+
+impl IntersectionFunction {
+    /// The signature this function's parameters and result have, when a dispatch can call it
+    /// ([`IntersectionLayout`]): the bounding-box kind's five ids, in their order, provided the
+    /// function takes at least that many parameters. A triangle or curve kind, or a type shorter
+    /// than the signature it claims, has no layout, and a pipeline whose `intersect` may reach
+    /// such a function is refused rather than called with the wrong arguments.
+    pub fn layout(&self) -> Option<IntersectionLayout> {
+        /// The bounding-box signature's parameters, in the order Apple states them.
+        const BOUNDING_BOX: [IntersectionParam; 5] = [
+            IntersectionParam::Origin,
+            IntersectionParam::Direction,
+            IntersectionParam::MinDistance,
+            IntersectionParam::MaxDistance,
+            IntersectionParam::PrimitiveId,
+        ];
+        match self.kind {
+            IntersectionKind::BoundingBox if self.params >= BOUNDING_BOX.len() as u32 => {
+                Some(IntersectionLayout {
+                    params: BOUNDING_BOX.to_vec(),
+                    result: IntersectionResult {
+                        accept: true,
+                        distance: true,
+                    },
+                })
+            }
+            _ => None,
+        }
+    }
 }
 
 /// An entry point.
@@ -1437,4 +1509,61 @@ pub struct LinkageSignature {
     pub kind: LinkageSignatureKind,
     /// The number of operands after that string (not decoded).
     pub operands: u32,
+}
+
+// The signatures an intersection function's parameters and result have, by kind and parameter
+// count: what a dispatch reads to call one.
+#[cfg(test)]
+mod intersection_layout_tests {
+    use super::*;
+
+    fn function(kind: IntersectionKind, params: u32) -> IntersectionFunction {
+        IntersectionFunction {
+            func: FuncId::new(0),
+            name: Box::from(&b"box_isect"[..]),
+            kind,
+            params,
+        }
+    }
+
+    /// A bounding-box function's five ids come in Apple's order before its own arguments, and its
+    /// result states `accept_intersection` and `distance`.
+    #[test]
+    fn bounding_box_layout_is_the_five_ids() {
+        let layout = function(IntersectionKind::BoundingBox, 5)
+            .layout()
+            .expect("the bounding-box signature is modelled");
+        assert_eq!(
+            layout.params,
+            vec![
+                IntersectionParam::Origin,
+                IntersectionParam::Direction,
+                IntersectionParam::MinDistance,
+                IntersectionParam::MaxDistance,
+                IntersectionParam::PrimitiveId,
+            ]
+        );
+        assert!(layout.result.accept);
+        assert!(layout.result.distance);
+    }
+
+    /// A bounding-box function that binds its own buffers takes more than the five: the ids are
+    /// still the first five, and the rest are the function's own arguments.
+    #[test]
+    fn bounding_box_layout_leaves_the_own_arguments() {
+        let layout = function(IntersectionKind::BoundingBox, 6)
+            .layout()
+            .expect("six parameters are at least the five");
+        assert_eq!(layout.params.len(), 5);
+    }
+
+    /// A kind whose signature this front end does not model, or a type shorter than its claimed
+    /// signature, has no layout: a dispatch cannot call it.
+    #[test]
+    fn unmodelled_signatures_have_no_layout() {
+        assert_eq!(function(IntersectionKind::Triangle, 5).layout(), None);
+        assert_eq!(function(IntersectionKind::Curve, 5).layout(), None);
+        assert_eq!(function(IntersectionKind::Unknown, 5).layout(), None);
+        assert_eq!(function(IntersectionKind::BoundingBox, 4).layout(), None);
+    }
 }

@@ -228,8 +228,17 @@ pub(super) fn decode(
                         }
                         _ => return Err(site.err(AbiError::BadValue, None)),
                     };
-                    abi.intersection_functions
-                        .push(IntersectionFunction { func, kind, params });
+                    let name: Box<[u8]> = m
+                        .func(func)
+                        .and_then(|f| m.symbols().get(f.name))
+                        .unwrap_or_default()
+                        .into();
+                    abi.intersection_functions.push(IntersectionFunction {
+                        func,
+                        name,
+                        kind,
+                        params,
+                    });
                 }
             }
             Named::FunctionConstants => {

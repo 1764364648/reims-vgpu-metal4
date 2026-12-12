@@ -281,6 +281,11 @@ pub struct Entry {
     /// and registered ([`crate::abi::AirAbi::intersection_functions`]), but no dispatch is
     /// synthesized for them yet: a pipeline whose `intersect` may reach one is still refused.
     pub intersection_candidates: bool,
+    /// The intersection function a table entry can reach, when the pipeline's modules export one
+    /// of the shape a dispatch can call ([`intersector::plan`]): the word that selects it and the
+    /// function it calls. `None` when a dispatch cannot be built, which is when a pipeline whose
+    /// `intersect` may reach an intersection function is refused.
+    pub intersector: Option<intersector::Target>,
     /// Whether the module declares function constants (`air.function_constants`). Metal lays
     /// out the threadgroup objects of the specialized function, whose references a constant may
     /// remove, so an integer threadgroup address is not translated in such a module.
@@ -501,6 +506,14 @@ pub fn specialize_dynamic(
         || linked
             .iter()
             .any(|l| l.code.is_err() && l.functions.iter().any(|f| f.handle.is_some()));
+    // The intersection functions this pipeline's modules export, with the names a table holds
+    // them under: the entry's own, then each linked module's.
+    let mut intersection_functions = abi.intersection_functions.clone();
+    for l in linked {
+        if let Ok(code) = &l.code {
+            intersection_functions.extend(code.abi.intersection_functions.iter().cloned());
+        }
+    }
     let (mut parts, mut stubs, linked_samplers, candidates) = link::link(
         module.into_parts(),
         abi,
@@ -508,6 +521,19 @@ pub fn specialize_dynamic(
         abi.reaches_function_tables(ep),
         m,
     )?;
+    // Which intersection function a table entry reaches, when the pipeline's modules export one of
+    // the shape a dispatch can call: the choice the lowering would make at a bounding-box candidate.
+    let intersectors: Vec<intersector::Link> = candidates
+        .iter()
+        .filter_map(|c| {
+            c.def.as_ref().ok().map(|def| intersector::Link {
+                name: c.name.clone(),
+                word: c.word,
+                def: *def,
+            })
+        })
+        .collect();
+    let intersector = intersector::plan(&intersection_functions, &intersectors);
     fc::bind(
         &parts.types,
         &mut parts.consts,
@@ -923,6 +949,7 @@ pub fn specialize_dynamic(
         linked_sampler_groups,
         unnumbered_linked_samplers,
         intersection_candidates,
+        intersector,
         function_constants: !abi.function_constants.is_empty(),
         undefined_reads: undefined_reads.into_iter().collect(),
         function_tables,

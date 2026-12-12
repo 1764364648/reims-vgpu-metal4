@@ -52,21 +52,19 @@ pub struct Target {
 /// of the ABI's intersection functions (`AirAbi::intersection_functions`) is a bounding-box intersector
 /// of the plain five-parameter shape, or more than one is.
 ///
-/// `functions` pairs each exported intersection function with its name in its own module, which is
-/// the name a table holds it under; `links` is the entry's linked functions that a table can hold.
-pub fn plan<'a>(
-    functions: impl IntoIterator<Item = (&'a [u8], IntersectionFunction)>,
-    links: &[Link],
-) -> Option<Target> {
+/// `functions` are the intersection functions the entry's modules export ([`AirAbi::intersection_functions`]
+/// of each), each carrying the name a table holds it under; `links` is the entry's linked functions
+/// that a table can hold.
+pub fn plan(functions: &[IntersectionFunction], links: &[Link]) -> Option<Target> {
     let mut chosen: Option<Target> = None;
-    for (name, function) in functions {
+    for function in functions {
         if function.kind != IntersectionKind::BoundingBox {
             continue;
         }
         if function.params != INTERSECTION_PARAMS {
             continue;
         }
-        let Some(link) = links.iter().find(|l| &*l.name == name) else {
+        let Some(link) = links.iter().find(|l| l.name == function.name) else {
             continue;
         };
         if chosen.is_some() {
@@ -86,9 +84,10 @@ pub fn plan<'a>(
 mod tests {
     use super::*;
 
-    fn function(func: u32, kind: IntersectionKind, params: u32) -> IntersectionFunction {
+    fn function(name: &str, func: u32, kind: IntersectionKind, params: u32) -> IntersectionFunction {
         IntersectionFunction {
             func: FuncId::new(func),
+            name: name.as_bytes().into(),
             kind,
             params,
         }
@@ -105,10 +104,10 @@ mod tests {
     /// One bounding-box intersector of the plain shape is chosen, with its table word.
     #[test]
     fn chooses_the_bounding_box_intersector() {
-        let functions = [(&b"box_isect"[..], function(3, IntersectionKind::BoundingBox, 5))];
+        let functions = [function("box_isect", 3, IntersectionKind::BoundingBox, 5)];
         let links = [link("box_isect", 0x8000_0001, 9)];
         assert_eq!(
-            plan(functions, &links),
+            plan(&functions, &links),
             Some(Target {
                 word: 0x8000_0001,
                 def: FuncId::new(9),
@@ -119,36 +118,36 @@ mod tests {
     /// A curve intersector is not chosen: an opaque AABB candidate carries no control points.
     #[test]
     fn skips_a_curve_intersector() {
-        let functions = [(&b"curve_isect"[..], function(3, IntersectionKind::Curve, 5))];
+        let functions = [function("curve_isect", 3, IntersectionKind::Curve, 5)];
         let links = [link("curve_isect", 7, 9)];
-        assert_eq!(plan(functions, &links), None);
+        assert_eq!(plan(&functions, &links), None);
     }
 
     /// An intersector that takes a buffer of its own is not chosen: the table's bindings are not on
     /// the wire, so it would read nothing.
     #[test]
     fn skips_an_intersector_with_its_own_arguments() {
-        let functions = [(&b"box_isect"[..], function(3, IntersectionKind::BoundingBox, 6))];
+        let functions = [function("box_isect", 3, IntersectionKind::BoundingBox, 6)];
         let links = [link("box_isect", 7, 9)];
-        assert_eq!(plan(functions, &links), None);
+        assert_eq!(plan(&functions, &links), None);
     }
 
     /// A function the entry does not link under that name cannot be called: nothing to select.
     #[test]
     fn skips_an_unlinked_intersector() {
-        let functions = [(&b"box_isect"[..], function(3, IntersectionKind::BoundingBox, 5))];
+        let functions = [function("box_isect", 3, IntersectionKind::BoundingBox, 5)];
         let links = [link("other", 7, 9)];
-        assert_eq!(plan(functions, &links), None);
+        assert_eq!(plan(&functions, &links), None);
     }
 
     /// Two reachable bounding-box intersectors leave the choice to a word the plan does not know.
     #[test]
     fn refuses_two_reachable_intersectors() {
         let functions = [
-            (&b"box_a"[..], function(3, IntersectionKind::BoundingBox, 5)),
-            (&b"box_b"[..], function(4, IntersectionKind::BoundingBox, 5)),
+            function("box_a", 3, IntersectionKind::BoundingBox, 5),
+            function("box_b", 4, IntersectionKind::BoundingBox, 5),
         ];
         let links = [link("box_a", 7, 9), link("box_b", 8, 10)];
-        assert_eq!(plan(functions, &links), None);
+        assert_eq!(plan(&functions, &links), None);
     }
 }

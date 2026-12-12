@@ -295,10 +295,13 @@ pub enum IntersectionKind {
 }
 
 /// An intersection function a module exports: its `!air.intersection` entry.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct IntersectionFunction {
     /// The function.
     pub func: FuncId,
+    /// The function's name in its module: the name a visible-function table holds it under, and
+    /// the name a linked pipeline's table entry reaches it by.
+    pub name: Box<[u8]>,
     /// The candidates it accepts.
     pub kind: IntersectionKind,
     /// How many parameters its type takes: the intersection parameters (`origin`, `direction`,

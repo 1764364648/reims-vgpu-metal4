@@ -134,6 +134,7 @@ mod global_binding;
 mod global_builtin;
 mod inline;
 mod interface;
+mod intersector;
 mod legacy_matrix;
 mod link;
 #[cfg(test)]

@@ -425,3 +425,30 @@ newRenderPipelineStateWithDescriptor:error:: metal2vulkan-runtime refused it
 同一条探针把着色器里的表参数去掉、只保留绑定，则 `RENDER_PIPELINE: OK`、`COMMIT: COMPLETED`。所以边界很明确：**渲染阶段的表对象与绑定已经实现，读表还卡在翻译层的渲染输入槽**。
 
 相交函数参数（`setBuffer:offset:atIndex:`）客人侧只记一次日志、不外传：宿主没有相交函数参数这条通道，传过去也会被拒，写清楚比假装支持好。
+
+### 8.4 自定义 intersector 的 AIR 前端（2026-12-12 晚，已提交 `71a19d3`）
+
+改之前，带相交函数的 MSL 连 AIR 都进不来：`metal2vulkan-air` 的解码在元数据第一步就撞墙，因为 `air.intersection` 不在 `abi/module.rs` 的已知键表里。
+
+```
+DECODE ERR: InvalidInput(InputError { kind: Abi(UnknownKey),
+  at: Metadata { entry: Some("air.intersection"), arg: None, key: None }, saw: None })
+```
+
+现在这条通了：`air.intersection` 认成 `Named::Intersection`，逐条读出函数、候选类型（按 `air.bounding_box` / `air.triangle` / `air.curve` 标签判定）和参数个数，压进 `AirAbi::intersection_functions`，并按符号名注册成库函数条目（`EntrySource::Intersection` 走 `FunctionSource::Visible`）。拿真机 AIR 复核：
+
+```
+box_isect.air  -> DECODE OK: entries=0 structs=0 visible=0 isect=1
+                  isect func=Some("box_isect") kind=BoundingBox params=5
+k_noop.air     -> DECODE OK: entries=1
+```
+
+`params=5` 正好是 `origin / direction / min_distance / max_distance / primitive_id`，与 WWDC20 展开式一致，无额外绑定缓冲。
+
+**这条只到「能解码、能注册」，还不会命中。** 运行时派发一行未写，行为与 8.3 完全一致，所以文档口径不变。要真跑通还得三件事：
+
+1. `lower/raytracing/emit.rs` 的 `traverse()` 里 AABB 候选（类型 1）现在直接跳过，要改成取候选盒、调相交函数、接受则发 `OpRayQueryGenerateIntersectionKHR(t)`；
+2. 相交函数的调用得在 canon 层合成——`intersect()` 是 intrinsic，AIR 里没有对表项的那次间接调用，`devirt` 那条「改写间接调用」的路子对它是空的；`link.rs` 的 `Candidate { word, def }` 与 `LinkedName.handle` 已经备好了「表项字 → 已导入函数」，缺的是造块、造调用、造返回值选择；
+3. 相交函数读额外缓冲（`setBuffer:offset:atIndex:`）客人侧还没外传，宿主也没有这条通道。
+
+这就是现在这条缺口的准确形状：**不是「AIR 前端完全没有相交函数」，而是「前端有了，派发没有」**。AIR 的来源也记一笔：客户机没有 `metal` 命令行编译器，`MTLBinaryArchive` 序列化只出 102 B 空档，能用的是同层私有 SPI `-bitcodeData`（探针两行：声明 protocol，然后 `[(id<SPIProbe>)fn bitcodeData]`）。

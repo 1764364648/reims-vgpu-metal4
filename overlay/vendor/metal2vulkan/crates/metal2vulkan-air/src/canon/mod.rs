@@ -275,9 +275,10 @@ pub struct Entry {
     /// entry reaches it, as Metal numbers it.
     pub unnumbered_linked_samplers: bool,
     /// Whether a function the pipeline can place in a table (a linked function with a handle) may
-    /// be an intersection function: one whose module did not decode. A module that holds an
-    /// intersection function does not decode (`!air.intersection` is not read), so a decoded
-    /// module's are visible functions, which an intersection function table cannot hold.
+    /// be an intersection function: one its module lists in `!air.intersection`, or one whose
+    /// module did not decode. Such a module decodes now, so its intersection functions are known
+    /// and registered ([`crate::abi::AirAbi::intersection_functions`]), but no dispatch is
+    /// synthesized for them yet: a pipeline whose `intersect` may reach one is still refused.
     pub intersection_candidates: bool,
     /// Whether the module declares function constants (`air.function_constants`). Metal lays
     /// out the threadgroup objects of the specialized function, whose references a constant may

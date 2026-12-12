@@ -56,7 +56,7 @@
 
 修后真机实测：`mtas_stream`（同缓冲 blit→build）`-1.000 → 1.000`，`mtas_stream2 -1.000 → 1.000`，`mtas_stream3 -1.000 → 1.000`，`mtas_stream4` / `mtas_stream5` / `mtas_query` / `mtas_inst`（`INSTANCE_PROVEN`）全部不回退。宿主日志同步印证：修前 `REIMS_VERTS … written=false [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]`，修后同一支探针是 `[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]`。
 
-相交函数表在 2026-12-12 已补齐（见第 49 行那段与文档第八节），只剩翻译层的两条边界。把 BUILD 做进客户机命令流（`RGFX_OP_*ACCEL*` 一族）现在是性能优化项，不再是语义缺口。
+相交函数表在 2026-12-12 已补齐（见第 49 行那段与文档第八节）。翻译层还剩两条边界，但第二条已经推进了一半：`air.intersection` 现在能解码、相交函数能注册成库函数条目（`box_isect` 实测 `kind=BoundingBox params=5`），只是运行时派发还没写，命中行为与之前一样。把 BUILD 做进客户机命令流（`RGFX_OP_*ACCEL*` 一族）现在是性能优化项，不再是语义缺口。
 
 
 还有一处必须写清：`overlay/guest` 的客户机源码是 12-08 快照，比线上包旧；用它 `make bundle` 重编后实测三角形都打不中（`HIT_DISTANCE: -1.000`），装回原包立刻恢复 `1.000`。所以线上能力以**二进制包为准**，overlay 里的实例分支属于未验证实验代码。逐条证据与复现命令见 [docs/metal4-unimplemented.md](docs/metal4-unimplemented.md) 的「光线追踪」一节。

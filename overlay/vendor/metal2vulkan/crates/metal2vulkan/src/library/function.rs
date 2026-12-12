@@ -582,6 +582,9 @@ fn from_module(bytes: &[u8], hash: Hash256) -> Result<Library, Error> {
                 AbiStage::Fragment { .. } => FunctionStage::Fragment,
                 AbiStage::Object { .. } => FunctionStage::Object,
                 AbiStage::Mesh { .. } => FunctionStage::Mesh,
+                // A library states an intersection function as one (`TYPE` 6), so its entry keeps
+                // that stage even though no pipeline stage list names it.
+                AbiStage::Intersection => FunctionStage::Intersection,
             },
             air_hash: hash,
             constants: constants.clone(),

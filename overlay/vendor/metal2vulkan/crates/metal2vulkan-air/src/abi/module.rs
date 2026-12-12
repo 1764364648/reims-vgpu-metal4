@@ -75,6 +75,57 @@ const NAMED: &[(&str, Named)] = &[
     ("llvm.dbg.cu", Named::DebugCompileUnits),
 ];
 
+/// The signature `node` (`!air.intersection`'s one entry) states: the intersection parameters its
+/// first inner list names (`air.origin` and its siblings), in the order it lists them, and the
+/// fields its result list names (`air.accept_intersection`, `air.distance`).
+///
+/// Each child of the node is a list of field descriptors, each descriptor a list whose strings
+/// name the field's tag, type and name: the result's fields, then the parameters'. The kind's own
+/// tag is a string, not a list, so it is not read here.
+fn intersection_signature(
+    m: &Module,
+    node: MdId,
+) -> (Vec<crate::abi::IntersectionParam>, crate::abi::IntersectionResult) {
+    use crate::abi::{IntersectionParam, IntersectionResult};
+    let mut roles = Vec::new();
+    let mut result = IntersectionResult {
+        accept: false,
+        distance: false,
+    };
+    let Some(Md::Node { ops, .. }) = m.md(node) else {
+        return (roles, result);
+    };
+    for child in ops.iter().flatten() {
+        let Some(Md::Node { ops: fields, .. }) = m.md(*child) else {
+            continue;
+        };
+        for field in fields.iter().flatten() {
+            let Some(Md::Node { ops: atoms, .. }) = m.md(*field) else {
+                continue;
+            };
+            for atom in atoms.iter().flatten() {
+                let Some(Md::String(s)) = m.md(*atom) else {
+                    continue;
+                };
+                let Some(name) = m.symbols().get(*s) else {
+                    continue;
+                };
+                match name {
+                    b"air.origin" => roles.push(IntersectionParam::Origin),
+                    b"air.direction" => roles.push(IntersectionParam::Direction),
+                    b"air.min_distance" => roles.push(IntersectionParam::MinDistance),
+                    b"air.max_distance" => roles.push(IntersectionParam::MaxDistance),
+                    b"air.primitive_id" => roles.push(IntersectionParam::PrimitiveId),
+                    b"air.accept_intersection" => result.accept = true,
+                    b"air.distance" => result.distance = true,
+                    _ => {}
+                }
+            }
+        }
+    }
+    (roles, result)
+}
+
 /// Decode every named list of `m`. Entries are decoded kernel, vertex, fragment, object, mesh,
 /// each in list order.
 pub(super) fn decode(
@@ -233,13 +284,15 @@ pub(super) fn decode(
                         .and_then(|f| m.symbols().get(f.name))
                         .unwrap_or_default()
                         .into();
+                    let (params_roles, result) = intersection_signature(m, id);
                     abi.intersection_functions.push(IntersectionFunction {
                         func,
                         name,
                         kind,
                         params,
-                    });
-                }
+                        params_roles,
+                        result,
+                    });                }
             }
             Named::FunctionConstants => {
                 cx.meter.reserve(&mut abi.function_constants, ops.len())?;

@@ -353,14 +353,24 @@ pub struct IntersectionFunction {
     /// `min_distance`, `max_distance`, `primitive_id`, the ids the tag names) and, after them, the
     /// function's own arguments (the buffers the table binds).
     pub params: u32,
+    /// The intersection parameters the function's own parameters state, in parameter order: the
+    /// `air.origin`-family tag each of the leading parameters carries
+    /// ([`IntersectionParam`]). Empty when no parameter carries one, or when the module states
+    /// none it can read: a dispatch then has no measured answer for where the five ids sit.
+    pub params_roles: Vec<IntersectionParam>,
+    /// The fields the function's result states ([`IntersectionResult`]): both false when the module
+    /// states neither.
+    pub result: IntersectionResult,
 }
 
 impl IntersectionFunction {
     /// The signature this function's parameters and result have, when a dispatch can call it
-    /// ([`IntersectionLayout`]): the bounding-box kind's five ids, in their order, provided the
-    /// function takes at least that many parameters. A triangle or curve kind, or a type shorter
-    /// than the signature it claims, has no layout, and a pipeline whose `intersect` may reach
-    /// such a function is refused rather than called with the wrong arguments.
+    /// ([`IntersectionLayout`]): the bounding-box kind's five ids, in the order the function's
+    /// parameters state them ([`IntersectionFunction::params_roles`]), provided the function takes
+    /// at least that many parameters. A triangle or curve kind, a type without the five ids, a
+    /// function whose parameters state none of them, or a type shorter than the signature it
+    /// claims, has no layout, and a pipeline whose `intersect` may reach such a function is refused
+    /// rather than called with the wrong arguments.
     pub fn layout(&self) -> Option<IntersectionLayout> {
         /// The bounding-box signature's parameters, in the order Apple states them.
         const BOUNDING_BOX: [IntersectionParam; 5] = [
@@ -370,17 +380,25 @@ impl IntersectionFunction {
             IntersectionParam::MaxDistance,
             IntersectionParam::PrimitiveId,
         ];
+        // The five ids, and only them: the parameters after them are the function's own arguments,
+        // which a table binds rather than a dispatch passes.
+        let first: Vec<IntersectionParam> = self
+            .params_roles
+            .iter()
+            .copied()
+            .take(BOUNDING_BOX.len())
+            .collect();
+        if first != BOUNDING_BOX {
+            return None;
+        }
         match self.kind {
-            IntersectionKind::BoundingBox if self.params >= BOUNDING_BOX.len() as u32 => {
-                Some(IntersectionLayout {
-                    params: BOUNDING_BOX.to_vec(),
-                    result: IntersectionResult {
-                        accept: true,
-                        distance: true,
-                    },
-                })
+            IntersectionKind::BoundingBox => Some(IntersectionLayout {
+                params: first,
+                result: self.result,
+            }),
+            IntersectionKind::Triangle | IntersectionKind::Curve | IntersectionKind::Unknown => {
+                None
             }
-            _ => None,
         }
     }
 }
@@ -533,6 +551,12 @@ pub enum Stage {
         /// `air.max_work_group_size` (`[[max_total_threads_per_threadgroup]]`).
         max_total_threads: Option<u32>,
     },
+    /// An intersection function (`!air.intersection` with a bounding-box tag): a function a
+    /// visible-function table entry can name, called by a ray query's traversal rather than by
+    /// a stage of its own. It has no entry interface: its five intersection parameters bind the
+    /// candidate a dispatch passes, and its result states whether it accepts and at what
+    /// distance. A stage list never names one.
+    Intersection,
 }
 
 impl Stage {
@@ -556,7 +580,7 @@ impl Stage {
                 max_total_threads, ..
             }
             | Stage::Mesh { max_total_threads } => max_total_threads,
-            Stage::Vertex { .. } | Stage::Fragment { .. } => None,
+            Stage::Vertex { .. } | Stage::Fragment { .. } | Stage::Intersection => None,
         }
     }
 }
@@ -1517,32 +1541,41 @@ pub struct LinkageSignature {
 mod intersection_layout_tests {
     use super::*;
 
-    fn function(kind: IntersectionKind, params: u32) -> IntersectionFunction {
+    fn function(
+        kind: IntersectionKind,
+        params: u32,
+        params_roles: &[IntersectionParam],
+    ) -> IntersectionFunction {
         IntersectionFunction {
             func: FuncId::new(0),
             name: Box::from(&b"box_isect"[..]),
             kind,
             params,
+            params_roles: params_roles.to_vec(),
+            result: IntersectionResult {
+                accept: true,
+                distance: true,
+            },
         }
     }
 
-    /// A bounding-box function's five ids come in Apple's order before its own arguments, and its
-    /// result states `accept_intersection` and `distance`.
+    /// The five ids, in Apple's order.
+    const FIVE: [IntersectionParam; 5] = [
+        IntersectionParam::Origin,
+        IntersectionParam::Direction,
+        IntersectionParam::MinDistance,
+        IntersectionParam::MaxDistance,
+        IntersectionParam::PrimitiveId,
+    ];
+
+    /// A bounding-box function's five ids come in Apple's order, and its result states
+    /// `accept_intersection` and `distance`.
     #[test]
     fn bounding_box_layout_is_the_five_ids() {
-        let layout = function(IntersectionKind::BoundingBox, 5)
+        let layout = function(IntersectionKind::BoundingBox, 5, &FIVE)
             .layout()
             .expect("the bounding-box signature is modelled");
-        assert_eq!(
-            layout.params,
-            vec![
-                IntersectionParam::Origin,
-                IntersectionParam::Direction,
-                IntersectionParam::MinDistance,
-                IntersectionParam::MaxDistance,
-                IntersectionParam::PrimitiveId,
-            ]
-        );
+        assert_eq!(layout.params, FIVE.to_vec());
         assert!(layout.result.accept);
         assert!(layout.result.distance);
     }
@@ -1551,19 +1584,50 @@ mod intersection_layout_tests {
     /// still the first five, and the rest are the function's own arguments.
     #[test]
     fn bounding_box_layout_leaves_the_own_arguments() {
-        let layout = function(IntersectionKind::BoundingBox, 6)
+        let layout = function(IntersectionKind::BoundingBox, 6, &FIVE)
             .layout()
             .expect("six parameters are at least the five");
         assert_eq!(layout.params.len(), 5);
+    }
+
+    /// A function whose parameters state the five ids in another order is not called with the
+    /// signature's: the module said where they sit and the answer disagrees.
+    #[test]
+    fn a_reordered_signature_has_no_layout() {
+        let reordered = [
+            IntersectionParam::Direction,
+            IntersectionParam::Origin,
+            IntersectionParam::MinDistance,
+            IntersectionParam::MaxDistance,
+            IntersectionParam::PrimitiveId,
+        ];
+        assert_eq!(
+            function(IntersectionKind::BoundingBox, 5, &reordered).layout(),
+            None
+        );
+    }
+
+    /// A module that states none of the tags has no measured answer for where the ids sit.
+    #[test]
+    fn an_untagged_signature_has_no_layout() {
+        assert_eq!(function(IntersectionKind::BoundingBox, 5, &[]).layout(), None);
     }
 
     /// A kind whose signature this front end does not model, or a type shorter than its claimed
     /// signature, has no layout: a dispatch cannot call it.
     #[test]
     fn unmodelled_signatures_have_no_layout() {
-        assert_eq!(function(IntersectionKind::Triangle, 5).layout(), None);
-        assert_eq!(function(IntersectionKind::Curve, 5).layout(), None);
-        assert_eq!(function(IntersectionKind::Unknown, 5).layout(), None);
-        assert_eq!(function(IntersectionKind::BoundingBox, 4).layout(), None);
+        assert_eq!(function(IntersectionKind::Triangle, 5, &FIVE).layout(), None);
+        assert_eq!(function(IntersectionKind::Curve, 5, &FIVE).layout(), None);
+        assert_eq!(function(IntersectionKind::Unknown, 5, &FIVE).layout(), None);
+        assert_eq!(
+            function(
+                IntersectionKind::BoundingBox,
+                4,
+                &FIVE[..4]
+            )
+            .layout(),
+            None
+        );
     }
 }

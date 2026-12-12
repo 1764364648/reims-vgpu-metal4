@@ -461,3 +461,13 @@ k_noop.air     -> DECODE OK: entries=1
 
 真正剩下的只有一件，范围比原来窄：**把相交函数自己的 AIR body 编成那个 routine**。现在 `lower/emit.rs:1645` 的 `emit_module` 只取 `e.module.func(e.func)`（入口那一个 body），`EmitCx::for_new_function`（`emit.rs:288`）是「同一个 body 的包装函数、同 entry 同 plan」，换不到另一个 AIR 函数体；`Entry`（`canon/mod.rs:234`）也是整套 canonicalization（`ep`、`cfg`、`dom`、`structs`…）为一个入口函数产出的，没有第二份。于是派发落地的最小切口是：**让 canon 能为一个非入口函数产出可 lower 的单元**，再由 lowering 用 `kept_routine` 把它编出来，最后接 `traverse` 的 AABB 分支与 `GenerateIntersection`。这一段仍然是核心层改动，不是几行能对的，但边界已经清楚，不再是「不知道能不能做」。
 
+### 8.6 签名改成从 AIR 真读、`Stage::Intersection` 打通（2026-12-12）
+
+8.5 那句「`layout()` 按 kind 与参数个数给出五项」是**推断**：参数个数对、kind 对、顺序按 Apple 文档假定。现在改成**真读**：五个参数 id 与结果字段都在 `!air.intersection` 节点的子列表里（结果那一列表在前：`air.accept_intersection`、`air.distance`；参数那一列表在后：`air.origin`、`air.direction`、`air.min_distance`、`air.max_distance`、`air.primitive_id`，每项还带 `air.arg_type_name`、`air.arg_name`、`air.arg_unused`）。它们**不在**函数参数属性上——先按参数属性读，实测 `attrs=[]`，所以上一版的假定其实没有数据撑着。
+
+改法：`abi/module.rs` 的 `intersection_signature()` 走这个节点，把 `params_roles` 与 `result` 记进 `IntersectionFunction`；`layout()` 只在「前五个 id 恰好是 Apple 的五个、且顺序一致」时返回 `Some`，重排、缺项、无标签一律 `None`（继续拒绝，不拿错参数调）。实测 `box_isect.air` 打出 `layout=Some(... Origin, Direction, MinDistance, MaxDistance, PrimitiveId ...)`，新增 3 个单测（重排拒绝、无标签拒绝、四参拒绝）逐条覆盖。
+
+同时把 `Stage::Intersection` 真的加进 ABI：`metal2vulkan-air` 侧 `stage_bit`（不属于任何 stage 位，返回 0）与 `max_total_threads`（`None`）两处补贴，`metal2vulkan` 侧 5 处（反射拒绝、`Payload` 槽拒绝、`library::FunctionStage::Intersection`（这个变体本来就有，TYPE 6）、`memory::static_root::stage_of` 改成返回 `Result` 由调用方拒绝、`stage_io::plan` 的 stage 缺省块空实现）。编译 `EXIT=0`，全量 617 passed / 1 failed（唯一失败仍是缺 `metal2vulkan-validation/.../engine` fixtures 目录那个老用例，与本次改动无关）。
+
+**这一步不改变运行时行为**：相交函数仍然在 `lower/raytracing/mod.rs:1265` 被整块拒绝（`Feature::IntersectionFunctionTable`），一行假通都没有。它只是把「参数从哪来、结果是什么、能不能当可编单元」从猜测变成实测数据。
+

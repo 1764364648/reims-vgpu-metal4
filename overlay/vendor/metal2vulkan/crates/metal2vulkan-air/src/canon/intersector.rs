@@ -90,6 +90,11 @@ mod tests {
             name: name.as_bytes().into(),
             kind,
             params,
+            params_roles: Vec::new(),
+            result: crate::abi::IntersectionResult {
+                accept: true,
+                distance: true,
+            },
         }
     }
 

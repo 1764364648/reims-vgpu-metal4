@@ -110,9 +110,9 @@ ASC_ENCODER: NIL
 
 **为什么现在的编码器能用、但语义仍不是严格的：**
 
-宿主对 CREATE / BUILD / COPY / BUILD_INSTANCES 的处理是**控制环上的立即消息**（`RGFX_CMD_ACCELERATION_STRUCTURE_BUILD` = 0x220，`decode/mod.rs` 5462 行收到即执行），而经典命令缓冲里的 blit / compute 是按 GPU 顺序执行的 op。实测两点：同一缓冲里先 blit 后 build，`STREAM_HIT_DISTANCE: -1.000`；把 blit 单独提交并 `waitUntilCompleted` 后再构建，`SPLIT_HIT_DISTANCE: -1.000`。所以不只是「次序靠不住」——宿主 `build_triangles` 的顶点来自客户机 Shared 缓冲的 CPU 映射（`vertex_bytes` 分支），GPU blit 写进 Vulkan 侧缓冲的字节没有回到那份映射，构建看到全零，三角形退化。严格做法是把 BUILD 做成命令流 op（客户机 `RgfxEncoder` append → 宿主 `decode` op 分支 → `vkCmdBuildAccelerationStructuresKHR`），并同时解决构建前顶点可见性（回读或改走设备地址）。
+宿主对 CREATE / BUILD / COPY / BUILD_INSTANCES 的处理是**控制环上的立即消息**（`RGFX_CMD_ACCELERATION_STRUCTURE_BUILD` = 0x220，`decode/mod.rs` 5462 行收到即执行），而经典命令缓冲里的 blit / compute 是按 GPU 顺序执行的 op。实测两点：同一缓冲里先 blit 后 build，`STREAM_HIT_DISTANCE: -1.000`；把 blit 单独提交并 `waitUntilCompleted` 后再构建，`SPLIT_HIT_DISTANCE: -1.000`。根因是**执行位置**：构建收到即自建一个命令缓冲、submit 并等 fence，而 blit 要等客人 `commit` 才提交，所以构建永远先跑，结构里没有东西可读。做过一次宿主侧 A/B（`REIMS_BUILD_NO_CPU_BYTES`：构建改从 Vulkan 侧字节拷，完全不读客户机 CPU 映射），两条实测毫无变化、三角形回归仍 `1.000`，可见不是顶点来源问题。严格做法只有一条：把 BUILD 做成命令流 op（客户机 `RgfxEncoder` append → 宿主 `decode` op 分支 → `vkCmdBuildAccelerationStructuresKHR`），而这要求客户机源码与线上二进制一致。
 
-一句话现状：**创建、绑定、三角形构建、射线查询、实例构建、堆上创建、自有 buffer 创建、压缩尺寸回写，在线上驱动包里都通了，真机 `HIT_DISTANCE: 1.000`（含经 TLAS 的实例命中）；剩下两条真缺口：相交函数表，以及构建入命令流 + GPU 写入顶点可见性。**
+一句话现状：**创建、绑定、三角形构建、射线查询、实例构建、堆上创建、自有 buffer 创建、压缩尺寸回写，在线上驱动包里都通了，真机 `HIT_DISTANCE: 1.000`（含经 TLAS 的实例命中）；剩下两条真缺口：相交函数表，以及构建进命令流（顺序问题，改顶点来源已验证无效）。**
 
 ### 函数指针与二进制函数
 
@@ -238,7 +238,7 @@ grep -n 'newIntersectionFunctionTableWithDescriptor' overlay/guest/bundle/src/Rg
 | 项目 | 原因 |
 |---|---|
 | `newIntersectionFunctionTableWithDescriptor:` | 宿主无对应 Vulkan 管线表与 SBT 映射，一条消息建不出可调用表（`RgfxMetalDevice+Unsupported.mm:295` 直接返回 nil） |
-| 同一命令缓冲里「先写顶点、再构建」 | 见下节实测：宿主构建只认 CPU 写过的顶点字节，GPU 写的顶点读不到 |
+| 同一命令缓冲里「先 blit 写顶点、再构建」 | 见下节实测：根因是执行顺序，构建在客人命令缓冲提交之前就跑了；把顶点改成只读 GPU 那份做 A/B，结果不变 |
 
 ### 2026-12-12 二次真机实测：四条「缺口」其实已实现
 
@@ -269,14 +269,15 @@ xcrun clang -fobjc-arc -O0 -framework Foundation -framework Metal -o mtas_heap m
 
 ### 一处已知语义缺口（实测确认，且比原判断更重）
 
-原判断是「构建走控制环立即消息，同一命令缓冲里先 blit 再构建的次序靠不住」。实测更糟：**次序即便保证了，GPU 写进去的顶点也读不到**。
+原判断是「构建走控制环立即消息，同一命令缓冲里先 blit 再构建的次序靠不住」。实测确认次序就是根因，而且**不是顶点字节来源问题**：做过一次宿主侧 A/B（`REIMS_BUILD_NO_CPU_BYTES`，构建改从 Vulkan 侧那份字节拷、完全不碰客户机 CPU 映射），重编库并重新链接 QEMU 后重跑，结论没变，三角形回归也没坏：
 
 - `mtas_stream.m`：同一个命令缓冲里 `blit` 填顶点 → `build` → 提交，`STREAM_BUILD_STATUS: 4`，但 `STREAM_HIT_DISTANCE: -1.000`，连跑三次一致；
-- `mtas_stream2.m`：把 blit 单独提交并 `waitUntilCompleted`，再开新命令缓冲构建，仍是 `SPLIT_HIT_DISTANCE: -1.000`。
+- `mtas_stream2.m`：把 blit 单独提交并 `waitUntilCompleted`，再开新命令缓冲构建，仍是 `SPLIT_HIT_DISTANCE: -1.000`；
+- A/B 下的对照：`mtas_query` 仍 `HIT_DISTANCE: 1.000`（CPU 写顶点的三角形没退化），而上面两条依旧 `-1.000`。
 
-原因在宿主 `build_triangles` 的顶点来源：它从客户机 Shared 缓冲的 **CPU 映射**读字节（`decode/mod.rs` 的 `vertex_bytes` 分支），blit 是 GPU 写进该缓冲的 Vulkan 侧，没回写到客户机 RAM 映射，于是构建看到全零，三角形退化。
+原因在**执行位置**：BUILD 是控制环上的立即消息（`decode/mod.rs` 收到即调 `build_acceleration_structure`，自己 submit 一个一次性命令缓冲并等 fence），而 blit 在客户机命令缓冲里、离开 `commit` 才提交。于是构建永远排在 blit 之前执行，结构里什么都没有；顶点字节即便已经躺在 GPU 侧也读不到东西可读。改顶点来源、改回读，都绕不开这个顺序。
 
-要做对，需要两件事一起改：把构建录成命令流里的 op（`RGFX_OP_*ACCEL*` 一族 + 解码 + `vkCmdBuildAccelerationStructuresKHR`），以及在构建前把顶点从 GPU 缓冲回读或改走设备地址（`vertex_bytes` 只在客户机可读时用）。这也是唯一一条「不能靠改文档解决」的缺口。
+要做对，只有把构建录成命令流里的 op：`RGFX_OP_*ACCEL*` 一族 + 宿主 `decode` 的 op 分支 + `vkCmdBuildAccelerationStructuresKHR`，由客户机 `RgfxEncoder` 在编码 blit 之后再 append。这要求**客户机侧的源码与线上二进制一致**（见下节「快照落后于二进制」），否则改不了发消息的一端，只能停在控制环立即消息。这也是唯一一条「不能靠改文档解决、也暂时改不了」的缺口。
 
 ### 注意：源码快照落后于二进制
 

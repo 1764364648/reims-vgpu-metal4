@@ -46,7 +46,7 @@
 
 2026-12-12 二次真机实测（跑的是线上实际安装的驱动包，不是重编产物）：实例顶层构建 `TOP_SIZE: 4608` / `TOP_STATUS: 4` / `HIT_DISTANCE: 1.000`（穿过 TLAS 命中实例内三角形）；自有 buffer 上创建 `NON_NIL` 且构建后 `HIT 1.000`；压缩尺寸回写 `COMPACTED_SIZE: 65536`；堆上创建 `NON_NIL` 且 `HEAP_BUILD_STATUS: 4`。**上一版 README 把后四项列为「没做」，是照 12-08 源码快照下的结论，实测作废。**
 
-真缺口剩两条：相交函数表（`newIntersectionFunctionTableWithDescriptor:` 返 nil，宿主没有可调用函数表与 SBT 映射）；以及「构建入命令流」这条语义——实测比原先判断更重，同一个命令缓冲里先 blit 填顶点再构建，`STREAM_HIT_DISTANCE: -1.000`；把 blit 单独提交并等待后再构建，仍 `-1.000`，因为宿主构建只从客户机 Shared 缓冲的 CPU 映射读顶点字节，GPU 写进去的读不到。
+真缺口剩两条：相交函数表（`newIntersectionFunctionTableWithDescriptor:` 返 nil，宿主没有可调用函数表与 SBT 映射）；以及「构建入命令流」这条语义——实测根因是**执行顺序**：构建是控制环立即消息，收到就自建命令缓冲提交并等 fence，而 blit 要等客人 `commit` 才提交，所以构建永远先跑，结构里没东西可读。同一命令缓冲先 blit 再构建 `STREAM_HIT_DISTANCE: -1.000`；blit 单独提交并等待后再构建仍 `-1.000`。做过宿主侧 A/B（`REIMS_BUILD_NO_CPU_BYTES`，构建只读 GPU 侧字节、不碰 CPU 映射，重编库并重链 QEMU），两条实测不变、三角形回归仍 `1.000`，因此可以确定不是顶点来源问题，改不了文档也绕不过去：只有把 BUILD 录成命令流 op（客户机 `RgfxEncoder` append + 宿主 decode 分支 + `vkCmdBuildAccelerationStructuresKHR`）才修，而这需要与线上二进制一致的客户机源码。
 
 还有一处必须写清：`overlay/guest` 的客户机源码是 12-08 快照，比线上包旧；用它 `make bundle` 重编后实测三角形都打不中（`HIT_DISTANCE: -1.000`），装回原包立刻恢复 `1.000`。所以线上能力以**二进制包为准**，overlay 里的实例分支属于未验证实验代码。逐条证据与复现命令见 [docs/metal4-unimplemented.md](docs/metal4-unimplemented.md) 的「光线追踪」一节。
 

@@ -60,7 +60,7 @@ Metal 4 的 `MTL4` 对象里，我们实现了这六个，它们都工作在同�
 | 层 | 做了什么 | 文件 |
 | --- | --- | --- |
 | 客户机 `MTLAccelerationStructure` 对象类 | 新增 `RgfxAccelerationStructure : RgfxResource <MTLAccelerationStructure>`；工厂 `+accelerationStructureWithSize:type:device:serializer:`；`size` 报创建时的尺寸，`gpuAddress` 报 0（存储由宿主自己放，线协议里的 create 不带地址），`allocatedSize` = size，`storageMode` / `resourceOptions` 为 Private，`hazardTrackingMode` 为 Tracked，`cpuCacheMode` 为 DefaultCache；`dealloc` 走 `rgfxRetireThen:nullptr`，与其它资源同一条退役路径 | `RgfxAccelerationStructure.h` / `.mm`（新增） |
-| 设备创建入口 | 4 条真创建：`newAccelerationStructureWithSize:`、`…WithSize:resourceIndex:`、`…WithDescriptor:`、`…WithSize:withDescriptor:`；后三条的 bottom/top level 类型从描述符的 `type` 取（取不到按 bottom level=1）。2 条明确返回 nil：`…WithBuffer:offset:`、`…WithBuffer:offset:resourceIndex:` —— 结构存储由宿主放，create 里没有 buffer 字段，返回一个「压在 App 自己的 buffer 上」的对象就是撒谎 | `RgfxMetalDevice+AccelerationStructure.mm`（新增） |
+| 设备创建入口 | 4 条真创建：`newAccelerationStructureWithSize:`、`…WithSize:resourceIndex:`、`…WithDescriptor:`、`…WithSize:withDescriptor:`；后三条的 bottom/top level 类型从描述符的 `type` 取（取不到按 bottom level=1）。仓库快照里 `…WithBuffer:offset:` 两条返回 nil（当时的理由：create 里没有 buffer 字段，返回「压在 App 自己的 buffer 上」的对象就是撒谎）；**线上包已实现这两条，实测 `OVER_BUFFER_BUILD_STATUS: 4` / `OVER_BUFFER_HIT: 1.000`**，见下「二次真机实测」 | `RgfxMetalDevice+AccelerationStructure.mm`（新增） |
 | 线命令 | `RgfxSerializer::createAccelerationStructure(size, ty)`：分配 `obj_id`、填 `RgfxOpAccelerationStructureCreate{as_obj_id,size,ty}`、Post `RGFX_CMD_ACCELERATION_STRUCTURE_CREATE`（0x21f）；`size==0` 直接返回空 | `RgfxSerializer.hpp` / `.cpp` |
 | 尺寸查询 | `accelerationStructureSizesWithDescriptor:` 按三角形数估：结构 160 B/三角形 + 4096 B 起始页，scratch 224 B/三角形，都按 4 KiB 取整；`heapAccelerationStructureSizeAndAlignWithSize:` / `…WithDescriptor:` 同法，对齐 4096。**这是偏大估计**，为的是宿主照此尺寸分配的 `VK_BUFFER` 一定够用 | `RgfxMetalDevice+Queries.mm` |
 | 拒绝表 | `RgfxMetalDevice+Unsupported.mm` 删掉 6 个创建 selector 与 `accelerationStructureSizesWithDescriptor:` 的拒绝，只留 `newIntersectionFunctionTableWithDescriptor:` | `RgfxMetalDevice+Unsupported.mm` |
@@ -172,13 +172,13 @@ ASC_ENCODER: NIL
 2. **宿主侧没有对应后端。** 就算把包编出来，宿主也得有东西执行：tile 管线、稀疏堆、ML 推理都没有现成实现。
 3. **Metal 4 的部分语义长在 Apple 的私有对象上。** `MTL4Compiler`、`MTL4Archive`、`MTL4BinaryFunction`、layout 对象——这些对象的行为定义在 Apple 的驱动里，bundle 只能造等价物；而等价物要么需要新的线上命令，要么根本不知道 Apple 的二进制格式。
 4. **和经典线协议结构性冲突。** Metal 4 是"按表绑定、按线程调度、按队列提交"，经典线是"逐槽绑定、按组调度、单个队列"。能对上的我们已经都对上了（表→逐槽、线程→组、commit→经典 commit）；对不上的（间接 threads-per-grid、并行 render 编码器选项）只能不编码，而不是假装实现。
-5. **有的只差最后一环。** 光线追踪属于这一类，而且 2026-12-12 连推进两环：宿主 Vulkan 后端（`rt_platform/acceleration.rs`，67,447 字节）、四条线命令、宿主解码、客户机绑定、客户机 `MTLAccelerationStructure` 对象类与 4 个创建入口、**以及构建编码器（`RgfxAccelerationStructureCommandEncoder`，真发 BUILD/COPY，真机 `HIT_DISTANCE: 1.000`）都已完成**；剩下的环是实例构建的客户机分支、堆上创建、压缩尺寸回写，以及把 BUILD 从控制环立即消息改成命令流 op。
+5. **有的只差最后一环。** 光线追踪属于这一类，而且 2026-12-12 连推进两环：宿主 Vulkan 后端（`rt_platform/acceleration.rs`，67,447 字节）、四条线命令、宿主解码、客户机绑定、客户机 `MTLAccelerationStructure` 对象类与 4 个创建入口、**以及构建编码器（`RgfxAccelerationStructureCommandEncoder`，真发 BUILD/COPY，真机 `HIT_DISTANCE: 1.000`）都已完成**；连实例构建、堆上创建、压缩尺寸回写也在线上包里通了（见下「二次真机实测」）。剩下的环只有一条——相交函数表——外加把 BUILD 从控制环立即消息改成命令流 op 这个优化项。
 
 ## 五、要继续往下做，各自缺什么
 
 | 想补的能力 | 要动的地方 | 难点 |
 | --- | --- | --- |
-| Metal 4 光线追踪 | 构建编码器已经能用，还剩三件：① 实例构建的客户机分支（`buildAccelerationStructure:` 里认 `MTLInstanceAccelerationStructureDescriptor`，调 serializer 发 0x222）；② `RgfxHeap.mm` 5 处堆上创建；③ 把 BUILD / COPY 从控制环立即消息改成命令流 op（客户机 `RgfxEncoder` append、宿主 `decode` 的 op 分支） | 时序：同缓冲里填顶点的 blit 必须先于 build 执行，所以才必须走命令流而不是收到即执行；实例这条还要求本地按 instance 描述符取 buffer 与 transform |
+| Metal 4 光线追踪 | 构建编码器已经能用，线上包里实例构建、堆上创建、自有 buffer 创建、压缩尺寸回写也都通了。只剩两件：① 把 BUILD / COPY 从控制环立即消息改成命令流 op（客户机 `RgfxEncoder` append、宿主 `decode` 的 op 分支）；② 相交函数表（要 host 侧先有可调用的表与 SBT 映射） | 时序：同缓冲里填顶点的 blit 必须先于 build 执行，所以最终得走命令流而不是收到即执行（现在靠宿主延迟冲刷等价实现）；相交表要等 binary function / function handle 那条链补完 |
 | Metal 4 编译器 / 管线集合 | 新 op：管线描述符 → 二进制；以及集合序列化 | 等于在宿主侧再开一条编译链路，和现有经典管线编译要么合并要么并置 |
 | 计数器 / 时间戳（`MTL4CounterHeap`） | 新增 GPU 时间戳查询 op + 宿主 `vkCmdWriteTimestamp` 路径 | 时间域换算、resolve 的 buffer 布局 |
 | ML 编码器 | 一整族新 op 和后端 | 目前完全是空白，没有可复用的基础 |
@@ -304,4 +304,47 @@ xcrun clang -fobjc-arc -O0 -framework Foundation -framework Metal -o mtas_heap m
 - 线上能力以**二进制包**为准，文档按实测写；
 - 快照里新加的实例分支（`RgfxSerializer::buildAccelerationStructureInstances` + 编码器分支）属于**未验证的实验代码**，与线上包实现不同，不能当成已验证能力；
 - 要彻底消除这个不一致，需要把线上包对应的客户机源码找回并入 overlay，而不是在旧快照上叠补丁。
+
+## 七、桩审计（2026-12-12）：逐个桩对一遍"到底通没通"
+
+方法：把 `overlay/guest/bundle/src/*.mm` 里所有 `RGFX_UNSUPPORTED` / `return nil;` 抓出来（约 270 处），按拒绝消息聚成 48 类，再逐类对宿主 `wire.rs` 的命令、`decode/` 的分支、`reims-vgpu-vulkan` 的后端实现，以及真机探针。结论分四种，不是两种：
+
+| 类别 | 例子 | 判断 |
+| --- | --- | --- |
+| ① 真没有 | tensor、Metal 4 counter heap、ML 编码器、sparse/placement sparse、GPU 侧 loop/conditional、tile 管线、管线集合、动态库的四条、depth bounds 与 color attachment mapping（线上连 op 都没有） | 线上确实零命令，宿主也无后端。桩是对的 |
+| ② 已经通了，只是客人侧某个入口仍拒 | 可见函数表：宿主 `RGFX_FEATURE_FUNCTION_POINTERS` 置位（真机 `SUPPORTS_FNPTR: 1`），`FUNCTION_HANDLE_CREATE`(0x236) / `FUNCTION_TABLE_CREATE`(0x237) / `FUNCTION_TABLE_SET`(0x238) 三条命令 + 宿主 `decode::function_table` + Vulkan `RtFunctionTable` 全在；客人侧计算管线的 `+tableOfPipeline:`（`RgfxFunctionTable.mm`）也能建表 | 不是"宿主没有"。只有 device 级 `newVisibleFunctionTableWithDescriptor:` 与渲染阶段那批 setter 还拒（渲染阶段按 5300M 实测就该回答 NO） |
+| ③ 快照落后于线上包 | 实例构建、堆上创建、自有 buffer 创建、压缩尺寸回写、相交函数表以外的 AS 入口 | 线上包实测全通（见「二次真机实测」）；仓库快照里还是桩 |
+| ④ 条件桩，不是缺口 | `residency sets` 10 处全在 `#if RgfxMakesResidencySets` 里、`kNoMeshes` 27 处是"这条编码器没有 mesh 管线"的守卫、`function pointers, where the host makes none` 由 `supportsFunctionPointers` 决定 | 平台分支/前置检查，别当成未实现去补 |
+
+审计里发现并已修掉的一处**假缺口**：客人 `supportsRaytracing` 一直回答 NO——宿主 `rt_platform/answers.rs` 里把它写死成 `Some(false)`，而加速结构早就通了。真机实测（修前）：
+
+```
+DEVICE: AMD - GeForce RTX 5060 Ti
+SUPPORTS_FNPTR: 1
+SUPPORTS_RAYTRACING: 0        <- 假缺口：结构能建、能命中，能力位却说没有
+DEVICE_INTERSECTION: NIL      <- 真缺口
+```
+
+改法是两处，少改一处都不生效：
+
+1. `rt_platform/answers.rs`：`Facts` 加 `raytracing`，取值是 rt 的 device 创建后 `VK_KHR_acceleration_structure` 是否真启用（`device.extensions()` 里有它才算），`identity` 的 `supports_raytracing` 从写死的 `Some(false)` 改成跟着它走，并补单测。
+2. `graphics/device_info.rs` 的 `lane()`：那里原来把 `supports_raytracing`（连同 `supportsRaytracingFromRender`、`primitiveMotionBlur` 等）**再强制改回 `Some(false)`**，是旧实验阶段的保守写法。第一位改完仍不生效就是因为这里——修前宿主日志能打出一真一假两条：
+
+```
+REIMS_RT: acceleration_structure_enabled true        <- 平台算对了
+REIMS_IDENTITY: flags […, 0, 0, 0, 1, 0, 0, 0, 0]     <- 第 13 位（supportsRaytracing）又被 lane() 砸成 0
+```
+
+从强制 false 名单里摘掉 `supports_raytracing` 之后：
+
+```
+REIMS_IDENTITY: flags […, 0, 1, 1, 0, 0, 0, 0]        <- 第 13 位 1、第 14 位（函数指针）1
+客人探针: SUPPORTS_RAYTRACING: 1
+```
+
+`supportsRaytracingFromRender` 仍留 false：片元里发射线还没实测过，等有探针再翻。回归：`mtas_stream` / `mtas_query` / `mtas_inst` 修后仍是 `1.000` / `HIT_PRIMITIVE: 0` / `INSTANCE_PROVEN`，没有回退。这条比补桩更要紧：App 普遍先问 `supportsRaytracing`，答 NO 就直接走光栅路径，后面的光追实现根本轮不到。
+
+函数指针那条也要说清：`newVisibleFunctionTableWithDescriptor:` 在 **device** 上返回 nil 是照 Metal 自己的弃用入口来的（表由管线建），不是宿主缺口；真正能建表的是 `MTLComputePipelineState` 的那条，而它已经实现。
+
+真机上唯一还剩的光追桩是相交函数表（`newIntersectionFunctionTableWithDescriptor:`、`functionHandleWithBinaryFunction:` 都是 nil）：`wire.rs` 里只有 `RGFX_ARGUMENT_INTERSECTION_FUNCTION_TABLE` 这个参数种类，没有 host 侧的相交表对象与 SBT 映射。
 

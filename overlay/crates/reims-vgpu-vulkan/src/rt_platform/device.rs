@@ -1966,7 +1966,7 @@ fn facts(
     };
     let barycentrics = (device.extensions().iter())
         .any(|name| name.as_c_str() == ash::khr::fragment_shader_barycentric::NAME);
-    Facts {
+    let facts = Facts {
         name: (properties.device_name_as_c_str())
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default(),
@@ -2000,10 +2000,27 @@ fn facts(
             .ok(),
         indirect_tokens: floor.indirect_commands.map(|limits| limits.tokens),
         function_pointers: device.supports_function_pointers(),
+        // RAYTRACING-HOST-EXPERIMENT: rt's device creation asked for
+        // `VK_KHR_acceleration_structure` where the GPU lists it (`rt_options`), and the
+        // extension list it answered back is what `super::acceleration` builds over: a structure
+        // the guest makes is a Vulkan one, so the device answers `supportsRaytracing` yes
+        // exactly where that extension came out enabled.
+        raytracing: (device.extensions().iter())
+            .any(|e| e.as_c_str() == ash::khr::acceleration_structure::NAME),
         max_threadgroup_memory_length: device.max_threadgroup_memory_length(),
         programmable_sample_positions: device.programmable_sample_positions_supported(),
         raster_order_groups: floor.features.interlock.fragment_shader_pixel_interlock == vk::TRUE,
-    }
+    };
+    // RAYTRACING-HOST-EXPERIMENT: one diagnostic line, so a log tells whether the guest's
+    // `supportsRaytracing` will answer yes (`identity_flags[13]`) and which extensions came out
+    // enabled where it does not.
+    log::warn!(
+        target: TARGET,
+        "REIMS_RT: acceleration_structure_enabled {} extensions {extensions:?}",
+        facts.raytracing,
+        extensions = device.extensions(),
+    );
+    facts
 }
 
 /// rt's `minimumLinearTextureAlignmentForPixelFormat:` of the raw pixel format `format`; none

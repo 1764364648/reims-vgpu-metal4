@@ -427,8 +427,13 @@ fn lane(mut identity: IdentityCaps, compile_threads: u64, guest_ram: Option<u64>
     // so the guest's bundle reports "Metal Support: Metal 4" without any guest-side patch.
     identity.families[at(MTL_GPU_FAMILY_METAL4)] = Some(true);
     let f = &mut identity.flags;
+    // RAYTRACING-HOST-EXPERIMENT (2026-12-12): `supports_raytracing` is no longer forced off
+    // here. It was, while the guest's structures were still a refusal, so that an App asking
+    // `supportsRaytracing` would not take a path the bundle could not serve; the structures now
+    // build and trace (`rt_platform/acceleration`), so the platform's answer (`facts.raytracing`,
+    // `VK_KHR_acceleration_structure` enabled) is the one the guest reads. The render stages'
+    // ray tracing (`supportsRaytracingFromRender`) stays off until a fragment ray has been probed.
     for no in [
-        &mut f.supports_raytracing,
         &mut f.supports_raytracing_from_render,
         &mut f.supports_primitive_motion_blur,
         &mut f.supports_function_pointers_from_render,
@@ -778,6 +783,13 @@ pub fn device_info(
         g.supports_placement_sparse,
     ];
     info.identity_flags = identity_flags.map(known);
+    // RAYTRACING-HOST-EXPERIMENT: one diagnostic line, so a log shows what the guest's
+    // `identity_flags` carries (index 13 is `supportsRaytracing`, 14 `function pointers`).
+    log::warn!(
+        target: "reims_vgpu::device_info",
+        "REIMS_IDENTITY: flags {:?}",
+        info.identity_flags,
+    );
     info.counter_sampling = identity.counter_sampling.map(known);
     let mut format_count = 0;
     for (out, answers) in info.formats.iter_mut().zip(&identity.formats) {

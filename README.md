@@ -46,6 +46,8 @@
 
 2026-12-12 二次真机实测（跑的是线上实际安装的驱动包，不是重编产物）：实例顶层构建 `TOP_SIZE: 4608` / `TOP_STATUS: 4` / `HIT_DISTANCE: 1.000`（穿过 TLAS 命中实例内三角形）；自有 buffer 上创建 `NON_NIL` 且构建后 `HIT 1.000`；压缩尺寸回写 `COMPACTED_SIZE: 65536`；堆上创建 `NON_NIL` 且 `HEAP_BUILD_STATUS: 4`。**上一版 README 把后四项列为「没做」，是照 12-08 源码快照下的结论，实测作废。**
 
+同一天还修掉一处能力位假缺口：`MTLDevice.supportsRaytracing` 以前一直答 NO（`rt_platform/answers.rs` 写死 `Some(false)`，`graphics/device_info.rs` 的 `lane()` 又强制砸成 false），而结构其实早就能建、能命中。现在这个位跟着 `VK_KHR_acceleration_structure` 是否真启用走，客人探针 `SUPPORTS_RAYTRACING: 0 → 1`；`supportsRaytracingFromRender` 仍留 false（片元发射线还没实测）。App 普遍先问这个位，答 NO 就直接走光栅路径——所以这条比补桩更要紧。剩下唯一的光追桩是相交函数表。
+
 ## 「同缓冲先 blit 写顶点、再构建」——2026-12-12 已修
 
 这条原来记作真缺口，根因实测是两件事叠在一起：**执行位置太早**（构建是控制环立即消息，收到就自建命令缓冲提交并等 fence，而 blit 要等客人 `commit` 才提交）＋**顶点读错地方**（客人缓冲的 CPU 映射从不被 GPU 写回，永远是初始全零；设备侧那份拷贝在构建足够晚时才是对的）。

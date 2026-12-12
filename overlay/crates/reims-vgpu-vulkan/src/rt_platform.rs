@@ -135,6 +135,13 @@ impl<T: Send + Sync + 'static> RtObj<T> {
     }
 }
 
+impl<T: Send + Sync + 'static> Clone for RtObj<T> {
+    /// Another handle of the one object, which `Arc::clone` counts: the last of them drops it.
+    fn clone(&self) -> RtObj<T> {
+        RtObj(ManuallyDrop::new(Arc::clone(&self.0)))
+    }
+}
+
 impl<T: Send + Sync + 'static> Drop for RtObj<T> {
     /// The release. While the process records its calls ([`crate::recorder`]), the last
     /// reference's is the object's `release` record, written before the object goes.

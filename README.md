@@ -46,7 +46,16 @@
 
 2026-12-12 二次真机实测（跑的是线上实际安装的驱动包，不是重编产物）：实例顶层构建 `TOP_SIZE: 4608` / `TOP_STATUS: 4` / `HIT_DISTANCE: 1.000`（穿过 TLAS 命中实例内三角形）；自有 buffer 上创建 `NON_NIL` 且构建后 `HIT 1.000`；压缩尺寸回写 `COMPACTED_SIZE: 65536`；堆上创建 `NON_NIL` 且 `HEAP_BUILD_STATUS: 4`。**上一版 README 把后四项列为「没做」，是照 12-08 源码快照下的结论，实测作废。**
 
-真缺口剩两条：相交函数表（`newIntersectionFunctionTableWithDescriptor:` 返 nil，宿主没有可调用函数表与 SBT 映射）；以及「构建入命令流」这条语义——实测根因是**执行顺序**：构建是控制环立即消息，收到就自建命令缓冲提交并等 fence，而 blit 要等客人 `commit` 才提交，所以构建永远先跑，结构里没东西可读。同一命令缓冲先 blit 再构建 `STREAM_HIT_DISTANCE: -1.000`；blit 单独提交并等待后再构建仍 `-1.000`。做过宿主侧 A/B（`REIMS_BUILD_NO_CPU_BYTES`，构建只读 GPU 侧字节、不碰 CPU 映射，重编库并重链 QEMU），两条实测不变、三角形回归仍 `1.000`，因此可以确定不是顶点来源问题，改不了文档也绕不过去：只有把 BUILD 录成命令流 op（客户机 `RgfxEncoder` append + 宿主 decode 分支 + `vkCmdBuildAccelerationStructuresKHR`）才修，而这需要与线上二进制一致的客户机源码。
+## 「同缓冲先 blit 写顶点、再构建」——2026-12-12 已修
+
+这条原来记作真缺口，根因实测是两件事叠在一起：**执行位置太早**（构建是控制环立即消息，收到就自建命令缓冲提交并等 fence，而 blit 要等客人 `commit` 才提交）＋**顶点读错地方**（客人缓冲的 CPU 映射从不被 GPU 写回，永远是初始全零；设备侧那份拷贝在构建足够晚时才是对的）。
+
+改法：宿主把构建先挂起（`PendingBuild`），等它后面那条命令缓冲 `finish_command_buffer` **之后**才冲刷执行；顶点优先取设备侧 `vkCmdCopyBuffer` 的拷贝，只有客人映射里确实有非零数据（CPU 自己填的）才走 CPU 字节直填；拷贝后屏障补 `SHADER_READ`，CPU 直填那条补 `HOST_WRITE → ACCELERATION_STRUCTURE_BUILD`。
+
+修后真机实测：`mtas_stream`（同缓冲 blit→build）`-1.000 → 1.000`，`mtas_stream2 -1.000 → 1.000`，`mtas_stream3 -1.000 → 1.000`，`mtas_stream4` / `mtas_stream5` / `mtas_query` / `mtas_inst`（`INSTANCE_PROVEN`）全部不回退。宿主日志同步印证：修前 `REIMS_VERTS … written=false [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]`，修后同一支探针是 `[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]`。
+
+剩下的真缺口只有一条：相交函数表（`newIntersectionFunctionTableWithDescriptor:` 返 nil，宿主没有可调用函数表与 SBT 映射）。把 BUILD 做进客户机命令流（`RGFX_OP_*ACCEL*` 一族）现在是性能优化项，不再是语义缺口。
+
 
 还有一处必须写清：`overlay/guest` 的客户机源码是 12-08 快照，比线上包旧；用它 `make bundle` 重编后实测三角形都打不中（`HIT_DISTANCE: -1.000`），装回原包立刻恢复 `1.000`。所以线上能力以**二进制包为准**，overlay 里的实例分支属于未验证实验代码。逐条证据与复现命令见 [docs/metal4-unimplemented.md](docs/metal4-unimplemented.md) 的「光线追踪」一节。
 

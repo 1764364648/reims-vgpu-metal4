@@ -4652,6 +4652,13 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                     Ok(Err(e)) => Ok(Err(e)),
                     Err(raise) => Err(raise),
                 };
+                // RAYTRACING-HOST-EXPERIMENT: builds held from the buffers before this one run
+                // here, once this buffer's own walk is recorded and committed: the buffers whose
+                // ops write their vertices (a blit among them) are in the queue by now, so the
+                // build's copy of those vertices reads what those ops wrote, and every buffer
+                // begun after this one is committed after the build, its trace reading a tree
+                // built from them.
+                decoder.flush_deferred_builds(&control.device);
                 // Committed to rt: the presents' late-show lines keep when, with its walk's start.
                 if let (Some(walked), Some(queue)) = (walked, poster.queue_obj_id())
                     && matches!(outcome, Ok(Ok(())))

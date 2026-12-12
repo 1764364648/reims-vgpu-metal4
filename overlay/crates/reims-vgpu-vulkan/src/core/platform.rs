@@ -60,7 +60,7 @@ pub trait Handle: Send + Sync + 'static {
 pub trait Platform: Sized + Send + Sync + 'static {
     // Metal objects.
     /// `id<MTLDevice>`.
-    type Device: device::GpuDevice<Self>;
+    type Device: device::GpuDevice<Self> + Clone;
     /// `id<MTLCommandQueue>`.
     type CommandQueue: command::CommandQueue<Self>;
     /// `id<MTLCommandBuffer>`.

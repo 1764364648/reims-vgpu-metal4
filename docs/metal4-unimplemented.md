@@ -40,9 +40,9 @@ Metal 4 的 `MTL4` 对象里，我们实现了这六个，它们都工作在同�
 | `resolveCounters:withRange:` | nil | 同上 |
 | `MTL4CommandBuffer` 的 `writeTimestampIntoHeap:atIndex:` / `resolveCounterHeap:withRange:intoBuffer:waitFence:updateFence:` | 记 unsupported | 同上；这两个是"静默不做事"的反面，会记一条日志 |
 
-### 光线追踪：创建、绑定、构建、实例、堆、压缩尺寸都通了，缺的是命令流里的构建
+### 光线追踪：创建、绑定、构建、实例、堆、压缩尺寸、同缓冲 blit→build 都通了
 
-这一块要分开讲：宿主侧早就做完；客户机侧的对象类、创建入口、构建编码器都已实现，并在真机 macOS 客户机里跑出命中（`HIT_DISTANCE: 1.000`）。**这份文档上半段原来写「构建编码器仍返回 nil」是过时的，以本节和文末「实现实况」为准。** 2026-12-12 二次实测又推翻了上一版列的另外四条（实例构建、堆上创建、自有 buffer 创建、压缩尺寸回写）：用线上实际安装的驱动包重跑，四条全通，证据见下文「二次真机实测」。真正剩下的缺口只有两条：相交函数表（宿主侧没有可调用的函数表与 SBT），以及「构建录进命令流、GPU 写入的顶点能被构建读到」这条语义。
+这一块要分开讲：宿主侧早就做完；客户机侧的对象类、创建入口、构建编码器都已实现，并在真机 macOS 客户机里跑出命中（`HIT_DISTANCE: 1.000`）。**这份文档上半段原来写「构建编码器仍返回 nil」是过时的，以本节和文末「实现实况」为准。** 2026-12-12 二次实测又推翻了上一版列的另外四条（实例构建、堆上创建、自有 buffer 创建、压缩尺寸回写）：用线上实际安装的驱动包重跑，四条全通，证据见下文「二次真机实测」。同日又修掉了「同一命令缓冲里 blit 先写顶点、再构建读不到」这条语义缺口：`mtas_stream` / `stream2` / `stream3` 从 `-1.000` 全部变成 `1.000`，`mtas_query`、`mtas_inst` 不回退。真正剩下的缺口只有一条：相交函数表（宿主侧没有可调用的函数表与 SBT）。
 
 **已经实现的部分（都是我们加的，上游没有）：**
 
@@ -101,7 +101,7 @@ ASC_ENCODER: NIL
 
 | 缺口 | 现状 | 卡在哪 |
 | --- | --- | --- |
-| 把 BUILD / COPY 搬进命令流 | 客户机仍走控制环立即消息（`RgfxSerializer.cpp` 1110 行 `m_control.tryPost(RGFX_CMD_ACCELERATION_STRUCTURE_BUILD …)`，`wire.rs` 无任何 `RGFX_OP_*ACCEL*`）。实测后果：同缓冲先 blit 再构建 `-1.000`；blit 单独提交并等待后再构建仍 `-1.000` | 要新增 op 族、客户机 `RgfxEncoder` append、宿主 `decode` op 分支，并让顶点在构建前对宿主可见（回读或改走设备地址）；协议层改动，不是补一个类 |
+| 把 BUILD / COPY 搬进命令流 | 客户机仍走控制环立即消息（`RgfxSerializer.cpp` 1110 行 `m_control.tryPost(RGFX_CMD_ACCELERATION_STRUCTURE_BUILD …)`，`wire.rs` 无任何 `RGFX_OP_*ACCEL*`）。**2026-12-12 已用宿主侧延迟冲刷补齐语义**：冲刷点挪到该缓冲 `finish_command_buffer` 之后，顶点改读设备侧拷贝，同缓冲 blit→build 由 `-1.000` 变 `1.000` | 语义已等价，只多一次提交；要彻底对齐 Metal 的编码顺序仍需协议层 op 族，属优化项 |
 | intersection function table | `newIntersectionFunctionTableWithDescriptor:` 仍拒绝（`RgfxMetalDevice+Unsupported.mm` 295 行） | 函数表要等 binary function / function handle 那条链，`functionHandleWithBinaryFunction:` 也返回 nil（同文件 125 行） |
 | 堆上创建 AS | 快照里 `RgfxHeap.mm` 5 处拒绝（679/685/692/699/707 行）；**线上包已实现**：`HEAP_SIZE: 4160`、`HEAP_AS_DESCRIPTOR: NON_NIL`、`HEAP_BUILD_STATUS: 4` | 快照未跟上线上包；要么找回线上包对应源码，要么按快照补 CREATE 的堆 id + 偏移 |
 | 实例化构建的客户机侧 | 快照里方法体只取 `geometryDescriptors.firstObject` 并要求 `vertexBuffer`，instance 描述符直接 `return`；**线上包已实现**：`TOP_SIZE: 4608`、`TOP_STATUS: 4`、`HIT_DISTANCE: 1.000` | 同「快照落后于二进制」；overlay 里新加的实例分支与线上实现不同，属未验证实验代码 |
@@ -110,9 +110,9 @@ ASC_ENCODER: NIL
 
 **为什么现在的编码器能用、但语义仍不是严格的：**
 
-宿主对 CREATE / BUILD / COPY / BUILD_INSTANCES 的处理是**控制环上的立即消息**（`RGFX_CMD_ACCELERATION_STRUCTURE_BUILD` = 0x220，`decode/mod.rs` 5462 行收到即执行），而经典命令缓冲里的 blit / compute 是按 GPU 顺序执行的 op。实测两点：同一缓冲里先 blit 后 build，`STREAM_HIT_DISTANCE: -1.000`；把 blit 单独提交并 `waitUntilCompleted` 后再构建，`SPLIT_HIT_DISTANCE: -1.000`。根因是**执行位置**：构建收到即自建一个命令缓冲、submit 并等 fence，而 blit 要等客人 `commit` 才提交，所以构建永远先跑，结构里没有东西可读。做过一次宿主侧 A/B（`REIMS_BUILD_NO_CPU_BYTES`：构建改从 Vulkan 侧字节拷，完全不读客户机 CPU 映射），两条实测毫无变化、三角形回归仍 `1.000`，可见不是顶点来源问题。严格做法只有一条：把 BUILD 做成命令流 op（客户机 `RgfxEncoder` append → 宿主 `decode` op 分支 → `vkCmdBuildAccelerationStructuresKHR`），而这要求客户机源码与线上二进制一致。
+宿主对 CREATE / BUILD / COPY / BUILD_INSTANCES 的处理是**控制环上的立即消息**（`RGFX_CMD_ACCELERATION_STRUCTURE_BUILD` = 0x220，`decode/mod.rs` 5462 行收到即执行），而经典命令缓冲里的 blit / compute 是按 GPU 顺序执行的 op。这条错位 2026-12-12 已经在宿主侧补上了：构建在收到时先挂起（`PendingBuild` / `deferred_builds`），等它后面那条命令缓冲 `finish_command_buffer` 之后才冲刷执行，顶点优先取设备侧拷贝（客人映射被 GPU 写过后不会回写，只有 CPU 自己填的才有非零数据）。同缓冲 blit→build 的 `STREAM_HIT_DISTANCE` 因此从 `-1.000` 变 `1.000`，`stream2` / `stream3` 同步变正，`query` / `inst` 不回退。要严格对齐 Metal 的编码顺序仍需把 BUILD 做成命令流 op（客户机 `RgfxEncoder` append → 宿主 `decode` op 分支），但那已经是优化项而不是缺口。
 
-一句话现状：**创建、绑定、三角形构建、射线查询、实例构建、堆上创建、自有 buffer 创建、压缩尺寸回写，在线上驱动包里都通了，真机 `HIT_DISTANCE: 1.000`（含经 TLAS 的实例命中）；剩下两条真缺口：相交函数表，以及构建进命令流（顺序问题，改顶点来源已验证无效）。**
+一句话现状：**创建、绑定、三角形构建、射线查询、实例构建、堆上创建、自有 buffer 创建、压缩尺寸回写、同缓冲 blit→build，在线上驱动包里都通了，真机 `HIT_DISTANCE: 1.000`（含经 TLAS 的实例命中）；剩下的真缺口只有一条：相交函数表。**
 
 ### 函数指针与二进制函数
 
@@ -238,7 +238,7 @@ grep -n 'newIntersectionFunctionTableWithDescriptor' overlay/guest/bundle/src/Rg
 | 项目 | 原因 |
 |---|---|
 | `newIntersectionFunctionTableWithDescriptor:` | 宿主无对应 Vulkan 管线表与 SBT 映射，一条消息建不出可调用表（`RgfxMetalDevice+Unsupported.mm:295` 直接返回 nil） |
-| 同一命令缓冲里「先 blit 写顶点、再构建」 | 见下节实测：根因是执行顺序，构建在客人命令缓冲提交之前就跑了；把顶点改成只读 GPU 那份做 A/B，结果不变 |
+| ~~同一命令缓冲里「先 blit 写顶点、再构建」~~ | **2026-12-12 已修**：构建改为延迟到该缓冲提交之后执行、顶点改读设备侧拷贝，`mtas_stream` / `stream2` / `stream3` 全部 `1.000`。见下节 |
 
 ### 2026-12-12 二次真机实测：四条「缺口」其实已实现
 
@@ -267,17 +267,35 @@ xcrun clang -fobjc-arc -O0 -framework Foundation -framework Metal -o mtas_gaps2 
 xcrun clang -fobjc-arc -O0 -framework Foundation -framework Metal -o mtas_heap mtas_heap.m && ./mtas_heap
 ```
 
-### 一处已知语义缺口（实测确认，且比原判断更重）
+### 原缺口：同缓冲里先 blit 再构建（2026-12-12 已修）
 
-原判断是「构建走控制环立即消息，同一命令缓冲里先 blit 再构建的次序靠不住」。实测确认次序就是根因，而且**不是顶点字节来源问题**：做过一次宿主侧 A/B（`REIMS_BUILD_NO_CPU_BYTES`，构建改从 Vulkan 侧那份字节拷、完全不碰客户机 CPU 映射），重编库并重新链接 QEMU 后重跑，结论没变，三角形回归也没坏：
+原判断是「构建走控制环立即消息，同一命令缓冲里先 blit 再构建的次序靠不住」。实测确认次序就是根因，**不是顶点字节来源问题**：宿主侧 A/B（`REIMS_BUILD_NO_CPU_BYTES`，构建完全不碰客户机 CPU 映射）结论不变，三角形回归也没坏。
 
-- `mtas_stream.m`：同一个命令缓冲里 `blit` 填顶点 → `build` → 提交，`STREAM_BUILD_STATUS: 4`，但 `STREAM_HIT_DISTANCE: -1.000`，连跑三次一致；
-- `mtas_stream2.m`：把 blit 单独提交并 `waitUntilCompleted`，再开新命令缓冲构建，仍是 `SPLIT_HIT_DISTANCE: -1.000`；
-- A/B 下的对照：`mtas_query` 仍 `HIT_DISTANCE: 1.000`（CPU 写顶点的三角形没退化），而上面两条依旧 `-1.000`。
+真正的链条是两条一起错：
 
-原因在**执行位置**：BUILD 是控制环上的立即消息（`decode/mod.rs` 收到即调 `build_acceleration_structure`，自己 submit 一个一次性命令缓冲并等 fence），而 blit 在客户机命令缓冲里、离开 `commit` 才提交。于是构建永远排在 blit 之前执行，结构里什么都没有；顶点字节即便已经躺在 GPU 侧也读不到东西可读。改顶点来源、改回读，都绕不开这个顺序。
+- **执行位置太早**：BUILD 是控制环消息，宿主收到就自己 submit 一个一次性命令缓冲并等 fence；而写顶点的 blit 还在客户机的命令缓冲里，要等 `commit` 才提交。构建永远跑在 blit 之前，结构里没有东西。
+- **顶点读错地方**：客人那条缓冲的 CPU 映射**永远不会被 GPU 侧写回**，所以无论构建跑多晚，映射里都是缓冲区初始的全零；而设备侧那份拷贝在构建跑得够晚时是对的。
 
-要做对，只有把构建录成命令流里的 op：`RGFX_OP_*ACCEL*` 一族 + 宿主 `decode` 的 op 分支 + `vkCmdBuildAccelerationStructuresKHR`，由客户机 `RgfxEncoder` 在编码 blit 之后再 append。这要求**客户机侧的源码与线上二进制一致**（见下节「快照落后于二进制」），否则改不了发消息的一端，只能停在控制环立即消息。这也是唯一一条「不能靠改文档解决、也暂时改不了」的缺口。
+改法（`graphics.rs` + `decode/mod.rs` + `rt_platform/acceleration.rs`）：
+
+1. 延迟构建的冲刷点从「下一个命令缓冲**开始前**」挪到「该缓冲 `finish_command_buffer` **之后**」，也就是这条缓冲已经提交进队列之后。构建的拷贝因此读得到前面缓冲里 blit 写下的字节。
+2. 构建输入优先用设备侧拷贝；只有客人映射里确实有数据（CPU 自己填的，非全零）时才走 CPU 字节直填。这样「CPU 填顶点」和「GPU 通过 blit 填顶点」两条路径都对，实例路径也不回退。
+3. 拷贝后屏障的 `dst_access_mask` 补 `SHADER_READ`（规范要求构建输入缓冲与 `ACCELERATION_STRUCTURE_BUILD` + `SHADER_READ` 同步）；CPU 直填那条补 `HOST → ACCELERATION_STRUCTURE_BUILD` 的 `HOST_WRITE` 屏障。
+
+修后真机实测（同一台 exe，2026-12-12）：
+
+| 探针 | 修前 | 修后 |
+| --- | --- | --- |
+| `mtas_stream`（同缓冲 blit→build） | `-1.000` | `1.000` `STREAM_ORDERED` |
+| `mtas_stream2`（blit 单独提交再构建） | `-1.000` | `1.000` `SPLIT_ORDERED` |
+| `mtas_stream3`（多插一个空缓冲） | `-1.000` | `1.000` `S3_ORDERED` |
+| `mtas_stream4`（CPU 顶点 + 延迟构建） | `1.000` | `1.000` |
+| `mtas_stream5`（CPU 顶点 + 无关缓冲 blit） | `1.000` | `1.000` |
+| `mtas_query` / `mtas_inst` | `1.000` / `INSTANCE_PROVEN` | 均不回退 |
+
+宿主日志同步印证：修前 `REIMS_VERTS … written=false [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]`（全是零），修后 `written=false [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]`（正是那条三角形）。
+
+还剩的相关缺口只有相交函数表。构建仍以延迟冲刷实现，不是客户机命令流里的 op；语义已等价，性能上多一次提交，将来若把 BUILD 做进命令流，这两处延迟逻辑就可以删掉。
 
 ### 注意：源码快照落后于二进制
 

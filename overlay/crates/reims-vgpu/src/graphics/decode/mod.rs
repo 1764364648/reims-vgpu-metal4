@@ -1106,6 +1106,11 @@ pub(crate) struct Shared<P: Platform> {
     /// published before them to be committed, stood in for or failed, before their drains begin
     /// ([`GraphicsDecoder::drain_context_after_published`]).
     held_releases: Mutex<Vec<HeldRelease>>,
+    /// RAYTRACING-HOST-EXPERIMENT: the builds whose messages came before the command buffer
+    /// whose ops write their vertices, run as that command buffer is decoded
+    /// ([`GraphicsDecoder::defer_build`], [`GraphicsDecoder::flush_deferred_builds`]): held here,
+    /// of the device, so the decoder of the buffer's message sees the one of the build's.
+    deferred_builds: Mutex<Vec<PendingBuild<P>>>,
     /// The IOSurfaces' names.
     surfaces: Mutex<SurfaceNames>,
     /// The host's hardware video, which makes the video sessions; unset where it has none.
@@ -1597,6 +1602,32 @@ impl LentView {
     }
 }
 
+/// RAYTRACING-HOST-EXPERIMENT: a build whose message came before the command buffer whose ops
+/// write its vertices, held until that command buffer is decoded ([`Self::defer_build`],
+/// [`Self::flush_deferred_builds`]). Metal builds in the command buffer's own order, so a build
+/// after a blit reads the blit's bytes; a control-ring message reaches the host before the
+/// commit of the buffer the guest recorded it in, and a build run at once reads the vertices the
+/// buffer's blit writes afterwards. Held with the structure retained and every argument copied,
+/// it runs once the buffer's ops have been recorded, so the blit's bytes are the ones built.
+struct PendingBuild<P: Platform> {
+    /// The structure built, retained until the build runs.
+    structure: P::AccelerationStructure,
+    vertices: u64,
+    vertex_buffer: u64,
+    vertex_offset: u64,
+    stride: u32,
+    max_vertex: u32,
+    triangles: u32,
+    index_buffer: u64,
+    index_type: u32,
+    /// The vertices' bytes where the guest keeps them in a block the device cannot read by
+    /// address, else `None` ([`Self::defer_build`]'s caller).
+    vertex_bytes: Option<Vec<u8>>,
+    /// Where the guest's own mapping of the vertices is (address, bytes), taken when the build
+    /// runs rather than when it was named: a blit of the buffer that writes them has run by then.
+    guest_vertex: Option<(usize, usize)>,
+}
+
 /// The stage-3 decoder: a handle on the device's [`Shared`] state through which one message is
 /// carried out, with the message's sender and the sinks its records go to. It holds what the
 /// message named (its views of its contexts' tables, [`tables::View`]) until it drops, or until
@@ -1862,6 +1893,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             closing: Mutex::default(),
             unshared: Mutex::default(),
             held_releases: Mutex::default(),
+            deferred_builds: Mutex::default(),
             surfaces: Mutex::default(),
             video: OnceLock::new(),
             pool: OnceLock::new(),
@@ -5484,7 +5516,13 @@ impl<P: Platform> GraphicsDecoder<P> {
                 // RAYTRACING-HOST-EXPERIMENT: vertices the guest wrote in a block this device cannot
                 // read by address (a shared one) go to the platform as their CPU bytes.
                 let vertex_len = (u64::from(m.max_vertex) + 1) * u64::from(m.stride);
-                let vertex_bytes = {
+                // RAYTRACING-HOST-EXPERIMENT: a switch for the builds whose vertices a GPU pass
+                // wrote: the guest's mapping still holds what the CPU last put there, while the
+                // device copy holds the blit's bytes, so the build is given the device copy alone.
+                let no_cpu_bytes = std::env::var_os("REIMS_BUILD_NO_CPU_BYTES").is_some();
+                let vertex_bytes = if no_cpu_bytes {
+                    None
+                } else {
                     let contents = buffer.contents();
                     if contents.is_null() || m.vertex_offset + vertex_len > buffer.length() {
                         None
@@ -5498,6 +5536,42 @@ impl<P: Platform> GraphicsDecoder<P> {
                         })
                     }
                 };
+                if std::env::var_os("REIMS_BUILD_DEFER").is_some() {
+                    // RAYTRACING-HOST-EXPERIMENT: the bytes of the vertices are taken when the build
+                    // runs, not now: the command buffer that writes them (a blit) has run by then,
+                    // and its copy holds what that blit wrote rather than what the CPU last wrote.
+                    let guest_vertex = {
+                        let contents = buffer.contents();
+                        if contents.is_null() || m.vertex_offset + vertex_len > buffer.length() {
+                            None
+                        } else {
+                            Some((
+                                // SAFETY: the range was checked to lie inside this buffer's mapping.
+                                unsafe {
+                                    contents.as_ptr::<u8>().add(m.vertex_offset as usize) as usize
+                                },
+                                vertex_len as usize,
+                            ))
+                        }
+                    };
+                    // RAYTRACING-HOST-EXPERIMENT: the build is held for the command buffer whose
+                    // ops write its vertices, whose commit the guest sends after this message, so
+                    // the blit that writes them has run when the build reads them.
+                    self.defer_build(PendingBuild {
+                        structure: structure.clone_ref(),
+                        vertices,
+                        vertex_buffer: buffer.vulkan_buffer(),
+                        vertex_offset: buffer.vulkan_buffer_offset() + m.vertex_offset,
+                        stride: m.stride,
+                        max_vertex: m.max_vertex,
+                        triangles: m.triangle_count,
+                        index_buffer: indices,
+                        index_type: m.index_type,
+                        vertex_bytes: vertex_bytes.map(<[u8]>::to_vec),
+                        guest_vertex,
+                    });
+                    return Ok(Ok(()));
+                }
                 if !device.build_acceleration_structure(
                     structure,
                     vertices,
@@ -6319,7 +6393,13 @@ impl<P: Platform> GraphicsDecoder<P> {
                 if drain.is_none() && self.context_closed() {
                     return Ok(Err(DecodeError::ContextClosed));
                 }
-                self.decode_command_buffer(device, message, drain)
+                let decoded = self.decode_command_buffer(device, message, drain);
+                if matches!(decoded, Ok(Ok(()))) {
+                    // RAYTRACING-HOST-EXPERIMENT: the builds held before this buffer ran now
+                    // read the vertices its ops wrote.
+                    self.flush_deferred_builds(device);
+                }
+                decoded
             }
             _ => Ok(Err(DecodeError::UnknownCommand)),
         }
@@ -6343,6 +6423,61 @@ impl<P: Platform> GraphicsDecoder<P> {
         };
         *self.drain.borrow_mut() = Some(Arc::clone(&drain));
         Some(drain)
+    }
+
+    /// RAYTRACING-HOST-EXPERIMENT: holds `build` until the command buffer whose ops write its
+    /// vertices is decoded ([`Self::flush_deferred_builds`]). Metal builds in the buffer's own
+    /// order, so a build after a blit reads the blit's bytes; the control-ring message of that
+    /// build reaches the host before the commit of the buffer the guest recorded it in, and a
+    /// build run then reads the vertices as they were before that buffer's blit.
+    fn defer_build(&self, build: PendingBuild<P>) {
+        let mut held = self.shared.deferred_builds.lock();
+        held.push(build);
+        log::error!("REIMS_DEFER held={}", held.len());
+    }
+
+    /// RAYTRACING-HOST-EXPERIMENT: runs the builds held so far, once the command buffer just
+    /// decoded has recorded its ops (the blit that writes their vertices among them), so the
+    /// build reads the bytes that pass wrote. A build the platform refuses is logged and
+    /// dropped, as a build run at once is a message not carried out.
+    pub(crate) fn flush_deferred_builds(&self, device: &P::Device) {
+        let builds = std::mem::take(&mut *self.shared.deferred_builds.lock());
+        log::error!("REIMS_DEFER flush={}", builds.len());
+        if builds.is_empty() {
+            return;
+        }
+        let count = builds.len();
+        let mut built_count = 0usize;
+        for build in builds {
+            // RAYTRACING-HOST-EXPERIMENT: the bytes the guest's mapping holds at the build's run.
+            let fresh = build.guest_vertex.map(|(address, len)| {
+                // SAFETY: the guest's mapping of that buffer outlives the structure naming it, and
+                // `len` lies inside the buffer (checked where the build was held).
+                unsafe { std::slice::from_raw_parts(address as *const u8, len).to_vec() }
+            });
+            // RAYTRACING-HOST-EXPERIMENT: both spellings of the vertices are passed on: the
+            // guest's mapping as it stands, and the device buffer they lie in. The build takes
+            // the mapping's bytes where they hold something — a buffer the CPU filled — and the
+            // device's copy where they are still the zeros a pass-written buffer starts as, the
+            // mapping never being written back by that pass.
+            let bytes = fresh.as_deref().or(build.vertex_bytes.as_deref());
+            let built = device.build_acceleration_structure(
+                &build.structure,
+                build.vertices,
+                build.vertex_buffer,
+                build.vertex_offset,
+                build.stride,
+                build.max_vertex,
+                build.triangles,
+                build.index_buffer,
+                build.index_type,
+                bytes,
+            );
+            if built {
+                built_count += 1;
+            }
+        }
+        log::error!("REIMS_DEFER flush={count} built={built_count}");
     }
 
     /// Carries out `op`, the platform's part of a range message of a `Managed` object (`what`

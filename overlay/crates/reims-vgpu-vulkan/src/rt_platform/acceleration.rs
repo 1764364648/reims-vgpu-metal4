@@ -525,12 +525,22 @@ impl AccelerationStructure {
         // there. Its bytes are copied on the device into a buffer the build may read, and the
         // build reads that one.
         let vertex_len = (u64::from(max_vertex) + 1) * stride;
+        // RAYTRACING-HOST-EXPERIMENT: the bytes passed here are the guest's mapping as it stands
+        // when the build runs (its caller takes them then), so they hold what the guest's own
+        // command buffer wrote, a blit's included; the device copy below serves a caller that
+        // passes none.
         // RAYTRACING-HOST-EXPERIMENT: vertices the guest wrote in memory this device cannot read by
         // address (a shared block's) arrive as their CPU bytes and are written into the host buffer
         // here. Vertices in a buffer the device holds keep the copy the command buffer makes below.
         let mut written = false;
+        // RAYTRACING-HOST-EXPERIMENT: a pass the guest's buffer ran (its blit) writes the device's
+        // memory, and this guest's mapping of it is never written back by that pass: the mapping
+        // holds the zeros the block started as while the buffer holds the triangles. Bytes that
+        // hold something are the CPU's own fill and are taken as such; all-zero bytes mean the
+        // mapping has nothing to say, and the device's copy of the buffer is what is read.
+        let cpu_holds_bytes = vertex_bytes.is_some_and(|bytes| bytes.iter().any(|b| *b != 0));
         let copy = match vertex_bytes {
-            Some(bytes) => {
+            Some(bytes) if cpu_holds_bytes => {
                 let taken = host_buffer(device, vertex_len);
                 if let Some((_, _, _, mapped)) = &taken {
                     // SAFETY: the buffer's mapping is this call's and at least `vertex_len` bytes.
@@ -545,8 +555,8 @@ impl AccelerationStructure {
                 }
                 taken
             }
-            None if source == 0 => None,
-            None => host_buffer(device, vertex_len),
+            _ if source == 0 => None,
+            _ => host_buffer(device, vertex_len),
         };
         if !written && source != 0 && copy.is_none() {
             // SAFETY: the pool is this call's and holds the one command buffer made above.
@@ -606,6 +616,16 @@ impl AccelerationStructure {
         let mut probe: Option<(vk::Buffer, vk::DeviceMemory, *mut u8)> = None;
         let begin = vk::CommandBufferBeginInfo::default()
             .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+        // RAYTRACING-HOST-EXPERIMENT: a build run after the guest's command buffer committed
+        // reads the vertices its blit wrote only once the device has finished that buffer, so
+        // it waits for the device to idle first: correct but serial, behind its own switch until
+        // the build is recorded in the guest's command buffer itself.
+        if std::env::var_os("REIMS_BUILD_WAIT_IDLE").is_some() {
+            // SAFETY: the device is the runtime's and alive for the wait.
+            unsafe {
+                let _ = vk_device.device_wait_idle();
+            }
+        }
         let fence_info = vk::FenceCreateInfo::default();
         // SAFETY: the command buffer and the fence are this call's; every handle the build names is
         // alive for the submit and the wait.
@@ -616,6 +636,27 @@ impl AccelerationStructure {
                     // in this command buffer, and the build waits on that copy. Bytes this call
                     // wrote into the buffer itself need no copy.
                     let device_copy = if written { None } else { copy.as_ref() };
+                    // RAYTRACING-HOST-EXPERIMENT: bytes this call wrote into the host buffer
+                    // through its mapping are this device's input all the same, and the spec
+                    // makes an input buffer's access depend on the host write being available
+                    // to the build's stage first (HOST -> ACCELERATION_STRUCTURE_BUILD).
+                    if written {
+                        let host_barrier = vk::MemoryBarrier::default()
+                            .src_access_mask(vk::AccessFlags::HOST_WRITE)
+                            .dst_access_mask(
+                                vk::AccessFlags::ACCELERATION_STRUCTURE_READ_KHR
+                                    | vk::AccessFlags::SHADER_READ,
+                            );
+                        vk_device.cmd_pipeline_barrier(
+                            command,
+                            vk::PipelineStageFlags::HOST,
+                            vk::PipelineStageFlags::ACCELERATION_STRUCTURE_BUILD_KHR,
+                            vk::DependencyFlags::empty(),
+                            &[host_barrier],
+                            &[],
+                            &[],
+                        );
+                    }
                     if let Some((vertex_copy_handle, _, _, _)) = device_copy {
                         let region = vk::BufferCopy::default()
                             .src_offset(source_offset)
@@ -628,7 +669,14 @@ impl AccelerationStructure {
                         );
                         let copy_barrier = vk::MemoryBarrier::default()
                             .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
-                            .dst_access_mask(vk::AccessFlags::ACCELERATION_STRUCTURE_READ_KHR);
+                            // The build reads its vertices as an input buffer, which the spec
+                            // synchronizes with `SHADER_READ`, not with the structure bits alone
+                            // (Vulkan spec, acceleration structures: "accesses to other input
+                            // buffers ... must be synchronized ... with VK_ACCESS_SHADER_READ_BIT").
+                            .dst_access_mask(
+                                vk::AccessFlags::ACCELERATION_STRUCTURE_READ_KHR
+                                    | vk::AccessFlags::SHADER_READ,
+                            );
                         vk_device.cmd_pipeline_barrier(
                             command,
                             vk::PipelineStageFlags::TRANSFER,
@@ -727,6 +775,27 @@ impl AccelerationStructure {
         }
                     vk_device.destroy_fence(fence, None);
                 }
+            }
+            // RAYTRACING-HOST-EXPERIMENT: what the build read, as the device's copy leaves it.
+            if std::env::var_os("REIMS_BUILD_LOG_VERTICES").is_some() {
+                let seen = match &copy {
+                    Some((_, _, _, mapped)) => {
+                        // SAFETY: the build's fence and idle ended the copy's use, and the slice
+                        // stays inside the mapping's `vertex_len` bytes.
+                        let words = unsafe {
+                            std::slice::from_raw_parts(
+                                *mapped as *const f32,
+                                (vertex_len as usize / 4).min(12),
+                            )
+                        };
+                        format!("{words:?}")
+                    }
+                    None => "no-host-buffer".to_string(),
+                };
+                log::error!(
+                    "REIMS_VERTS source={source} offset={source_offset} vertices={vertices:?} written={written} len={vertex_len} stride={stride} max_vertex={max_vertex} triangles={triangle_count} indices={} {seen}",
+                    if indices.is_some() { "yes" } else { "no" }
+                );
             }
         }
         // SAFETY: the fence waited the build's end, so nothing writes the scratch from here on.

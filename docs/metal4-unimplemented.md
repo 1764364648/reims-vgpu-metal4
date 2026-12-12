@@ -490,3 +490,23 @@ k_noop.air     -> DECODE OK: entries=1
 3. **撤拒绝**。`lower/raytracing/mod.rs:1265` 那处 `refuse(Feature::IntersectionFunctionTable)` 改成「有 `plan.intersector` 就放行」。
 
 补一条查证结论，免得再走回头路：**AABB 候选的 primitive id 是能拿的**。`SPV_KHR_ray_query` 对 `OpRayQueryGetIntersectionPrimitiveIndexKHR` 的规定只有一条限制——`ProceedKHR` 没返回 true 时未定义；不像 `GetIntersectionBarycentricsKHR` / `FrontFaceKHR` 那样额外要求候选类型必须是 Triangle。所以「包围盒 intersector 的 `primitive_id` 从 `Candidate` 取」在 Vulkan 侧是合法的，这条路可行，不用改成「只能内联进自家遍历」。
+
+### 8.8 剩下三件全做完：签名、候选处调用、撤拒绝（2026-12-12）
+
+8.7 列的三件事在同一天全落了地，一件一件对上：
+
+1. **签名发射**（`lower/emit.rs` 的 `emit_intersection_function`）。相交函数不再用 `mb.function(void)` 发，改成真签名：`vec3 origin`、`vec3 direction`、`float min_distance`、`float max_distance`、`uint primitive_id` 五个 `OpFunctionParameter`，返回 `{ bool accept, float distance }` 的 `OpTypeStruct`。参数按 AIR 的 `Value::Arg(0..4)` 顺序 `hold` 进 `EmitCx`，函数体读的就是这五个值，与调用点传的五个操作数一一对应。
+2. **候选处的调用**（`lower/raytracing/emit.rs` 的 `traverse`）。循环里三角形 commit 之后新增一段：候选类型是包围盒（`OpRayQueryGetIntersectionTypeKHR` == 1）时，取 `OpRayQueryGetIntersectionPrimitiveIndexKHR(Candidate)` 当 `primitive_id`，用查询自己的 `origin/direction/tmin/tmax` 调相交函数，`composite_extract` 拿 `accept` 与 `distance`，`accept` 为真发 `OpRayQueryGenerateIntersectionKHR(distance)`，然后照旧 `Proceed` 下一轮。
+3. **撤拒绝**（`lower/raytracing/mod.rs`）。表参数的守卫从「有相交候选就整块拒绝」改成「计划里有可调相交函数（`cx.entry.intersector.is_some()`）或有非候选表就放行」，仍持表却无可调函数才拒绝。
+
+另加一条**调用门**，避免「表里绑的是别的函数却调自家 intersector」：`Intersector` 多带一个 `word`（表项选中它用的 `FunctionHandle` 字），经 `EmitCx::intersector_word` 带到发射侧；包围盒分支先按候选的 `InstanceShaderBindingTableRecordOffset` 读表项字，**只有等于这个 `word` 才调**。空表、未绑表、空项、opaque triangle 的保留字（1）、别的函数的字，一律不调，候选照三角形规则走。于是「调不调」由运行时的表内容决定，不是编译期假装。
+
+新增的 SPIR-V 面：`RayQueryInst::Generate { query, t }`（`OpRayQueryGenerateIntersectionKHR` = 4475）、`builder::ops::ray::ray_query_generate`、序列化的值列表与 `Write::Pointer` 分支；`spv.rs` 里 4475 去掉了 `#[cfg(test)]`（`Debug for Op` 的对应 arm 同步去掉，否则非 test 构建的 match 不穷尽）。
+
+**本机验证**（本机没有 validation profiles，跑不到「真编一个入口」那一层，所以只验到结构层）：
+
+- `mtv-check.sh` EXIT=0（`cargo check -p metal2vulkan -p metal2vulkan-air` 干净）。
+- 全量 air 测试 619 个：617 passed / 1 failed / 1 ignored。唯一失败仍是缺 `metal2vulkan-validation/fixtures` 的老用例 `container::tests::committed_air_fixtures_parse_and_link`，与本次改动无关。
+- `metal2vulkan` 的 `engine_intersector` 三条全过，但本机没有 profiles，是**可见地 skip**，不当证据。
+
+**还差什么才算「真被调用」**：这回通的是发射侧与表项门。要让运行时有字可读，还得「表里真的写进这个 `word`」——客人侧 `MTLIntersectionFunctionTable setFunction:atIndex:` 现在走的是可见表那套 `FUNCTION_TABLE_CREATE` + `function_table_set`，写进去的是 `FunctionHandle` 的字；宿主侧 `RtFunctionTable` 包的就是 `rt::VisibleFunctionTable`，两条链的字表口径一致（`pipeline::table::FunctionHandle`）。所以下一步是真机探针：客人侧编一个带 `[[intersection(bounding_box)]]` 的 kernel，用 `functionHandleWithFunction:` 拿到该相交函数的 handle，`setFunction:atIndex:0` 绑进相交表，`intersect()` 打一条只有包围盒的加速结构，看宿主日志与回读结果是否真的走到 `OpRayQueryGenerateIntersectionKHR`。探针没跑通之前，这一项不写「已通」。

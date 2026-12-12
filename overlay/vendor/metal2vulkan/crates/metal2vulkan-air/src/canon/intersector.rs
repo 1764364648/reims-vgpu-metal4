@@ -113,13 +113,15 @@ mod tests {
     /// One bounding-box intersector of the plain shape is chosen, with its table word.
     #[test]
     fn chooses_the_bounding_box_intersector() {
-        let functions = [function("box_isect", 3, IntersectionKind::BoundingBox, 5)];
+        let decl = function("box_isect", 3, IntersectionKind::BoundingBox, 5);
+        let functions = [decl.clone()];
         let links = [link("box_isect", 0x8000_0001, 9)];
         assert_eq!(
             plan(&functions, &links),
             Some(Target {
                 word: 0x8000_0001,
                 def: FuncId::new(9),
+                function: decl,
             })
         );
     }

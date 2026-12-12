@@ -232,6 +232,10 @@ pub struct EmitCx<'a> {
     /// The intersection function this module emits beside the entry, which a query's bounding-box
     /// candidate calls: `None` when the plan holds none.
     pub(crate) intersector: Option<crate::spirv::ids::FuncId>,
+    /// The table word that selects [`Self::intersector`]
+    /// ([`crate::pipeline::table::FunctionHandle`]): a query calls it only at a candidate whose
+    /// table entry holds this word. `0` when the plan holds no intersector.
+    pub(crate) intersector_word: u32,
 }
 
 /// A value that is the same wherever an invocation computes it, so a block computes it once, and
@@ -313,6 +317,7 @@ impl<'a> EmitCx<'a> {
             merged_fragment_table: None,
             quad: Default::default(),
             intersector: None,
+            intersector_word: 0,
         }
     }
 
@@ -1023,6 +1028,7 @@ impl<'a> Emitter<'a> {
                 merged_fragment_table: None,
                 quad: Default::default(),
                 intersector: None,
+                intersector_word: 0,
             },
             vars: None,
             phis,
@@ -1680,9 +1686,11 @@ pub fn emit_module(e: &Entry, plan: &Plan, m: &mut Meter) -> Result<Emitted, Err
         // (`ops::memory::call`). It states no `OpEntryPoint`.
         let intersector = match &plan.intersector {
             None => None,
-            Some(i) => Some(emit_intersection_function(e, i, &mut mb, &decl, void, m)?),
+            Some(i) => Some(emit_intersection_function(e, i, &mut mb, &decl, m)?),
         };
         em.cx.intersector = intersector;
+        // The word a table entry holds to select it, which a query reads before calling it.
+        em.cx.intersector_word = plan.intersector.as_ref().map_or(0, |i| i.word);
         let walked = {
             let mut fb = mb.function(void)?;
             // The entry hook: what must happen before any instruction of the body (the pulled
@@ -1811,7 +1819,6 @@ fn emit_intersection_function(
     i: &Intersector,
     mb: &mut ModuleBuilder,
     decl: &Declared,
-    void: TypeId,
     m: &mut Meter,
 ) -> Result<crate::spirv::ids::FuncId, Error> {
     let Some(function) = e.function_entry(i.def, i.ep.clone(), m)? else {
@@ -1829,8 +1836,39 @@ fn emit_intersection_function(
         crate::structurize::structurize(&view, m)
     })?;
     let emitted = (|| -> Result<crate::spirv::ids::FuncId, Error> {
-        let mut fb = mb.function(void).map_err(Error::from)?;
+        // The signature is the one the query's call site passes: the ray, its interval, the box's
+        // primitive index, answering the accept/distance pair (`abi::IntersectionFunction`).
+        let f32t = mb.ty(Type::Float { width: 32 }).map_err(Error::from)?;
+        let u32t = mb
+            .ty(Type::Int {
+                width: 32,
+                signed: false,
+            })
+            .map_err(Error::from)?;
+        let boolt = mb.ty(Type::Bool).map_err(Error::from)?;
+        let vec3 = mb
+            .ty(Type::Vector { elem: f32t, len: 3 })
+            .map_err(Error::from)?;
+        let answer = mb
+            .ty(Type::Struct {
+                members: Box::new([boolt, f32t]),
+                layout: None,
+            })
+            .map_err(Error::from)?;
+        let params = [vec3, vec3, f32t, f32t, u32t];
+        let mut fb = mb.function(answer).map_err(Error::from)?;
+        let mut slots = Vec::with_capacity(params.len());
+        for t in params {
+            slots.push(fb.param(t).map_err(Error::from)?);
+        }
         let mut em = Emitter::new(&function, fbody, &i.plan, decl);
+        // The body reads these as the AIR function's arguments, in the declared order.
+        for (k, slot) in slots.into_iter().enumerate() {
+            let arg = Value::Arg(crate::air::ir::ArgIdx::new(k as u32));
+            if let Some(id) = i.plan.values.id(arg) {
+                em.cx.hold(id, slot);
+            }
+        }
         crate::structurize::emit::emit(&structured, &mut fb, &mut em, m)?;
         match &em.cx.fault {
             Some(fault) => Err(fault.clone()),

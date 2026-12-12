@@ -404,6 +404,9 @@ pub struct Intersector {
     pub ep: EntryPoint,
     /// The function's own selection.
     pub plan: Box<Plan>,
+    /// The table word that selects it ([`crate::pipeline::table::FunctionHandle`]): a query calls
+    /// it only at an candidate whose table entry holds this word.
+    pub word: u32,
 }
 
 impl Plan {
@@ -1200,6 +1203,7 @@ fn intersector_plan(
         def: target.def,
         ep,
         plan: Box::new(plan),
+        word: target.word,
     }))
 }
 

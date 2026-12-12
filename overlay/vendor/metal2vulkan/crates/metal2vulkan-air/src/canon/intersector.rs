@@ -40,12 +40,15 @@ pub struct Link {
 }
 
 /// The function a dispatch would call, and the word that selects it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
     /// The word a table entry holds to select `def`.
     pub word: u32,
     /// The intersection function a dispatch calls.
     pub def: FuncId,
+    /// The function's metadata: the shape its parameters have, which the call's signature and its
+    /// answer's layout come from (`EntryPoint::intersection`).
+    pub function: IntersectionFunction,
 }
 
 /// The one intersection function a table can reach, or `None` when a dispatch cannot be built: none
@@ -75,6 +78,7 @@ pub fn plan(functions: &[IntersectionFunction], links: &[Link]) -> Option<Target
         chosen = Some(Target {
             word: link.word,
             def: link.def,
+            function: function.clone(),
         });
     }
     chosen

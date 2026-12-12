@@ -471,3 +471,22 @@ k_noop.air     -> DECODE OK: entries=1
 
 **这一步不改变运行时行为**：相交函数仍然在 `lower/raytracing/mod.rs:1265` 被整块拒绝（`Feature::IntersectionFunctionTable`），一行假通都没有。它只是把「参数从哪来、结果是什么、能不能当可编单元」从猜测变成实测数据。
 
+
+
+### 8.7 派发的底座：相交函数现在是「同模块里的第二个可编函数」（2026-12-12）
+
+8.5/8.6 留下的那句话是「`emit_module` 只编入口那一个 body」。现在这条拆掉了，分三步：
+
+1. **canon 侧**：`Entry::function_entry(func, ep)`（`canon/mod.rs:337` 附近）用同一个模块、同一份 structs/samplers/facts，只为 `func` 自己的 body 重算 `cfg`/`dom`，返回一份可作为独立单元 lower 的 `Entry` 视图。它**不碰**「一个模块恰好一个定义函数」的旧不变式——那是对 `Entry` 构造的约束，不是对视图的约束。
+2. **select 侧**：`Plan` 多一个 `intersector: Option<Intersector>`（`intersector = def + 相交 EntryPoint + 自己那份 Plan`）。`select()` 在入口计划算完后，对 `e.intersector` 指向的函数递归跑一次 `select`，把第二份 `Plan` 装进 `Box`。递归不会自打转：`function_entry` 把视图的 `intersector` 清成 `None`。
+3. **emit 侧**：`emit_module` 在 `declare()` 之后、入口函数之前，用 `emit_intersection_function()` 把第二份 body 结构化成 SPIR-V 函数并 `finish()`，拿到的 `FuncId` 存进 `EmitCx::intersector`，入口的 `traverse` 以后就从这里取被调函数。顺序是先编被调者再编调用者，绕开 builder 的 `UnfinishedFunction` 限制；`declare()` 是模块级声明（类型、全局、共享例程），两份函数共用一份，不重复声明。
+
+现状：`mtv-check.sh` EXIT=0，全量 air 测试 617 passed / 1 failed（唯一失败仍是缺 validation fixtures 那个老用例）。**运行时行为仍然一条没变**：`lower/raytracing/mod.rs:1265` 照旧整块拒绝，`traverse` 的 AABB 分支照旧不 commit，所以合并进来也不会多出一个「看起来支持」的假象。
+
+剩下三件，边界都很具体：
+
+1. **相交函数的签名发射**。入口的 `OpFunctionParameter` 现在只按绑定（buffer/texture/AS）发；相交函数的五项是**值参数**（`vec3 origin`、`vec3 direction`、`float min_distance`、`float max_distance`、`uint primitive_id`），返回 `{ bool accept, float distance }`。`ParamRole::IntersectionArgument(_)` 在 lowering 里只挂了 `LowerFamily::RayTracing`，没有「发成函数参数」这条实现，得补。
+2. **候选处的调用**。`traverse()` 的 AABB 分支要取 `OpRayQueryGetIntersectionPrimitiveIndexKHR(query, Candidate)` 当 `primitive_id`，用查询自己的 `origin/direction/tmin/tmax` 调 `EmitCx::intersector`，`accept` 为真时发 `OpRayQueryGenerateIntersectionKHR(distance)`，再 `Proceed`。
+3. **撤拒绝**。`lower/raytracing/mod.rs:1265` 那处 `refuse(Feature::IntersectionFunctionTable)` 改成「有 `plan.intersector` 就放行」。
+
+补一条查证结论，免得再走回头路：**AABB 候选的 primitive id 是能拿的**。`SPV_KHR_ray_query` 对 `OpRayQueryGetIntersectionPrimitiveIndexKHR` 的规定只有一条限制——`ProceedKHR` 没返回 true 时未定义；不像 `GetIntersectionBarycentricsKHR` / `FrontFaceKHR` 那样额外要求候选类型必须是 Triangle。所以「包围盒 intersector 的 `primitive_id` 从 `Candidate` 取」在 Vulkan 侧是合法的，这条路可行，不用改成「只能内联进自家遍历」。

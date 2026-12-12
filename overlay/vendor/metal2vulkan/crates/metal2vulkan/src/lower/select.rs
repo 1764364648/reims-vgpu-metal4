@@ -38,7 +38,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::air::abi::{Builtin, ImageblockKind, ParamBinding, ParamRole};
+use crate::air::abi::{Builtin, EntryPoint, ImageblockKind, ParamBinding, ParamRole};
 use crate::air::error::Location;
 use crate::air::intrinsics::{AirIntrinsic, FunctionConstant, FunctionTable, LlvmIntrinsic};
 use crate::air::ir::{
@@ -389,6 +389,21 @@ pub struct Plan {
     /// The private memory a thread keeps, in bytes, as selection holds it to the device's
     /// Function storage (`MemoryPlan::private_bytes`).
     pub private_bytes: u64,
+    /// The intersection function the entry's `intersect()` calls at each bounding-box candidate,
+    /// planned as a unit of its own: the module emits it beside the entry, and the query calls it.
+    pub intersector: Option<Intersector>,
+}
+
+/// An intersection function the entry's queries call, planned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Intersector {
+    /// The function in the entry's module that the call reaches.
+    pub def: crate::air::ir::FuncId,
+    /// The entry point its signature binds: the five intersection parameters and the answer's
+    /// layout.
+    pub ep: EntryPoint,
+    /// The function's own selection.
+    pub plan: Box<Plan>,
 }
 
 impl Plan {
@@ -678,6 +693,9 @@ pub fn param_family(stage: Stage, role: &ParamRole) -> Result<LowerFamily, Error
         ParamRole::FunctionTable(_) => return refuse(Feature::DynamicCall),
         // Its only readers are intersect calls, which read its words.
         ParamRole::IntersectionTable(_) => LowerFamily::RayTracing,
+        // An intersection parameter is the caller's value, never a binding: only an intersection
+        // function states one, and the ABI check admits the role in no other stage.
+        ParamRole::IntersectionArgument(_) => LowerFamily::RayTracing,
         ParamRole::CommandBuffer(_)
         | ParamRole::ComputePipelineState(_)
         | ParamRole::RenderPipelineState(_) => return refuse(Feature::ArgumentBufferObjects),
@@ -1147,7 +1165,42 @@ pub fn select(
     let result = select_entry(cx, body, func.params.len(), widest_pin, m);
     m.release(observed_bytes);
     m.release(root_bytes);
-    result
+    let mut plan = result?;
+    // The intersection function the entry's queries call: its body is a function of the same
+    // module, selected as a unit of its own, so the compiled module can call it per candidate.
+    plan.intersector = intersector_plan(e, mp, p, (inputs, widest_pin), m)?;
+    Ok(plan)
+}
+
+/// The plan of the intersection function the entry's `intersect()` calls at each bounding-box
+/// candidate: the function [`Entry::intersector`] names, bound to the entry point its signature
+/// states, selected as a unit of its own.
+fn intersector_plan(
+    e: &Entry,
+    mp: &MemoryPlan,
+    p: &DeviceProfile,
+    at: (&LowerInputs, simd::WidestPin),
+    m: &mut Meter,
+) -> Result<Option<Intersector>, Error> {
+    let Some(target) = e.intersector.as_ref() else {
+        return Ok(None);
+    };
+    let Some(ep) = EntryPoint::intersection(&e.module, &target.function) else {
+        return Err(invariant(
+            "the intersection function's signature does not bind its parameters",
+        ));
+    };
+    let Some(function) = e.function_entry(target.def, ep.clone(), m)? else {
+        return Err(invariant(
+            "the planned intersection function is not a defined function of the module",
+        ));
+    };
+    let plan = select(&function, mp, p, at, m)?;
+    Ok(Some(Intersector {
+        def: target.def,
+        ep,
+        plan: Box::new(plan),
+    }))
 }
 
 fn select_entry(
@@ -1657,7 +1710,8 @@ fn finish(
     };
     let dispatch = match stage {
         Stage::Kernel | Stage::Object | Stage::Mesh => Some(dispatch::plan_kernel(&mut cx, tier)?),
-        Stage::Vertex | Stage::Fragment => None,
+        // An intersection function runs no dispatch of its own: the query calls it per candidate.
+        Stage::Vertex | Stage::Fragment | Stage::Intersection => None,
     };
 
     let precision: Vec<PrecisionNote> = cx.precision.into_iter().collect();
@@ -1679,6 +1733,7 @@ fn finish(
         facts: cx.facts.into_iter().collect(),
         precision,
         private_bytes: cx.memory.private_bytes,
+        intersector: None,
     };
     identity_admits(&plan)?;
     Ok(plan)

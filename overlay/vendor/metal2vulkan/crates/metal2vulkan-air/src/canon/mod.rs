@@ -335,6 +335,39 @@ pub struct Lockstep {
 }
 
 impl Entry {
+    /// This module's function `func` planned as a unit of its own: the same module, structs, samplers and
+    /// facts, the parameter bindings `ep` states for it, and the control-flow graph and dominator tree of
+    /// its own body. A linked intersection function is such a function of the entry's module
+    /// ([`Entry::intersector`]): the query calls it per candidate, so its body is emitted beside the
+    /// entry's in the module the entry compiles to.
+    ///
+    /// `None` when the module does not define `func` with a body, or when `ep` is not that function's.
+    pub fn function_entry(
+        &self,
+        func: FuncId,
+        ep: EntryPoint,
+        m: &mut Meter,
+    ) -> Result<Option<Entry>, Error> {
+        if ep.func != func {
+            return Ok(None);
+        }
+        let Some(body) = self.module.func(func).and_then(|f| f.body.as_ref()) else {
+            return Ok(None);
+        };
+        let cfg = Cfg::build(body, m)?;
+        let dom = DomTree::compute(&cfg, m)?;
+        let mut entry = self.clone();
+        entry.func = func;
+        entry.ep = ep;
+        entry.cfg = cfg;
+        entry.dom = dom;
+        // A function beside the entry reaches no table of its own, and is not the recursion's root.
+        entry.intersector = None;
+        entry.intersection_candidates = false;
+        entry.call_stack = None;
+        Ok(Some(entry))
+    }
+
     /// Whether the entry may encode, reset or copy indirect commands: `false` only where its
     /// metadata names no indirect command buffer it takes and its body proves it touches none.
     ///

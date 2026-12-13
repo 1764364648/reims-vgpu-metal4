@@ -741,3 +741,56 @@ TWO_SITES_SWAPPED: 计数随绑定顺序转到新的末位表
 要支持"一次 dispatch 多张表各自一套参数"，需要把合成槽从"单一 30"扩成"30 + k"并按表 id 分派，同时把 `BUFFER_SLOTS` 抬高、客人侧 `setBuffer:offset:atIndex:` 带上表 id —— 这会动 wire 与槽位预算，属独立一项，未在本轮擅自改动。
 
 
+
+### 8.15 第二条收口：渲染阶段读可见函数表（2026-12-13）
+
+8.3 记的第二条「渲染着色器读可见表那个槽」已修。原因是运行时建渲染输入时把槽分成三类，只接受普通 buffer：
+
+```rust
+(SlotClass::Buffer, SlotInterface::Buffer(buffer))
+    if buffer.kind == BufferKind::Buffer =>
+```
+
+可见函数表与相交函数表在 `pipeline::table` 里同样是「一段 u32 词」的只读 buffer，这个条件把它们一起挡在门外，于是整条渲染管线以 `DrawInput { cause: Slot }` 被拒。改法是去掉这个 `if`，让三种 `BufferKind` 都按只读 buffer 进描述符（`metal2vulkan-runtime/src/render.rs`，一处条件）。
+
+真机探针 `fragtable`（片元里声明 `visible_function_table<int(int)> ft [[buffer(0)]]`，用 `is_null_visible_function_table(ft)` 读它，绑一张 8 条目空表，画全屏三角到 4×4 RGBA8）：
+
+```
+RENDER_PIPELINE: OK
+TABLE: OK
+COMMIT: COMPLETED
+PIXEL R=255 G=0 B=0 A=255
+TABLE_READ: OK
+```
+
+关键点：`is_null_visible_function_table` 在绑定了一张真实表时返回 false，片元因此走「非空」分支输出红色 —— 这正是「读到了表」。修改前同一条探针在 `RENDER_PIPELINE` 就被拒。
+
+同一启动内紧接着跑 `insttable`，六项回归不受影响：`A_INSTANCE_OFFSET` 2.0/1 OK、`B_GEOMETRY_OFFSET` 2.0/1 OK、`C_NO_OFFSET` -1/0 OK，只剩双表参数那两条（第八项，另述）。
+
+仍缺的一条：一次 dispatch 多表各一套 intersector 参数（8.14 末）。这一条是架构边界，见 8.16。
+### 8.16 第八项：一次 dispatch 多表各一套 intersector 参数（架构边界，2026-12-13）
+
+Metal 的语义是「参数绑在相交函数表的对象上」：每张 `MTLIntersectionFunctionTable` 各自 `setBuffer:offset:atIndex:`，调用发生那一刻由「是哪张表调起的」决定读哪份数据（见 `setIntersectionFunctionTables(_:bufferRange:)` 与 WWDC22 的 `get_buffer`）。我们这层做不到这一半，五轮试法的证据链如下。
+
+**试法一｜两侧同减表槽**（`emit` 与宿主都改 `30 - table_slot`）：编译过；真机 A/B/C `calls 0`（距离仍 2.0），`COMPLETED` 不崩。
+
+**试法二｜只改宿主绑到 29**：真机 `ERROR_DEVICE_LOST at vkQueueSubmit2`，`BLAS_BUILD_* FAILED … victim of GPU error/recovery`。
+
+**试法三｜插桩**：宿主打印 `RT isectroot: table_slot=Some(3) slot=27`，但 `RT table bind` 一次没打印；证明「槽号必须在布局/计划里真的存在」。
+
+**试法四｜偏移判别**：把调用点胖指针偏移从 0 改 16 字节，A/B 的 `calls` 从 1→0、C 本为 0 —— 证明 intersector 用的是调用点传进来的 base+offset（偏移被认），不是写死根号。
+
+**试法五｜打包缓冲**：根号保持 30、按 `表槽 × 4096` 偏移、宿主把各表参数拷进一块宿主侧 scratch 缓冲统一绑 30。编译过，真机 A/B/C 全 `calls 0`。原因是参数缓冲是客人内存，intersector 写进宿主侧打包缓冲，客人自己的 `ctl` 永远看不到回写 —— 方向性错误。
+
+**试法六｜8 个合成参数槽**：ABI 里为 intersector 追加 7 个 `ParamBinding`（伪造 AIR 参数号），调用点根取 `slot_root(slot_root(30 - table_slot))`，宿主按 `30 - (s+index)` 绑。管线能建（`COMPUTE_PIPELINE: OK`、`FUNCTION_HANDLE: OK`、`INTERSECTION_TABLE: OK`），但 `BLAS_BUILD_0/1` 全 `FAILED`，宿主 `device … was lost at vkWaitSemaphores`。原因：`memory/plan.rs` 只为「真正被引用」的参数建槽（`if !u.referenced { continue; }`），伪造参数号既不被引用、又与函数签名对不上，槽根本不存在。
+
+**试法七｜把该参数建模成 8 元素表**（`provenance::BufferTable` 加 `selectable`、按全范围读取、计划层用表首建槽、调用点按表槽取元素、宿主按表槽绑定）：编译过，渲染/计算管线直接拒，宿主日志给到确切位置：
+
+```
+cause: ArgumentTable
+location: Function { func: "tri_isect", block: 0, inst: 0 }
+```
+
+即相交函数第一条指令。原因同样是两半矛盾：计划层需要「参数 = 8 个元素根」，而下降层（`lower/access/buffer_table.rs::table_operand`）只允许「表元素访问必须带元素索引」，相交函数是普通指针解引用，没有索引。
+
+**结论**：这套转译层对 `[[buffer(n)]]` 的建模是「一个参数 ↔ 一个槽，且只给被引用参数建槽」，`count != 1` 直接 `AccessCause::BufferArray` 拒绝。要真通，必须新增一种「一个参数映射多描述符、且按运行时编号选」的指针表示，同时改计划层与下降层，属于新功能而非修复；文档把它记在这里，避免后续重复上述七轮。已知的两个正确长期方向：① 改用 `VK_KHR_buffer_device_address`（`PhysicalStorageBuffer` 直解引用，但要把全部设备指针的表示从「槽+偏移」换成「宿主 64 位地址」，牵动访存/原子/拷贝/ICB 回放与已通的六项）；② 宿主侧合并区 + 拷贝进/拷贝出同步（需新增客人可见的合并缓冲与参数读写集合识别）。

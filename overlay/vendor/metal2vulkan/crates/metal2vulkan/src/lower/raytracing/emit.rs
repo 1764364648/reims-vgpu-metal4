@@ -861,9 +861,24 @@ fn traverse(
                         // (`abi::IntersectionLayout`), read from the candidate, then its own
                         // arguments. Its answer is `bool`: accepting commits the candidate as it
                         // stands, the query owning the distance.
+                        //
+                        // Metal calls it only at a candidate whose table entry — the instance's
+                        // shader-binding-table record offset plus the geometry's, which the host
+                        // sums into one — holds the intersector itself: an entry never set, or
+                        // holding another function, leaves that intersection out and the candidate
+                        // uncommitted (module docs). Without a table the pipeline's own intersector
+                        // is the one the entry would hold, so every triangle candidate reaches it.
+                        let reached = match table {
+                            Some(t) => {
+                                let bound =
+                                    intersector_bound(fb, query, t, c.word)?;
+                                fb.binary(BinOp::LogicalAnd, triangle, bound)?
+                            }
+                            None => triangle,
+                        };
                         fb.if_(
                             ctx,
-                            triangle,
+                            reached,
                             Box::new(move |fb: &mut FunctionBuilder<'_>, inner: &mut ()| {
                                 let prim =
                                     fb.ray_query_get(query, RayQueryValue::PrimitiveIndex, false)?;

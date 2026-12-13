@@ -526,14 +526,15 @@ public:
 	                               uint64_t vertex_offset, RgfxObjId index_buffer,
 	                               uint64_t index_offset, uint32_t stride,
 	                               uint32_t max_vertex, uint32_t triangles,
-	                               uint32_t index_type);
+	                               uint32_t index_type, uint32_t intersection_table_offset);
 
 	/// Builds `structure` (createAccelerationStructure's) over `count` bounding boxes of the buffer
 	/// `box_buffer` from `offset` bytes in, `stride` bytes apart, each `MTLAxisAlignedBoundingBox`'s
 	/// six floats — the geometry a custom intersector is invoked over. Answers whether the message
 	/// went out.
 	bool buildAccelerationStructureBoxes(RgfxObjId structure, RgfxObjId box_buffer, uint64_t offset,
-	                                    uint32_t count, uint32_t stride);
+	                                    uint32_t count, uint32_t stride,
+	                                    uint32_t intersection_table_offset);
 
 	/// Builds `structure` over the curve segments of a
 	/// `MTLAccelerationStructureCurveGeometryDescriptor` (Metal 3.1): the `control_point_count`
@@ -550,7 +551,7 @@ public:
 	    RgfxObjId radii, uint64_t radius_offset, uint32_t radius_stride, RgfxObjId indices,
 	    uint64_t index_offset, uint32_t index_type, uint32_t segment_count,
 	    uint32_t segment_control_point_count, uint32_t curve_basis, uint32_t curve_type,
-	    uint32_t curve_end_caps, uint32_t opaque);
+	    uint32_t curve_end_caps, uint32_t opaque, uint32_t intersection_table_offset);
 
 	/// Copies `structure`'s bytes into `destination` (both createAccelerationStructure's), as
 	/// `copyAccelerationStructure:toAccelerationStructure:` and its compacting form do. Answers

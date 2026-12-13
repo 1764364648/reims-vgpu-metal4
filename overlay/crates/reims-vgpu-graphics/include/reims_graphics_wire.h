@@ -6854,8 +6854,9 @@ typedef struct {
   uint32_t triangle_count;
   // `MTLIndexType`: 0 `UInt16`, 1 `UInt32`; unused when the geometry is unindexed.
   uint32_t index_type;
-  // Unused: keeps the record 8-byte aligned.
-  uint32_t _pad;
+  // The geometry's own `intersectionFunctionTableOffset` (`MTLAccelerationStructureGeometryDescriptor`),
+  // which Metal adds to the instance's to name the table entry an intersector is invoked from.
+  uint32_t intersection_table_offset;
   // Unused: keeps the record 8-byte aligned.
   uint32_t _pad2;
 } RgfxOpAccelerationStructureBuild;
@@ -6917,6 +6918,10 @@ typedef struct RgfxOpAccelerationStructureBuildBoxes {
   uint32_t box_count;
   // The bytes between boxes.
   uint32_t box_stride;
+  // The geometry's own `intersectionFunctionTableOffset`, as the triangles' record's.
+  uint32_t intersection_table_offset;
+  // Unused: keeps the record 8-byte aligned.
+  uint32_t _pad;
 } RgfxOpAccelerationStructureBuildBoxes;
 
 // Op `ACCELERATION_STRUCTURE_BUILD_CURVES` ([`RgfxOpAccelerationStructureBuildCurves`]): build the
@@ -6969,9 +6974,13 @@ typedef struct RgfxOpAccelerationStructureBuildCurves {
   uint32_t curve_end_caps;
   // The descriptor's `opaque`: 1 lets the traversal answer hits itself.
   uint32_t opaque;
+  // The geometry's own `intersectionFunctionTableOffset`, as the triangles' record's.
+  uint32_t intersection_table_offset;
   // Zero: keeps the record's u32 tail a whole number of eight-byte words, so the C and Rust
   // layouts agree with no implicit padding.
   uint32_t reserved;
+  // Zero: as above, the record's tail now fourteen u32 wide.
+  uint32_t reserved2;
 } RgfxOpAccelerationStructureBuildCurves;
 
 // `drawMeshThreads:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:`. The `MTLSize` fields

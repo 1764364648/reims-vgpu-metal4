@@ -11,7 +11,7 @@
 #![allow(dead_code)] // Until the guest's wire names it (`RGFX_CMD_ACCELERATION_STRUCTURE_CREATE`).
 
 use ash::vk;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::rt;
@@ -76,6 +76,13 @@ pub(crate) struct AccelerationStructure {
     size: u64,
     address: u64,
     ty: vk::AccelerationStructureTypeKHR,
+    /// RAYTRACING-HOST-EXPERIMENT: the geometry's own `intersectionFunctionTableOffset` (Metal's
+    /// geometry descriptor property), which the traversal adds to the instance's offset, the sum
+    /// being the entry an intersector is looked up at (Apple: "Metal adds this offset to the
+    /// instance offset ... The sum of these offsets provides an index"). Vulkan's ray query reads
+    /// the instance half back but has no geometry half, so the top level build adds this one in
+    /// when it writes each instance's record offset.
+    table_offset: AtomicU32,
     /// RAYTRACING-HOST-EXPERIMENT: a top level structure over this bottom level one, one instance
     /// of it at the identity transform. Vulkan only traverses a top level structure
     /// (VUID-RuntimeSpirv-OpRayQueryInitializeKHR-06352), while Metal's primitive
@@ -92,6 +99,17 @@ impl AccelerationStructure {
     /// The GPU address of the structure's storage, which a shader's own reads name.
     pub(crate) fn gpu_address(&self) -> u64 {
         self.address
+    }
+
+    /// The geometry's own table offset, as its descriptor gave it.
+    pub(crate) fn table_offset(&self) -> u32 {
+        self.table_offset.load(Ordering::Relaxed)
+    }
+
+    /// Records the geometry's own table offset at a build, which the top level build reads when it
+    /// sums each instance's offset with its structure's.
+    pub(crate) fn set_table_offset(&self, offset: u32) {
+        self.table_offset.store(offset, Ordering::Relaxed);
     }
 
     /// The handle, for a build or a copy that names it.
@@ -226,6 +244,7 @@ pub(crate) fn make(
         size,
         address: device_address,
         ty,
+        table_offset: AtomicU32::new(0),
         wrapper: Mutex::new(None),
     })
 }
@@ -500,7 +519,10 @@ impl AccelerationStructure {
         // RAYTRACING-HOST-EXPERIMENT: the vertices' bytes where the guest keeps them in memory this
         // device cannot read by address; `None` where the buffer's device copy carries them.
         vertex_bytes: Option<&[u8]>,
+        // RAYTRACING-HOST-EXPERIMENT: the geometry's own `intersectionFunctionTableOffset`.
+        table_offset: u32,
     ) -> bool {
+        self.set_table_offset(table_offset);
         let raw = device.raw();
         let vk_device = raw.device;
         let acceleration =
@@ -921,6 +943,9 @@ impl AccelerationStructure {
         stride: u32,
         descriptor_type: u32,
         sources: &[u64],
+        // RAYTRACING-HOST-EXPERIMENT: each source's own `intersectionFunctionTableOffset`, in the
+        // sources' order; a missing one reads as 0.
+        tables: &[u32],
     ) -> bool {
         // Metal's default instance descriptor, 64 bytes; its user id form puts the same fields
         // where the default one does, with an application-chosen id after them, at 68. The
@@ -965,6 +990,33 @@ impl AccelerationStructure {
             ];
             let options = u32::from_ne_bytes([descriptor[48], descriptor[49], descriptor[50], descriptor[51]]);
             let mask = u32::from_ne_bytes([descriptor[52], descriptor[53], descriptor[54], descriptor[55]]);
+            // RAYTRACING-HOST-EXPERIMENT: Metal's per-instance `intersectionFunctionTableOffset`
+            // is Vulkan's instance shader-binding-table record offset, which the traversal reads
+            // back as the table entry a candidate's intersector is looked up at
+            // (`RayQueryValue::InstanceShaderBindingTableRecordOffset`). Dropping it leaves every
+            // instance at entry 0, so an instance that names another entry loses its intersector.
+            let table = u32::from_ne_bytes([descriptor[56], descriptor[57], descriptor[58], descriptor[59]]);
+            if table > 0x00ff_ffff {
+                return false;
+            }
+            // RAYTRACING-HOST-EXPERIMENT: Metal's entry is the instance's offset plus the
+            // geometry's own (`MTLAccelerationStructureGeometryDescriptor`'s
+            // `intersectionFunctionTableOffset`), and Vulkan's ray query only gives back the
+            // instance half, so the geometry half is summed in here, at the build that knows both.
+            let geometry_table = tables.get(
+                u32::from_ne_bytes([descriptor[60], descriptor[61], descriptor[62], descriptor[63]])
+                    as usize,
+            ).copied().unwrap_or(0);
+            let table = table.saturating_add(geometry_table);
+            eprintln!(
+                "RT inst record: instance={} geometry={} entry={}",
+                table - geometry_table,
+                geometry_table,
+                table
+            );
+            if table > 0x00ff_ffff {
+                return false;
+            }
             let index =
                 u32::from_ne_bytes([descriptor[60], descriptor[61], descriptor[62], descriptor[63]]) as usize;
             // A user id descriptor's id is Metal's answer to the shader's instance id, which
@@ -988,12 +1040,10 @@ impl AccelerationStructure {
                     custom & 0x00ff_ffff,
                     (mask & 0xff) as u8,
                 ),
-                // Metal's options say which culling and opacity the Vulkan instance's flags do.
-                // Metal culls no triangle unless asked to, while Vulkan culls back faces unless
-                // told not to: always disabling the facing cull is the mapping, and Metal's bit
-                // 1 (front facing winding counterclockwise) becomes Vulkan's matching flag.
+                // Metal's per-instance table offset, read back by the traversal as the entry index
+                // its intersector is looked up at; culling and opacity bits as above.
                 instance_shader_binding_table_record_offset_and_flags: vk::Packed24_8::new(
-                    0,
+                    table,
                     vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE.as_raw() as u8
                         | if options & 2 != 0 {
                             vk::GeometryInstanceFlagsKHR::TRIANGLE_FRONT_COUNTERCLOCKWISE.as_raw()
@@ -1717,7 +1767,9 @@ pub(crate) fn build_aabbs(    device: &rt::Device,
     boxes: &[u8],
     stride: u32,
     count: u32,
+    table_offset: u32,
 ) -> bool {
+    target.set_table_offset(table_offset);
     let raw = device.raw();
     let vk_device = raw.device;
     let acceleration = ash::khr::acceleration_structure::Device::new(raw.instance, vk_device);

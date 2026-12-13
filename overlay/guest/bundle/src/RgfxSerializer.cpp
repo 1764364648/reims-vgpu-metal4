@@ -469,7 +469,8 @@ bool RgfxSerializer::buildAccelerationStructure(RgfxObjId structure, RgfxObjId v
 	                                                uint64_t vertex_offset, RgfxObjId index_buffer,
 	                                                uint64_t index_offset, uint32_t stride,
 	                                                uint32_t max_vertex, uint32_t triangles,
-	                                                uint32_t index_type)
+	                                                uint32_t index_type,
+	                                                uint32_t intersection_table_offset)
 {
 	RgfxOpAccelerationStructureBuild msg = {};
 	msg.as_obj_id = structure;
@@ -481,6 +482,7 @@ bool RgfxSerializer::buildAccelerationStructure(RgfxObjId structure, RgfxObjId v
 	msg.max_vertex = max_vertex;
 	msg.triangle_count = triangles;
 	msg.index_type = index_type;
+	msg.intersection_table_offset = intersection_table_offset;
 	bool posted =
 	    m_control.tryPost(RGFX_CMD_ACCELERATION_STRUCTURE_BUILD, &msg, sizeof(msg), nullptr);
 	return posted;
@@ -490,7 +492,8 @@ bool RgfxSerializer::buildAccelerationStructure(RgfxObjId structure, RgfxObjId v
 // Vulkan's AABBS geometry from it, and a ray query hands its candidates to the shader.
 bool RgfxSerializer::buildAccelerationStructureBoxes(RgfxObjId structure, RgfxObjId box_buffer,
                                                     uint64_t offset, uint32_t count,
-                                                    uint32_t stride)
+                                                    uint32_t stride,
+                                                    uint32_t intersection_table_offset)
 {
 	RgfxOpAccelerationStructureBuildBoxes msg = {};
 	msg.as_obj_id = structure;
@@ -498,6 +501,7 @@ bool RgfxSerializer::buildAccelerationStructureBoxes(RgfxObjId structure, RgfxOb
 	msg.box_offset = offset;
 	msg.box_count = count;
 	msg.box_stride = stride;
+	msg.intersection_table_offset = intersection_table_offset;
 	bool posted = m_control.tryPost(RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_BOXES, &msg,
 	                                sizeof(msg), nullptr);
 	return posted;
@@ -512,7 +516,7 @@ bool RgfxSerializer::buildAccelerationStructureCurves(
     RgfxObjId radii, uint64_t radius_offset, uint32_t radius_stride, RgfxObjId indices,
     uint64_t index_offset, uint32_t index_type, uint32_t segment_count,
     uint32_t segment_control_point_count, uint32_t curve_basis, uint32_t curve_type,
-    uint32_t curve_end_caps, uint32_t opaque)
+    uint32_t curve_end_caps, uint32_t opaque, uint32_t intersection_table_offset)
 {
 	RgfxOpAccelerationStructureBuildCurves msg = {};
 	msg.as_obj_id = structure;
@@ -533,6 +537,7 @@ bool RgfxSerializer::buildAccelerationStructureCurves(
 	msg.curve_type = curve_type;
 	msg.curve_end_caps = curve_end_caps;
 	msg.opaque = opaque;
+	msg.intersection_table_offset = intersection_table_offset;
 	msg.reserved = 0;
 	return m_control.tryPost(RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_CURVES, &msg, sizeof(msg),
 	                         nullptr);

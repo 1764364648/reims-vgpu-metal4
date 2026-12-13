@@ -420,8 +420,9 @@ pub struct RgfxOpAccelerationStructureBuild {
     pub triangle_count: u32,
     /// `MTLIndexType`: 0 `UInt16`, 1 `UInt32`; unused when the geometry is unindexed.
     pub index_type: u32,
-    /// Unused: keeps the record 8-byte aligned.
-    pub _pad: u32,
+    /// The geometry's own `intersectionFunctionTableOffset`, which Metal adds to the instance's to
+    /// name the entry an intersector is invoked from.
+    pub intersection_table_offset: u32,
     /// Unused: keeps the record 8-byte aligned.
     pub _pad2: u32,
 }
@@ -486,6 +487,10 @@ pub struct RgfxOpAccelerationStructureBuildBoxes {
     pub box_count: u32,
     /// The bytes between boxes.
     pub box_stride: u32,
+    /// The geometry's own `intersectionFunctionTableOffset`, as the triangles' record's.
+    pub intersection_table_offset: u32,
+    /// Unused: keeps the record 8-byte aligned.
+    pub _pad: u32,
 }
 
 /// Op `ACCELERATION_STRUCTURE_BUILD_CURVES`: the curve segments a bottom level structure is built
@@ -533,9 +538,13 @@ pub struct RgfxOpAccelerationStructureBuildCurves {
     pub curve_end_caps: u32,
     /// The descriptor's `opaque`: 1 lets the traversal answer hits itself.
     pub opaque: u32,
+    /// The geometry's own `intersectionFunctionTableOffset`, as the triangles' record's.
+    pub intersection_table_offset: u32,
     /// Zero: keeps the record's `u32` tail a whole number of eight-byte words, so the C and Rust
     /// layouts agree with no implicit padding.
     pub reserved: u32,
+    /// Zero: as above, the record's tail now fourteen `u32` wide.
+    pub reserved2: u32,
 }
 
 // The resource-kind tags are shared across the encoder groups (defined once in the parent

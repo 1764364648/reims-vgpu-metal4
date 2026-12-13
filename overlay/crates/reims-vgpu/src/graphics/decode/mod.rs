@@ -1115,6 +1115,13 @@ pub(crate) struct Shared<P: Platform> {
     /// ([`GraphicsDecoder::defer_build`], [`GraphicsDecoder::flush_deferred_builds`]): held here,
     /// of the device, so the decoder of the buffer's message sees the one of the build's.
     deferred_builds: Mutex<Vec<PendingBuild<P>>>,
+    /// RAYTRACING-HOST-EXPERIMENT: each bottom level structure's geometry
+    /// `intersectionFunctionTableOffset`, by the structure's guest object id, recorded where its
+    /// build's message is decoded. A top level build names its sources by id and reads them here,
+    /// so the geometry half of Metal's table entry is known even where the source's own build is
+    /// still held for the command buffer that writes its vertices
+    /// ([`GraphicsDecoder::defer_build`]).
+    geometry_tables: Mutex<std::collections::HashMap<u64, u32>>,
     /// The IOSurfaces' names.
     surfaces: Mutex<SurfaceNames>,
     /// The host's hardware video, which makes the video sessions; unset where it has none.
@@ -1624,6 +1631,8 @@ struct PendingBuild<P: Platform> {
     triangles: u32,
     index_buffer: u64,
     index_type: u32,
+    /// RAYTRACING-HOST-EXPERIMENT: the geometry's own `intersectionFunctionTableOffset`.
+    table_offset: u32,
     /// The vertices' bytes where the guest keeps them in a block the device cannot read by
     /// address, else `None` ([`Self::defer_build`]'s caller).
     vertex_bytes: Option<Vec<u8>>,
@@ -1898,6 +1907,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             unshared: Mutex::default(),
             held_releases: Mutex::default(),
             deferred_builds: Mutex::default(),
+            geometry_tables: Mutex::default(),
             surfaces: Mutex::default(),
             video: OnceLock::new(),
             pool: OnceLock::new(),
@@ -5507,14 +5517,19 @@ impl<P: Platform> GraphicsDecoder<P> {
                     return Ok(Err(DecodeError::Malformed));
                 };
                 eprintln!(
-                    "RT asbuild: as={} vb={} vo={} stride={} maxv={} tris={}",
+                    "RT asbuild: as={} vb={} vo={} stride={} maxv={} tris={} geom_table={}",
                     m.as_obj_id,
                     m.vertex_buffer_obj_id,
                     m.vertex_offset,
                     m.stride,
                     m.max_vertex,
-                    m.triangle_count
+                    m.triangle_count,
+                    m.intersection_table_offset
                 );
+                self.shared
+                    .geometry_tables
+                    .lock()
+                    .insert(m.as_obj_id, m.intersection_table_offset);
                 // The build reads the vertices by the buffer's device address, which the platform's
                 // buffer answers: the guest's address is the lane's own and names nothing on Vulkan.
                 let Some(ObjHandle::Buffer(buffer)) = self.named(m.vertex_buffer_obj_id) else {
@@ -5589,6 +5604,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                         triangles: m.triangle_count,
                         index_buffer: indices,
                         index_type: m.index_type,
+                        table_offset: m.intersection_table_offset,
                         vertex_bytes: vertex_bytes.map(<[u8]>::to_vec),
                         guest_vertex,
                     });
@@ -5608,6 +5624,9 @@ impl<P: Platform> GraphicsDecoder<P> {
                     indices,
                     m.index_type,
                     vertex_bytes,
+                    // RAYTRACING-HOST-EXPERIMENT: the geometry's own table offset, summed with an
+                    // instance's at the top level build.
+                    m.intersection_table_offset,
                 ) {
                     return Ok(Err(DecodeError::Refused));
                 }
@@ -5647,6 +5666,12 @@ impl<P: Platform> GraphicsDecoder<P> {
                 // the descriptor's index naming which.
                 let record = std::mem::size_of::<RgfxOpAccelerationStructureBuildInstances>() as u32;
                 let mut sources: Vec<&P::AccelerationStructure> = Vec::new();
+                // RAYTRACING-HOST-EXPERIMENT: each source's geometry table offset, by its guest
+                // object id, as its build's message recorded it: a source whose build is still
+                // held for its command buffer reads its own message's answer here, so the sum a
+                // top level build writes does not depend on which message ran first.
+                let mut tables: Vec<u32> = Vec::new();
+                let recorded = self.shared.geometry_tables.lock();
                 for i in 0..m.source_count {
                     let Some(id) = read_at::<u64>(message, record + i * 8) else {
                         return Ok(Err(DecodeError::Malformed));
@@ -5654,8 +5679,10 @@ impl<P: Platform> GraphicsDecoder<P> {
                     let Some(ObjHandle::AccelerationStructure(source)) = self.named(id) else {
                         return Ok(Err(DecodeError::Malformed));
                     };
+                    tables.push(recorded.get(&id).copied().unwrap_or(0));
                     sources.push(source);
                 }
+                drop(recorded);
                 let offset = m.instance_offset;
                 let length = u64::from(m.instance_count) * u64::from(m.instance_stride);
                 if offset + length > instances.length() {
@@ -5672,12 +5699,24 @@ impl<P: Platform> GraphicsDecoder<P> {
                         length as usize,
                     )
                 };
+                for i in 0..m.instance_count.min(4) as usize {
+                    let at = i * m.instance_stride as usize;
+                    if let Some(d) = bytes.get(at..at + 64) {
+                        eprintln!(
+                            "RT inst[{}]: table={} src_index={}",
+                            i,
+                            u32::from_ne_bytes([d[56], d[57], d[58], d[59]]),
+                            u32::from_ne_bytes([d[60], d[61], d[62], d[63]])
+                        );
+                    }
+                }
                 if !device.build_acceleration_structure_instances(
                     structure,
                     bytes,
                     m.instance_stride,
                     m.descriptor_type,
                     &sources,
+                    &tables,
                 ) {
                     return Ok(Err(DecodeError::Refused));
                 }
@@ -5687,6 +5726,10 @@ impl<P: Platform> GraphicsDecoder<P> {
                 let Some(m) = read::<RgfxOpAccelerationStructureBuildBoxes>(message) else {
                     return Ok(Err(DecodeError::Malformed));
                 };
+                self.shared
+                    .geometry_tables
+                    .lock()
+                    .insert(m.as_obj_id, m.intersection_table_offset);
                 let Some(ObjHandle::AccelerationStructure(structure)) = self.named(m.as_obj_id)
                 else {
                     return Ok(Err(DecodeError::Malformed));
@@ -5727,6 +5770,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     bytes,
                     m.box_stride,
                     m.box_count,
+                    m.intersection_table_offset,
                 );
                 eprintln!(
                     "RT boxes: count={} stride={} bytes={} built={}",
@@ -5744,6 +5788,10 @@ impl<P: Platform> GraphicsDecoder<P> {
                 let Some(m) = read::<RgfxOpAccelerationStructureBuildCurves>(message) else {
                     return Ok(Err(DecodeError::Malformed));
                 };
+                self.shared
+                    .geometry_tables
+                    .lock()
+                    .insert(m.as_obj_id, m.intersection_table_offset);
                 let Some(ObjHandle::AccelerationStructure(structure)) = self.named(m.as_obj_id)
                 else {
                     return Ok(Err(DecodeError::Malformed));
@@ -5827,6 +5875,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                         basis: m.curve_basis,
                         curve_type: m.curve_type,
                         end_caps: m.curve_end_caps,
+                        table_offset: m.intersection_table_offset,
                     },
                 );
                 if !built {
@@ -6645,6 +6694,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 build.index_buffer,
                 build.index_type,
                 bytes,
+                build.table_offset,
             );
             if built {
                 built_count += 1;

@@ -692,4 +692,43 @@ INTERSECTOR_REFUSAL_HONOURED 全 OK        RESULT: PASS (0 failures)
 - `type` 恒写 3 的成立前提是「当前客人一次只建一个曲线几何」；混合三角形 + 曲线同 BLAS 不支援。
 - 未实现：`curveType=Flat`（一律按圆管）、`curveEndCaps != None`、以及曲线图元的 `[[primitive_id]]` 之外的几何级语义（多几何时 Type/段号的映射需要按 geometry_id 分派）。
 
+### 8.14 第六项收口：对象级表语义（表索引两半、空表项不调用）（2026-12-13）
+
+第六项的缺口不是"能不能调 intersector"，而是**在哪一项上调**。两侧官方口径必须同时读准：
+
+- **Metal（Apple 文档 `intersectionFunctionTableOffset`）**：表索引 = 实例的 offset + 几何的 offset，原文 "Metal adds this offset to the instance offset … The sum of these offsets provides an index"。
+- **Vulkan（GLSL `gl_RayQueryCandidateIntersection` / SPIR-V ray query 的 `InstanceShaderBindingTableRecordOffset`）**：ray query 只回实例那一半，原文明写 "for ray queries this member has no functional effect, but is provided for completeness"。几何那一半**必须由转译层自己加**。
+
+**1）宿主侧：把两半加起来，写进实例记录偏移。**
+- `rt_platform/acceleration.rs`：`AccelerationStructure` 新增 `table_offset: AtomicU32` 与 `table_offset()` / `set_table_offset()`；`build_triangles` / `build_aabbs` 末参收几何 offset 并记下；`build_instances` 新增 `tables: &[u32]`，每个实例写 `table = instance_offset + geometry_table`，超过 `0x00ff_ffff` 拒绝（24 位字段放不下），落到 `instance_shader_binding_table_record_offset_and_flags = Packed24_8::new(table, flags)`。
+- `rt_platform/device.rs` 三层透传（`CurveBuild` 加 `table_offset`、三个 build trait 方法加 `_table_offset`、instances 加 `_tables`）。
+- wire：三角记录 `_pad` 改名为 `intersection_table_offset`（仍 80 字节）、盒记录 40→48 字节、曲线记录 13→14 个 u32；`decode/mod.rs` 三处透传 + `PendingBuild.table_offset` + 共享 `geometry_tables: Mutex<HashMap<u64,u32>>`（按客人 AS 对象 id 记几何 offset，实例构建时取值，规避"延迟构建还没跑完就读到 0"）。
+- 客人：`RgfxSerializer.cpp/.hpp` 三个编码函数加参并写入，`RgfxAccelerationStructureEncoder.mm` 三处传 `intersectionFunctionTableOffset`（曲线走 `respondsToSelector` 保护，老 SDK 没有该属性），`RgfxCurveGeometryDescriptor` 协议补属性属主（不补 `-Werror` 过不去）。
+
+**2）对象级语义：表项决定调不调用。**
+- 缺口：`lower/raytracing/emit.rs::traverse()` 的三角形 intersector 分支（`else` 分支）只要候选是三角形就**无条件** `fb.call`。`intersector_bound()`（476–505 行）这个"该 entry 是否真的持有本 intersector"的判定函数**写好了但全文件零调用点**。后果：表里 entry 0 从未设置任何函数，也照样被调用——这正是 Metal 里不该发生的事（未设置的 entry 该让这个相交被忽略、候选不提交）。
+- 修法：`reached = triangle && intersector_bound(fb, query, table, c.word)`；无表时（`table.is_none()`）保留"每个三角形候选都到达 intersector"的旧行为（没有表就没有"表项"可判）。`intersector_bound` 内部读 `InstanceShaderBindingTableRecordOffset` 作 index，按 `SIZE_WORD`/`FIRST_ENTRY_WORD` 在界内取 entry，越界读 0，最后与 intersector 自己的 `FunctionHandle` word 比较（`NULL_WORD`/`RESERVED_WORD` 天然不等）。
+
+**3）真机证据。** 探针 `insttable.m` 重构成**每个结构各一次单站点 dispatch**（`k_b` 三连发，A/B/C 各一例），每条 trace 单独 dispatch，避免多站点互相干扰：
+
+```
+RT inst record: instance=1 geometry=0 entry=1
+RT inst record: instance=0 geometry=1 entry=1
+RT inst record: instance=0 geometry=0 entry=0
+A_INSTANCE_OFFSET: distance 2.000000 calls 1.0 (COMPLETED)      A_INSTANCE_OFFSET: OK
+B_GEOMETRY_OFFSET: distance 2.000000 calls 1.0 (COMPLETED)      B_GEOMETRY_OFFSET: OK
+C_NO_OFFSET:       distance -1.000000 calls 0.0 (COMPLETED)     C_NO_OFFSET: OK
+RESULT: PASS (0 failures)
+```
+
+A 证明实例那一半生效（entry=1 被调用）、B 证明几何那一半由宿主补上后同样生效（entry=1 被调用）、C 证明空表项（entry=0，从未 `setFunction`）**不再调用** intersector 且候选不提交（distance -1、calls 0）。这一条是修 `intersector_bound` 接线之前实测 `distance 2.0 / calls 1.0` 的同一例，改后有对照。
+
+同 exe 全量回归（无回归）：`boxone -DSIDED=1`（`INTERSECTOR_RAN` + `HIT_IS_BOUNDING_BOX`）、`-DSIDED=0`（`INTERSECTOR_REFUSAL_HONOURED`）、`boxbuf`（3.0/7.0 + `INTERSECTOR_BUFFER_READ`）、`triisect`（prim/bary/refusal 五条）、`fragrt`（`PIXEL R=1 G=255`）、`curveisect`（参数/段号/refusal 五条）、`curvebuild`（`OUT_HIT=1.0 OUT_DIST=1.7500`）全部 `RESULT: PASS`。
+
+**4）同轮发现、**不属**本项的独立缺陷（如实记录，不兜底）。**
+同一 invocation 里放多个 intersect 站点时，**只有第一个站点真正调用 intersector**，后续站点不调：
+- `k_trace`（A/B/C 三站点依次打）→ 只有 A 的计数 +1；`k_swap`（槽 0 = B、槽 1 = A）→ 槽 0 那把枪成功、槽 1 从不调；`k_two`（同一结构绑两个槽）→ 仍只 1 次调用。
+- 排除项：SPIR-V 里确有 3 个 `OpFunctionCall` 全指向 intersector（fid=75），说明调用点存在；`k_far`（槽 0 距离 2.0 的 A、槽 1 距离 5.0 的远三角）两槽各自读到 2.0 与 5.0，说明每个站点读到的是自己绑的表。
+- 规范侧已核对：SPV_KHR_ray_query 要求"每次新 trace 前必须重新 `OpRayQueryInitializeKHR`，否则行为未定义"，且 `Proceed` 返回 false 后再 proceed 未定义；`dump-spv.ps1` 显示每个站点前确有 8 参数的 initialize。所以这不是"缺初始化"，而是运行期调用路径的另一个 bug，需单独一轮定位，不在第六项范围内冒充已修。
+
 

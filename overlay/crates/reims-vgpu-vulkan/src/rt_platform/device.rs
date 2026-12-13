@@ -2836,6 +2836,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         index_buffer: u64,
         index_type: u32,
         vertex_bytes: Option<&[u8]>,
+        table_offset: u32,
     ) -> bool {
         let ok = structure
             .with(|structure| {
@@ -2849,6 +2850,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
                     triangles,
                     (index_buffer != 0).then_some((index_buffer, index_type)),
                     vertex_bytes,
+                    table_offset,
                 )
             })
             .unwrap_or(false);
@@ -2864,10 +2866,18 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         boxes: &[u8],
         stride: u32,
         count: u32,
+        table_offset: u32,
     ) -> bool {
         structure
             .with(|structure| {
-                crate::rt_platform::acceleration::build_aabbs(self.rt(), structure, boxes, stride, count)
+                crate::rt_platform::acceleration::build_aabbs(
+                    self.rt(),
+                    structure,
+                    boxes,
+                    stride,
+                    count,
+                    table_offset,
+                )
             })
             .unwrap_or(false)
     }
@@ -2907,6 +2917,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
                     triangles,
                     None,
                     Some(&vertices),
+                    curves.table_offset,
                 )
             })
             .unwrap_or(false)
@@ -2938,11 +2949,13 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         stride: u32,
         descriptor_type: u32,
         sources: &[&<RtPlatform as Platform>::AccelerationStructure],
+        tables: &[u32],
     ) -> bool {
         let addresses: Vec<u64> = sources
             .iter()
             .map(|source| source.with(|source| source.gpu_address()).unwrap_or(0))
             .collect();
+        eprintln!("RT inst geometry tables: {:?}", tables);
         let built = structure
             .with(|structure| {
                 structure.build_instances(
@@ -2952,6 +2965,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
                     stride,
                     descriptor_type,
                     &addresses,
+                    tables,
                 )
             })
             .unwrap_or(false);

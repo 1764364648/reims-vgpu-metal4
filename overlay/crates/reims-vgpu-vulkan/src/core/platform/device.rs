@@ -122,6 +122,9 @@ pub struct CurveBuild<'a> {
     pub curve_type: u32,
     /// Metal's `MTLCurveEndCaps`: 0 none, 1 disk, 2 sphere.
     pub end_caps: u32,
+    /// RAYTRACING-HOST-EXPERIMENT: the geometry's own `intersectionFunctionTableOffset`, which the
+    /// top level build sums with each instance's to make the table entry Metal names.
+    pub table_offset: u32,
 }
 
 /// `id<MTLDevice>` (`id<MTLDeviceSPI>`).
@@ -600,6 +603,8 @@ pub trait GpuDevice<P: Platform>: Handle {
         // RAYTRACING-HOST-EXPERIMENT: the vertices' bytes where the guest keeps them in memory the
         // device cannot read by address, else `None`.
         _vertex_bytes: Option<&[u8]>,
+        // RAYTRACING-HOST-EXPERIMENT: the geometry's own `intersectionFunctionTableOffset`.
+        _table_offset: u32,
     ) -> bool {
         false
     }
@@ -613,6 +618,8 @@ pub trait GpuDevice<P: Platform>: Handle {
         _boxes: &[u8],
         _stride: u32,
         _count: u32,
+        // RAYTRACING-HOST-EXPERIMENT: the geometry's own `intersectionFunctionTableOffset`.
+        _table_offset: u32,
     ) -> bool {
         false
     }
@@ -648,6 +655,10 @@ pub trait GpuDevice<P: Platform>: Handle {
         _stride: u32,
         _descriptor_type: u32,
         _sources: &[&P::AccelerationStructure],
+        // RAYTRACING-HOST-EXPERIMENT: each source's geometry `intersectionFunctionTableOffset`,
+        // in the sources' order: the sum the top level build writes with an instance's is Metal's
+        // table entry (`MTLAccelerationStructureGeometryDescriptor` + the instance's own).
+        _tables: &[u32],
     ) -> bool {
         false
     }

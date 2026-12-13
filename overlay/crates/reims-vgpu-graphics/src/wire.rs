@@ -1699,7 +1699,13 @@ pub const RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_INSTANCES: u32 = 0x222;
 /// No Metal counterpart (RAYTRACING-HOST-EXPERIMENT): builds a structure over the bounding boxes
 /// of a buffer (`RgfxOpAccelerationStructureBuildBoxes`), as `buildAccelerationStructure:descriptor:`
 /// does for a bounding box geometry descriptor.
-pub const RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_BOXES: u32 = 0x223;/// A Private block's length is a multiple of this: 64 KiB.
+pub const RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_BOXES: u32 = 0x223;
+/// No Metal counterpart (RAYTRACING-HOST-EXPERIMENT): builds a structure over the curve segments
+/// of a `MTLAccelerationStructureCurveGeometryDescriptor`
+/// (`RgfxOpAccelerationStructureBuildCurves`): Metal 3.1's curve primitives, whose control points
+/// and radii the record names and whose segments the index buffer names.
+pub const RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_CURVES: u32 = 0x224;
+/// A Private block's length is a multiple of this: 64 KiB.
 pub const RGFX_PRIVATE_BLOCK_ALIGN: u64 = 0x1_0000;
 /// The longest block a `PRIVATE_TAKE` may ask for: 1 TiB.
 pub const RGFX_PRIVATE_TAKE_MAX: u64 = 0x100_0000_0000;

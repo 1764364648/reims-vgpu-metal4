@@ -78,6 +78,7 @@ static void rgfxPutWord(uint8_t *bytes, uint32_t value)
 @property (readonly) NSInteger curveType;
 @property (readonly) NSInteger curveEndCaps;
 @property (readonly) BOOL opaque;
+@property (readonly) NSUInteger intersectionFunctionTableOffset;
 @end
 
 /// The index in `sources` of the bottom level structure resource id `rid` names. The ids the
@@ -340,6 +341,9 @@ static NSUInteger rgfxIndexOfResource(const std::vector<uint64_t> &sources, uint
 		uint32_t opaque = 0;
 		if ([curves respondsToSelector:@selector(opaque)])
 			opaque = curves.opaque ? 1u : 0u;
+		uint32_t tableOffset = 0;
+		if ([curves respondsToSelector:@selector(intersectionFunctionTableOffset)])
+			tableOffset = (uint32_t)curves.intersectionFunctionTableOffset;
 		const bool posted = serializer->buildAccelerationStructureCurves(
 		    static_cast<RgfxObjId>(objId),
 		    static_cast<RgfxObjId>([(RgfxResource *)curves.controlPointBuffer rgfxObjId]),
@@ -351,7 +355,7 @@ static NSUInteger rgfxIndexOfResource(const std::vector<uint64_t> &sources, uint
 		    static_cast<uint64_t>(curves.indexBufferOffset), (uint32_t)curves.indexType,
 		    (uint32_t)curves.segmentCount, (uint32_t)curves.segmentControlPointCount,
 		    (uint32_t)curves.curveBasis, (uint32_t)curves.curveType, (uint32_t)curves.curveEndCaps,
-		    opaque);
+		    opaque, tableOffset);
 		fprintf(stderr, "RGXCURVE posted=%d segments=%u points=%u components=%u basis=%d\n",
 		        (int)posted, (unsigned)curves.segmentCount, (unsigned)curves.controlPointCount,
 		        (unsigned)components, (int)curves.curveBasis);
@@ -379,7 +383,7 @@ static NSUInteger rgfxIndexOfResource(const std::vector<uint64_t> &sources, uint
 		const bool posted = serializer->buildAccelerationStructureBoxes(
 		    static_cast<RgfxObjId>(objId), static_cast<RgfxObjId>(boxBuffer),
 		    static_cast<uint64_t>(boxes.boundingBoxBufferOffset), (uint32_t)boxes.boundingBoxCount,
-		    (uint32_t)stride);
+		    (uint32_t)stride, (uint32_t)boxes.intersectionFunctionTableOffset);
 		(void)posted;
 		fprintf(stderr, "RGXBOX posted=%d stride=%u\n", (int)posted, (unsigned)stride);
 		return;
@@ -413,7 +417,10 @@ static NSUInteger rgfxIndexOfResource(const std::vector<uint64_t> &sources, uint
 	const bool posted = serializer->buildAccelerationStructure(
 	    static_cast<RgfxObjId>(objId), static_cast<RgfxObjId>(vertexBuffer), offset,
 	    static_cast<RgfxObjId>(indexBuffer), indexOffset, stride, maxVertex,
-	    (uint32_t)triangles.triangleCount, indexType);
+	    (uint32_t)triangles.triangleCount, indexType,
+	    // Metal's own per-geometry table offset: added to each instance's at the top level build,
+	    // the sum naming the entry the intersector is invoked from.
+	    (uint32_t)triangles.intersectionFunctionTableOffset);
 	(void)posted;
 }
 

@@ -725,10 +725,19 @@ A 证明实例那一半生效（entry=1 被调用）、B 证明几何那一半�
 
 同 exe 全量回归（无回归）：`boxone -DSIDED=1`（`INTERSECTOR_RAN` + `HIT_IS_BOUNDING_BOX`）、`-DSIDED=0`（`INTERSECTOR_REFUSAL_HONOURED`）、`boxbuf`（3.0/7.0 + `INTERSECTOR_BUFFER_READ`）、`triisect`（prim/bary/refusal 五条）、`fragrt`（`PIXEL R=1 G=255`）、`curveisect`（参数/段号/refusal 五条）、`curvebuild`（`OUT_HIT=1.0 OUT_DIST=1.7500`）全部 `RESULT: PASS`。
 
-**4）同轮发现、**不属**本项的独立缺陷（如实记录，不兜底）。**
-同一 invocation 里放多个 intersect 站点时，**只有第一个站点真正调用 intersector**，后续站点不调：
-- `k_trace`（A/B/C 三站点依次打）→ 只有 A 的计数 +1；`k_swap`（槽 0 = B、槽 1 = A）→ 槽 0 那把枪成功、槽 1 从不调；`k_two`（同一结构绑两个槽）→ 仍只 1 次调用。
-- 排除项：SPIR-V 里确有 3 个 `OpFunctionCall` 全指向 intersector（fid=75），说明调用点存在；`k_far`（槽 0 距离 2.0 的 A、槽 1 距离 5.0 的远三角）两槽各自读到 2.0 与 5.0，说明每个站点读到的是自己绑的表。
-- 规范侧已核对：SPV_KHR_ray_query 要求"每次新 trace 前必须重新 `OpRayQueryInitializeKHR`，否则行为未定义"，且 `Proceed` 返回 false 后再 proceed 未定义；`dump-spv.ps1` 显示每个站点前确有 8 参数的 initialize。所以这不是"缺初始化"，而是运行期调用路径的另一个 bug，需单独一轮定位，不在第六项范围内冒充已修。
+**4）同轮发现的另一处限制（已更正早前误判，如实记录，不兜底）。**
+
+早前记录过"同一 invocation 里只有第一个 intersect 站点真正调用 intersector"，**这条是误判，已推翻**。用"每个站点各自一张表、各自一个计数器"的探针重测（`insttable.m` 的 `k_two` / `k_miss_hit`）：每个站点前确有 8 参数的 `OpRayQueryInitializeKHR`（SPIR-V 里 3 个 `OpFunctionCall` 全指向 intersector）。真机数据：
+
+```
+MISS_THEN_HIT: miss -1.00 hit 2.00 calls 1.0     （先 miss 后 hit：后面的站点照样调用）
+TWO_SITES_SAME_TABLE: after_first 0.0 after_second 2.0   （同一张表绑两槽：共 2 次调用）
+TWO_SITES: first 2.00/0.0 second 2.00/2.0        （两张表：两次调用都记在第二张表的计数器上）
+TWO_SITES_SWAPPED: 计数随绑定顺序转到新的末位表
+```
+
+结论：**后续站点不会被抑制**，多站点的调用是发生的；真正的问题在 argument buffer 的槽位——一张 dispatch 只有一个 intersector argument buffer 合成槽（`INTERSECTOR_ARGUMENT_SLOT_BASE = 30`，且须 `< BUFFER_SLOTS = 31`），所以同时绑定多张相交函数表时，后绑定的那张覆盖前面的，intersector 拿到的是末位那张表的 `[[buffer(n)]]`。这是**单一合成槽的设计限制**，不是"不调用"。
+
+要支持"一次 dispatch 多张表各自一套参数"，需要把合成槽从"单一 30"扩成"30 + k"并按表 id 分派，同时把 `BUFFER_SLOTS` 抬高、客人侧 `setBuffer:offset:atIndex:` 带上表 id —— 这会动 wire 与槽位预算，属独立一项，未在本轮擅自改动。
 
 

@@ -511,34 +511,30 @@ k_noop.air     -> DECODE OK: entries=1
 
 **还差什么才算「真被调用」**：这回通的是发射侧与表项门。要让运行时有字可读，还得「表里真的写进这个 `word`」——客人侧 `MTLIntersectionFunctionTable setFunction:atIndex:` 现在走的是可见表那套 `FUNCTION_TABLE_CREATE` + `function_table_set`，写进去的是 `FunctionHandle` 的字；宿主侧 `RtFunctionTable` 包的就是 `rt::VisibleFunctionTable`，两条链的字表口径一致（`pipeline::table::FunctionHandle`）。所以下一步是真机探针：客人侧编一个带 `[[intersection(bounding_box)]]` 的 kernel，用 `functionHandleWithFunction:` 拿到该相交函数的 handle，`setFunction:atIndex:0` 绑进相交表，`intersect()` 打一条只有包围盒的加速结构，看宿主日志与回读结果是否真的走到 `OpRayQueryGenerateIntersectionKHR`。探针没跑通之前，这一项不写「已通」。
 
-### 8.9 第一项收口：盒子 intersector 在本机真被调用（2026-12-13）
+### 8.9 第一项收口：盒子 intersector 走真 AABB 图元（2026-12-13）
 
-这一节只讲一件事：**自定义 intersector（bounding-box）这一项，在本机是「真被调用」，有双向探针为证；不是假通。**
+这一节只讲一件事：**自定义 intersector（bounding-box）这一项，走的是 AABB 图元本身，有双向探针为证；不是三角壳兜底。**
 
-**1）AABB 图元在本机进不了 BVH，这条通道已证伪。**
-同一条链上，AABB 通道全部打通之后（`identity_refusal` 的 descriptor 计数、`pipeline::interface()` 放行 `BufferKind::IntersectionFunctionTable`、客人 `RgfxLibrary.mm` 两处 `supportsRaytracing` 放行、`MTLAxisAlignedBoundingBox` 32B→`VkAabbPositionsKHR` 24B 解码、staging `dst_offset = address - get_buffer_device_address(base)`、`scratch_buffer` 加 `TRANSFER_DST`），命中距离仍然是 0：盒子标 OPAQUE 是 0，跳过 AABB 是 0，stride 24/32 都是 0，从盒内起点打也是 0。把同一个盒换成 12 个三角形，立刻 `D=2.0000 / prim=3.0`。结论：**本机（驱动报 AMD 标识 + NVIDIA RTX 5060 Ti）AABB 图元不进 BVH**，AS 导出探针本机恒全 0，不能拿来做证据。
+**1）旧结论「AABB 进不了 BVH」已撤销。**
+开校验层（`VK_LAYER_KHRONOS_validation`）后先查出真问题：启用 `VK_KHR_acceleration_structure` 却没启用必需的 `VK_KHR_deferred_host_operations`（VUID `01387`），补上后 AABB 结构能建、能遍历。探针里 `OUT_CANDIDATE_TYPE=1.0`（SPIR-V 候选枚举 AABB=1）说明**盒候选确实进了 BVH 并被着色器看到**，卡点不在构建，而在着色器的候选处理。
 
-**2）兜底：盒子按 12 面三角壳写进几何缓冲，几何槽单独占 0 号。**
-`rt_platform/acceleration.rs::build_hull_boxes` 为每个盒写 12 个面、36 个顶点进 `host_buffer`，自建 pool/cmd/fence 并等 fence，`geometry_count=1` 独占 0 槽，`ranges/counts=[12*count]`，`max_vertex=36*count-1`，`flags=empty()`（`REIMS_HULL_OPAQUE` 可置不透明）。顶点回读日志 `RT hull: ... first=[0,0,1, 1,0,1, 1,1,1, 0,0,1]` 证明数据正确，`target.install_wrapper()` 后有 `RT wrapper: installed`。默认分流在 `build_aabbs` 顶部：不设 `REIMS_AABB_NATIVE` 就走壳路径。**这是本机兜底，不是 AABB 通道完成**：文档口径按此，不冒充。
+**2）真凶两处，都在候选提交路径。**
+- 对 AABB 候选调了 `OpRayQueryConfirmIntersectionKHR`：这条只对三角候选合法，AABB 候选必须 `OpRayQueryGenerateIntersectionKHR(distance)`。`traverse()` 里改成按候选类型分派：盒 → 用 intersector 返回的 `distance` 生成；三角（`REIMS_BOX_AS_HULLS` 的壳）→ 仍 confirm。
+- 几何槽被标成 `OPAQUE`：不透明盒的命中由遍历自己结清，着色器根本拿不到候选。默认改成非不透明，盒子的命中一律交给 intersector。
+另外把 `SkipAABBs` 从「钉死 0」改成按 `geometry_cull` 真正发出。
 
-**3）为了让这条链真跑起来，宿主侧修了六处（都在本仓 overlay 里）。**
-1. 同一模块里两个 bbox intersector 会让 `canon::intersector::plan` 返回 `None`，改成单 intersector 探针后选中。
-2. 独立编译的交函数模块登记在 `!air.intersection` 下，`canon/link.rs::plan()` 只认 `!air.visible`，判定 `NotVisible`；加了按 `abi.intersection_functions` 名字取 `func` 的回退（仍要求有 body）。
-3. 签名绑定用了错 id：`lower/select.rs::intersector_plan()` 原来填 `target.function.func`，改成按名字在 `e.module.parts().funcs` 里找导入后的定义填 `signature.func`。
-4. 导入的交函数被 DCE 删：`canon/prune.rs` 收 `roots`，roots 一并 `reach` 并走 body 的 `inst_refs`，且「可达但未被调用」的拒绝里豁免 roots；`canon/mod.rs` 收集 roots、prune 后用 `fmap` 重映射 `t.def`。
-5. 交函数返回值不当 stage 输出：`stage_io::plan_entry` 的 Intersection 分支与 `plan.rs::output_types()` 都强制 `Returned::Value`。
-6. identity 拒绝：`identity_pushes` 对 `PushField::ArgumentTableAddress` 只允许 `Push`，交函数 plan 落在 `ArgumentTable { offset: 0 }` 被整条拒；加 `intersection` 参数放行。
+**3）为什么不能把盒和三角放进同一个 BLAS。**
+`VUID-VkAccelerationStructureBuildGeometryInfoKHR-type-03792` 要求底层每个 geometry 的 `geometryType` 一致，混放非法（该轮 sizes 查询即为非法值，不能作证据）。AABB 路线下盒是唯一几何。
 
-**4）`Control(ReturnType)` 的真凶不是 builder，是两处「补空 ret」。**
-`fb.finish()` 从不补 `ret`；真凶是 (a) `structurize::emit::predicate` 把发散位置的 `Return(Some(_))` 直接判 `ReturnType`，(b) `lower::fragment::emit_return` 结尾无条件 `fb.ret(None)`。前者改成「函数声明了返回类型就 `on_return` 并结束块」，后者改成「返回类型是 void 才补 `ret(None)`」。改完 `emit_return` 的 `OpReturnValue` 一次成功。
-
-**5）双向探针结果（本机，exe 256,308,224 字节，客人 bundle 2,491,488 字节）。**
+**4）默认路线，双向探针（exe 256,324,608 字节，客人 bundle 2,491,488 字节，无任何 `REIMS_AABB_*` 开关）。**
 同一份 MSL，只把 intersector 的 `accept` 常量在 `true`/`false` 之间替换：
 
-- `-DSIDED=1`：`OUT_DISTANCE: 2.000000`、`OUT_PRIMITIVE_ID: 3.0`、`OUT_CANDIDATE_TYPE: 1.0`、`INTERSECTOR_RAN: OK`、`RESULT: PASS`。
-- `-DSIDED=0`：`OUT_DISTANCE: 0.000000`、`INTERSECTOR_REFUSAL_HONOURED: OK`、`RESULT: PASS`。
+- `-DSIDED=1`：`OUT_DISTANCE: 1.000000`、`OUT_PRIMITIVE_ID: 0.0`、`OUT_CANDIDATE_TYPE: 2.0`、`INTERSECTOR_RAN: OK`、`HIT_IS_BOUNDING_BOX: OK`、`RESULT: PASS`。
+- `-DSIDED=0`：`OUT_DISTANCE: 0.000000`、`OUT_CANDIDATE_TYPE: 0.0`、`INTERSECTOR_REFUSAL_HONOURED: OK`、`RESULT: PASS`。
+- 三角回归（`tri.m`）：`D=2.0000 prim=0.0 kind=1.0 geom=0.0`、`TRIANGLE_HIT: OK`。
 
-宿主侧同一轮日志有 `RT traverse: call=true table=true`，即候选处确实从表里取了函数并调了它。**结果由 intersector 的 accept 决定**，这就是「真被调用 + 拒绝被尊重」的判据；不是靠几何自己命中。
+**5）这两组数字为什么算证据，不是自证。**
+命中距离 `1.000000` 是 intersector 里写的常量 `distance = 1.0`，不是盒子表面的几何距离（盒子在 z∈[0,1]，射线从 z=-2 出发，表面应报 2.0 或 3.0）。距离只可能来自 intersector 的返回值，说明候选处确实调到了它、并把它的答案提交成了命中。`OUT_CANDIDATE_TYPE=2.0` 是 Metal 的 `intersection_type::bounding_box`，即提交的交点类型是盒子，不是三角形。拒绝侧同一棵树、同一条射线、同一张表只换常量，命中归零，说明结果由 intersector 的 `accept` 决定。
 
-**6）这一项之外还欠什么（不假通口径）。**
-三角形 / 曲线 intersector 的签名建模（`abi::IntersectionFunction::layout()` 对 Triangle/Curve 仍返 `None`）、相交函数自有 buffer 通道（客人 `setBuffer:offset:atIndex:` 仍只记日志）、`supportsRaytracingFromRender` 仍 `false`、对象级表语义，四项都还没做。壳路径下 `primitive_id` 语义是「壳的 3 号三角 → 盒 0」，`committed()` 里已做 `/12`。调试开关（`REIMS_BOX_AS_TRIANGLES`、`REIMS_AABB_*`、`REIMS_HULL_OPAQUE`、`REIMS_AABB_NATIVE`）与 `RT …` 诊断行仍在树上，按需再收。
+**6）还欠什么（不假通口径）。**
+三角形 / 曲线 intersector 的签名建模（`abi::IntersectionFunction::layout()` 对 Triangle/Curve 仍返 `None`）、相交函数自有 buffer 通道（客人 `setBuffer:offset:atIndex:` 仍只记日志）、`supportsRaytracingFromRender` 仍 `false`、对象级表语义，四项都还没做。壳路径保留为显式回退（`REIMS_BOX_AS_HULLS`），该路径下 `primitive_id` 仍是「壳三角号 → 盒号」的 `/12` 折回。

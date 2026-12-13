@@ -1893,6 +1893,13 @@ pub(crate) fn shared_options(
     // (`rt_platform::acceleration`). Both are asked for together: the pipelines' extension depends on
     // the structures'.
     if lists(ash::khr::acceleration_structure::NAME) {
+        // The structures' extension requires this one to create a device with it, and the device
+        // refuses (validation error 01387) a list that names the structures without it.
+        if lists(ash::khr::deferred_host_operations::NAME) {
+            (options.extensions).push(rt::DeviceExtension::new(
+                ash::khr::deferred_host_operations::NAME,
+            ));
+        }
         let structures = vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default()
             .acceleration_structure(true);
         (options.extensions).push(rt::DeviceExtension::with_features(
@@ -2846,6 +2853,23 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
             })
             .unwrap_or(false);
         ok
+    }
+
+    /// [`build_acceleration_structure_boxes`](GpuDevice::build_acceleration_structure_boxes)'s:
+    /// Vulkan's bottom level build over `count` `AABBS` geometries, waited for as a build's is
+    /// (`acceleration::build_aabbs`).
+    fn build_acceleration_structure_boxes(
+        &self,
+        structure: &<RtPlatform as Platform>::AccelerationStructure,
+        boxes: &[u8],
+        stride: u32,
+        count: u32,
+    ) -> bool {
+        structure
+            .with(|structure| {
+                crate::rt_platform::acceleration::build_aabbs(self.rt(), structure, boxes, stride, count)
+            })
+            .unwrap_or(false)
     }
 
     /// [`copy_acceleration_structure`](GpuDevice::copy_acceleration_structure)'s: Vulkan's copy

@@ -103,7 +103,7 @@ robocopy D:\path\to\this\repo\overlay . /E
 
 | 附件 | 大小 | 是什么 |
 | --- | --- | --- |
-| `qemu-system-x86_64.exe` | 256,308,224 B | 用本仓库编译出的 `libreims_vgpu.a` 重链的 QEMU（`--target-list=x86_64-softmmu`、`--disable-werror`）。这台机器上就是拿它跑起来的，光追命中那组结果出自它。2026-12-13 08:36 重链（光追第一项：盒子 intersector 真被调用），含上游窗口比例实现与 Shared 池封顶。 |
+| `qemu-system-x86_64.exe` | 256,324,608 B | 用本仓库编译出的 `libreims_vgpu.a` 重链的 QEMU（`--target-list=x86_64-softmmu`、`--disable-werror`）。这台机器上就是拿它跑起来的，光追命中那组结果出自它。2026-12-13 09:12 重链（光追第一项：盒子 intersector 走真 AABB 图元，双向探针 PASS），含上游窗口比例实现与 Shared 池封顶。 |
 | `reims-graphics.bundle.zip` | 880,081 B（解包 2,491,488 B） | 客户机侧 Metal 驱动包，未签名，装到 `CoreTypes.bundle/Contents/Library/ai.aneesiqbal.reims-graphics/reims-graphics.bundle`。 |
 | `libreims_vgpu.a`（未附） | 295,269,924 B | 静态库，重链 QEMU 需要它，加 `lib/pkgconfig/reims-vgpu.pc` 与 `include/reims_vgpu.h`（76,896 B）。按 `docs/build.md` 自行编译即可，需要的话再补传。 |
 | `libreims_vgpu.dll`（未附） | 179,615,744 B | 同一份代码的 DLL 形态，宿主进程内直连时用。同上，自行编译或补传。 |
@@ -146,3 +146,4 @@ QEMU 侧不受这个影响，能钉死：基线 `c143c2f437a0c6388bc90091aab8518
 ## 许可
 
 `overlay/` 下的文件是上游的工作成果，按项目自身的条款再分发：GPL-2.0-or-later 或 LGPL-3.0-or-later，由接收方选择；版权归其作者。详见上游的 `LICENSE` 与 `LICENSES/`。本仓库写的文档与脚本按同样的条款提供。Metal 与 macOS 是 Apple Inc. 的商标；本仓库与 Apple Inc.、与 reims-vgpu 的作者均无关联，也未获其背书。
+

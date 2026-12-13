@@ -213,10 +213,8 @@ fn flags(fb: &mut FunctionBuilder<'_>, s: &Settings) -> BResult<(SValue, SValue,
     let facing = fb.binary(BinOp::BitwiseOr, front, back)?;
     let facing = fb.select(skip_tri, zero, facing)?;
     let st = bit_if(fb, skip_tri, SKIP_TRIANGLES)?;
-    // MERGE-EXPERIMENT: `SkipAABBs` is not emitted, so a box candidate cannot be skipped by
-    // the ray flags the intrinsic's own arguments baked in.
-    let sb = u32c(fb, 0)?;
-    let _ = skip_box;
+    // A box candidate is skipped by the ray flags the intrinsic's own geometry cull asks for.
+    let sb = bit_if(fb, skip_box, SKIP_AABBS)?;
     let skips = fb.binary(BinOp::BitwiseOr, st, sb)?;
     let forced_opaque = is(fb, s.forced_opacity, 1)?;
     let forced_non_opaque = is(fb, s.forced_opacity, 2)?;
@@ -592,37 +590,34 @@ fn traverse(
                     }),
                     None,
                 )?;
-                // Candidate type 0 is a (non-opaque) triangle; 1, a bounding box, which the
-                // intersector decides on when the pipeline binds one.
+                // Candidate type 0 is a triangle, 1 a bounding box. A triangle candidate with no
+                // intersector bound is settled here, through the table when one is bound; a bound
+                // intersector takes every candidate itself.
                 let kind = fb.ray_query_get(query, RayQueryValue::Type, false)?;
-                let triangle = is(fb, kind, 0)?;
-                // A candidate is settled here only when the pipeline binds no intersector of its
-                // own; one that binds one takes every candidate, as a Metal pipeline routes its
-                // boxes' candidates to the function the table names.
-                let plain = match call {
-                    Some(_) => is(fb, kind, 9)?,
-                    None => triangle,
-                };
-                let commit = match table {
-                    Some(t) => {
-                        let accepts = table_accepts(fb, query, t)?;
-                        fb.binary(BinOp::LogicalAnd, plain, accepts)?
-                    }
-                    None => plain,
-                };
-                fb.if_(
-                    ctx,
-                    commit,
-                    Box::new(move |fb: &mut FunctionBuilder<'_>, _: &mut ()| {
-                        fb.ray_query_confirm(query)?;
-                        Ok(ArmEnd::FallThrough(Vec::new()))
-                    }),
-                    None,
-                )?;
+                if call.is_none() {
+                    let triangle = is(fb, kind, 0)?;
+                    let commit = match table {
+                        Some(t) => {
+                            let accepts = table_accepts(fb, query, t)?;
+                            fb.binary(BinOp::LogicalAnd, triangle, accepts)?
+                        }
+                        None => triangle,
+                    };
+                    fb.if_(
+                        ctx,
+                        commit,
+                        Box::new(move |fb: &mut FunctionBuilder<'_>, _: &mut ()| {
+                            fb.ray_query_confirm(query)?;
+                            Ok(ArmEnd::FallThrough(Vec::new()))
+                        }),
+                        None,
+                    )?;
+                }
                 if let Some(c) = call {
                     let boxed = is(fb, kind, 1)?;
-                    // Every candidate reaches the intersector when the pipeline binds one: a
-                    // selected box, and the hull triangle the box was built as.
+                    // Every candidate reaches the bound intersector: a box candidate, and the
+                    // triangle candidate a hull-built box appears as under `REIMS_BOX_AS_HULLS`.
+                    let triangle = is(fb, kind, 0)?;
                     let reached = fb.binary(BinOp::LogicalOr, triangle, boxed)?;
                     fb.if_(
                         ctx,
@@ -646,16 +641,30 @@ fn traverse(
                                 ));
                             };
                             let accept = fb.composite_extract(answer, &[0])?;
-                            let _ = fb.composite_extract(answer, &[1])?;
+                            // A bounding-box candidate is committed only by a generated hit at the
+                            // distance the intersector answers; a triangle candidate (the hull a
+                            // box was built as) is confirmed as it stands.
+                            let distance = fb.composite_extract(answer, &[1])?;
                             fb.if_(
                                 inner,
                                 accept,
-                                Box::new(move |fb: &mut FunctionBuilder<'_>, _: &mut ()| {
-                                    // The candidate is confirmed at its own distance: a bounding box
-                                    // arrived here as the hull it was built as, and a triangle
-                                    // candidate cannot carry a generated one. The intersector's
-                                    // answer still decides whether the hit is taken.
-                                    fb.ray_query_confirm(query)?;
+                                Box::new(move |fb: &mut FunctionBuilder<'_>, slot: &mut ()| {
+                                    fb.if_(
+                                        slot,
+                                        boxed,
+                                        Box::new(
+                                            move |fb: &mut FunctionBuilder<'_>, _: &mut ()| {
+                                                fb.ray_query_generate(query, distance)?;
+                                                Ok(ArmEnd::FallThrough(Vec::new()))
+                                            },
+                                        ),
+                                        Some(Box::new(
+                                            move |fb: &mut FunctionBuilder<'_>, _: &mut ()| {
+                                                fb.ray_query_confirm(query)?;
+                                                Ok(ArmEnd::FallThrough(Vec::new()))
+                                            },
+                                        )),
+                                    )?;
                                     Ok(ArmEnd::FallThrough(Vec::new()))
                                 }),
                                 None,

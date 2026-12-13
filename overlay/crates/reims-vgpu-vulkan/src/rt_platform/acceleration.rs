@@ -441,96 +441,6 @@ fn host_buffer(
     Some((buffer, memory, address, mapped))
 }
 
-/// DUMP-EXPERIMENT: copies `handle`'s serialized bytes out with a `CLONE` copy and prints the first
-/// sixteen words with the copy's own result: a structure a build wrote in is not all zeros, so a
-/// zero head says the build wrote nothing, while a copy error says the dump itself failed.
-fn dump_structure(device: &rt::Device, handle: vk::AccelerationStructureKHR, label: &str) {
-    let raw = device.raw();
-    let vk_device = raw.device;
-    let acceleration = ash::khr::acceleration_structure::Device::new(raw.instance, vk_device);
-    let Some((buffer, memory, address, mapped)) = host_buffer(device, 4096) else {
-        return;
-    };
-    let copy_info = vk::CopyAccelerationStructureToMemoryInfoKHR::default()
-        .src(handle)
-        .dst(vk::DeviceOrHostAddressKHR {
-            device_address: address,
-        })
-        .mode(vk::CopyAccelerationStructureModeKHR::CLONE);
-    let pool_info = vk::CommandPoolCreateInfo::default()
-        .queue_family_index(raw.queue_family_index)
-        .flags(vk::CommandPoolCreateFlags::TRANSIENT);
-    let mut copied: Option<Result<(), vk::Result>> = None;
-    let mut empty = vec![0u32; 16];
-    if let Ok(pool) = unsafe { vk_device.create_command_pool(&pool_info, None) } {
-        let allocate_info = vk::CommandBufferAllocateInfo::default()
-            .command_pool(pool)
-            .level(vk::CommandBufferLevel::PRIMARY)
-            .command_buffer_count(1);
-        if let Ok(mut commands) = unsafe { vk_device.allocate_command_buffers(&allocate_info) } {
-            if commands.len() == 1 {
-                let cmd = commands.remove(0);
-                let begin = vk::CommandBufferBeginInfo::default()
-                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
-                // SAFETY: the pool and the command buffer are this call's; the structures are
-                // alive and nothing else records to them now.
-                let recorded = unsafe {
-                    vk_device.begin_command_buffer(cmd, &begin).is_ok() && {
-                        // The command buffer's own copy: the device-level one acts at once and
-                        // writes nothing here.
-                        // SAFETY: the command buffer is this call's and is recording.
-                        unsafe {
-                            acceleration
-                                .cmd_copy_acceleration_structure_to_memory(cmd, &copy_info);
-                        }
-                        copied = Some(Ok(()));
-                        vk_device.end_command_buffer(cmd).is_ok()
-                    }
-                };
-                if recorded {
-                    if let Ok(fence) = unsafe {
-                        vk_device.create_fence(&vk::FenceCreateInfo::default(), None)
-                    } {
-                        let submits =
-                            [vk::SubmitInfo::default().command_buffers(std::slice::from_ref(&cmd))];
-                        // SAFETY: the queue is the runtime's and the command buffer is this
-                        // call's; the wait below settles its writes before the map is read.
-                        let queued = device
-                            .with_present_queue(|queue| unsafe {
-                                vk_device.queue_submit(queue, &submits, fence)
-                            })
-                            .is_ok();
-                        if queued {
-                            // SAFETY: the fence is this call's.
-                            unsafe {
-                                let _ = vk_device.wait_for_fences(&[fence], true, u64::MAX);
-                                let _ = vk_device.device_wait_idle();
-                                vk_device.destroy_fence(fence, None);
-                            }
-                            // SAFETY: the copy ran and the mapping is this buffer's, its memory
-                            // host coherent.
-                            empty = unsafe {
-                                std::slice::from_raw_parts(mapped as *const u32, 16).to_vec()
-                            };
-                        } else {
-                            unsafe { vk_device.destroy_fence(fence, None) };
-                        }
-                    }
-                }
-            }
-        }
-        // SAFETY: nothing records to the pool now.
-        unsafe { vk_device.destroy_command_pool(pool, None) };
-    }
-    eprintln!("RT as dump {label}: {empty:?} copy={copied:?}");
-    // SAFETY: the copy ran and nothing reads the dump now.
-    unsafe {
-        vk_device.unmap_memory(memory);
-        vk_device.destroy_buffer(buffer, None);
-        vk_device.free_memory(memory, None);
-    }
-}
-
 /// The triangle geometry `sizes_for_triangles` and [`AccelerationStructure::build_triangles`] build:
 /// `triangle_count` opaque triangles over `vertices`, each vertex `stride` bytes, `max_vertex` the
 /// largest index they name.
@@ -1809,49 +1719,11 @@ pub(crate) fn build_aabbs(    device: &rt::Device,
     let raw = device.raw();
     let vk_device = raw.device;
     let acceleration = ash::khr::acceleration_structure::Device::new(raw.instance, vk_device);
-    // BOX-AS-TRIANGLE-EXPERIMENT: the same box as twelve triangles, to tell a broken `AABBS`
-    // build apart from a broken wrapper, address, binding or ray.
-    if std::env::var_os("REIMS_BOX_AS_TRIANGLES").is_some() {
-        let corners = [
-            [0.0f32, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [1.0, 1.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [0.0, 0.0, 1.0],
-            [1.0, 0.0, 1.0],
-            [1.0, 1.0, 1.0],
-            [0.0, 1.0, 1.0],
-        ];
-        let faces = [
-            (4, 5, 6),
-            (4, 6, 7),
-            (0, 3, 2),
-            (0, 2, 1),
-            (0, 4, 7),
-            (0, 7, 3),
-            (1, 2, 6),
-            (1, 6, 5),
-            (0, 1, 5),
-            (0, 5, 4),
-            (3, 7, 6),
-            (3, 6, 2),
-        ];
-        let mut vertices = Vec::new();
-        for (a, b, c) in faces {
-            for corner in [a, b, c] {
-                vertices.extend_from_slice(&corners[corner]);
-            }
-        }
-        let bytes: Vec<u8> = vertices
-            .iter()
-            .flat_map(|value| (*value).to_ne_bytes())
-            .collect();
-        return target.build_triangles(device, 0, 0, 0, 12, 35, 12, None, Some(&bytes));
-    }
-    // HULL-ROUTE: this device's `AABBS` geometry does not reach its tree, so the boxes are built
-    // as their hulls by default; `REIMS_AABB_NATIVE` keeps the raw path for a device whose tree
-    // does take boxes.
-    if std::env::var_os("REIMS_AABB_NATIVE").is_none() {
+    // AABB-ROUTE: a bounding box is built as the tree's own `AABBS` geometry, so the candidates
+    // the shader sees are boxes (metal `intersection_type` bounding_box) rather than hull
+    // triangles. `REIMS_BOX_AS_HULLS` keeps the twelve-triangle hull for a device whose tree
+    // cannot take boxes at all.
+    if std::env::var_os("REIMS_BOX_AS_HULLS").is_some() {
         return build_hull_boxes(device, target, boxes, u64::from(stride), count);
     }
     // `VkAabbPositionsKHR`'s own size: the bytes one box takes are fixed.
@@ -1898,13 +1770,7 @@ pub(crate) fn build_aabbs(    device: &rt::Device,
                 std::ptr::copy_nonoverlapping(from, to, size_of_box as usize);
             }
         }
-        let written = std::slice::from_raw_parts(mapped as *const f32, 6);
-        eprintln!("RT aabbs mapped0: {written:?}");
     }
-    eprintln!(
-        "RT aabbs geometry: address={} entry={} count={} source_stride={}",
-        address, entry, count, stride
-    );
     let data = vk::AccelerationStructureGeometryAabbsDataKHR::default()
         .data(vk::DeviceOrHostAddressConstKHR {
             device_address: address,
@@ -1912,67 +1778,17 @@ pub(crate) fn build_aabbs(    device: &rt::Device,
         .stride(entry);
     let geometry = vk::AccelerationStructureGeometryKHR::default()
         .geometry_type(vk::GeometryTypeKHR::AABBS)
-        // A box is not opaque: an opaque one would have its hits settled by the traversal itself,
-        // and the intersector would never be handed a candidate. `REIMS_AABB_OPAQUE` marks it
-        // opaque instead, so a hit without any intersector says the box reached the tree.
-        .flags(if std::env::var_os("REIMS_AABB_OPAQUE").is_some() {
-            vk::GeometryFlagsKHR::OPAQUE
-        } else {
-            vk::GeometryFlagsKHR::empty()
-        })
+        // A box with an intersector is not opaque: the traversal hands the candidate to the
+        // shader, and the intersector's `accept` and distance decide the hit.
+        .flags(vk::GeometryFlagsKHR::empty())
         .geometry(vk::AccelerationStructureGeometryDataKHR { aabbs: data });
-    // MIXED-EXPERIMENT: a triangle at z = 5 in the same structure as the box, so a hit at 4.5
-    // says the build carried the box's geometry and the shader's box branch is what misses, while
-    // no hit at all says the structure built nothing once an `AABBS` geometry joined it.
-    let mixed = std::env::var_os("REIMS_AABB_MIXED").is_some();
-    let mut triangle_hold = None;
-    let (geometries, ranges, counts) = if mixed {
-        if let Some((tri, tri_memory, tri_address, tri_map)) = host_buffer(device, 36) {
-            // SAFETY: the mapping is this buffer's and 36 bytes long.
-            unsafe {
-                let vertices = [0.2f32, 0.2, 5.0, 0.9, 0.2, 5.0, 0.2, 0.9, 5.0];
-                std::ptr::copy_nonoverlapping(
-                    vertices.as_ptr() as *const u8,
-                    tri_map,
-                    vertices.len() * 4,
-                );
-            }
-            triangle_hold = Some((tri, tri_memory));
-            let tri_data = vk::AccelerationStructureGeometryTrianglesDataKHR::default()
-                .vertex_format(vk::Format::R32G32B32_SFLOAT)
-                .vertex_data(vk::DeviceOrHostAddressConstKHR {
-                    device_address: tri_address,
-                })
-                .vertex_stride(12)
-                .max_vertex(2)
-                .index_type(vk::IndexType::NONE_KHR)
-                .index_data(vk::DeviceOrHostAddressConstKHR { device_address: 0 });
-            let tri_geometry = vk::AccelerationStructureGeometryKHR::default()
-                .geometry_type(vk::GeometryTypeKHR::TRIANGLES)
-                .flags(vk::GeometryFlagsKHR::OPAQUE)
-                .geometry(vk::AccelerationStructureGeometryDataKHR { triangles: tri_data });
-            (
-                vec![geometry, tri_geometry],
-                vec![
-                    vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(count),
-                    vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(1),
-                ],
-                vec![count, 1u32],
-            )
-        } else {
-            (
-                vec![geometry],
-                vec![vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(count)],
-                vec![count],
-            )
-        }
-    } else {
-        (
-            vec![geometry],
-            vec![vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(count)],
-            vec![count],
-        )
-    };
+    // A bottom-level structure's geometries must share one type, so a box and a triangle cannot
+    // meet in the same structure; the box is the only geometry here.
+    let (geometries, ranges, counts) = (
+        vec![geometry],
+        vec![vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(count)],
+        vec![count],
+    );
     let mut info = vk::AccelerationStructureBuildGeometryInfoKHR::default()
         .ty(vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL)
         .flags(vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE)
@@ -2128,39 +1944,22 @@ pub(crate) fn build_aabbs(    device: &rt::Device,
         vk_device.unmap_memory(staging_memory);
         vk_device.destroy_buffer(staging, None);
         vk_device.free_memory(staging_memory, None);
-        if let Some((tri, tri_memory)) = triangle_hold {
-            vk_device.unmap_memory(tri_memory);
-            vk_device.destroy_buffer(tri, None);
-            vk_device.free_memory(tri_memory, None);
-        }
     }
-    // RAYTRACING-HOST-EXPERIMENT: the wrapper a primitive structure is traversed through is built
-    // over it now, while the device is idle and the structure's bytes are its build's.
+    // The wrapper a primitive structure is traversed through is built over it now, while the
+    // device is idle and the structure's bytes are its build's.
     if done {
-        eprintln!(
-            "RT as addr: blas={} size={} target={:?}",
-            target.gpu_address(),
-            target.size(),
-            target.raw()
-        );
-        // DUMP-EXPERIMENT: the structure's own bytes, to see whether the build landed the boxes.
-        dump_structure(device, target.raw(), "blas");
         // The wrapper's build took the structure's bounds as they stood before this one, so it
         // is rebuilt here over what the build wrote.
         target.drop_wrapper(device);
         target.install_wrapper(device);
-        // The wrapper is the structure the shader traverses; it must hold an instance, so its
-        // dump is the same dump's own control.
-        if let Some(wrapper) = target.wrapper_handle() {
-            dump_structure(device, wrapper, "tlas");
-        }
     }
     {
-        let offsets = [0usize, 4, 8, 16, 20, 24];
+        // The first box after the 16-byte padding was squeezed out of its entry, as the tree
+        // received it: min at 0, max at 12, no gap.
         let first: [f32; 6] = if boxes.len() >= 28 {
             let mut v = [0f32; 6];
             for (i, slot) in v.iter_mut().enumerate() {
-                let o = offsets[i];
+                let o = if i < 3 { i * 4 } else { 16 + (i - 3) * 4 };
                 *slot = f32::from_ne_bytes([
                     boxes[o],
                     boxes[o + 1],

@@ -427,14 +427,13 @@ fn lane(mut identity: IdentityCaps, compile_threads: u64, guest_ram: Option<u64>
     // so the guest's bundle reports "Metal Support: Metal 4" without any guest-side patch.
     identity.families[at(MTL_GPU_FAMILY_METAL4)] = Some(true);
     let f = &mut identity.flags;
-    // RAYTRACING-HOST-EXPERIMENT (2026-12-12): `supports_raytracing` is no longer forced off
-    // here. It was, while the guest's structures were still a refusal, so that an App asking
-    // `supportsRaytracing` would not take a path the bundle could not serve; the structures now
-    // build and trace (`rt_platform/acceleration`), so the platform's answer (`facts.raytracing`,
-    // `VK_KHR_acceleration_structure` enabled) is the one the guest reads. The render stages'
-    // ray tracing (`supportsRaytracingFromRender`) stays off until a fragment ray has been probed.
+    // RAYTRACING-HOST-EXPERIMENT (2026-12-13): `supports_raytracing_from_render` is no longer
+    // forced off either. A render pass now traces: the fragment probe `fragrt.m` draws one
+    // full-screen triangle whose fragment function runs an `intersector<triangle_data>` query
+    // against a triangle structure bound with `setFragmentAccelerationStructure:atBufferIndex:`,
+    // and the readback pixel carries that hit (G=255, distance 2 of 400 -> R=1). The comment this
+    // replaces said the flag waits for a fragment ray to be probed; it now has been.
     for no in [
-        &mut f.supports_raytracing_from_render,
         &mut f.supports_primitive_motion_blur,
         &mut f.supports_function_pointers_from_render,
         &mut f.supports_render_dynamic_libraries,

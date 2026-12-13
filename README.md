@@ -103,7 +103,7 @@ robocopy D:\path\to\this\repo\overlay . /E
 
 | 附件 | 大小 | 是什么 |
 | --- | --- | --- |
-| `qemu-system-x86_64.exe` | 257,674,240 B | 用本仓库编译出的 `libreims_vgpu.a` 重链的 QEMU（`--target-list=x86_64-softmmu`、`--disable-werror`）。这台机器上就是拿它跑起来的，光追命中那组结果出自它。2026-12-13 17:44 重链（光追第二项：相交函数自有 buffer 通道；第三项：三角形 intersector 真机调用，均探针 PASS），含上游窗口比例实现与 Shared 池封顶。 |
+| `qemu-system-x86_64.exe` | 257,691,648 B | 用本仓库编译出的 `libreims_vgpu.a` 重链的 QEMU（`--target-list=x86_64-softmmu`、`--disable-werror`）。这台机器上就是拿它跑起来的，光追命中那组结果出自它。2026-12-13 18:35 重链（光追第二项：相交函数自有 buffer 通道；第三项：三角形 intersector 真机调用；第四项：渲染管线里发射线，`supportsRaytracingFromRender` 随探针证据改为 true；并修掉无自有 buffer 的盒 intersector 调用点多传一个参数导致的编译回归），四项探针全 PASS。 |
 | `reims-graphics.bundle.zip` | 880,081 B（解包 2,491,536 B） | 客户机侧 Metal 驱动包，未签名，装到 `CoreTypes.bundle/Contents/Library/ai.aneesiqbal.reims-graphics/reims-graphics.bundle`。 |
 | `libreims_vgpu.a`（未附） | 295,269,924 B | 静态库，重链 QEMU 需要它，加 `lib/pkgconfig/reims-vgpu.pc` 与 `include/reims_vgpu.h`（76,896 B）。按 `docs/build.md` 自行编译即可，需要的话再补传。 |
 | `libreims_vgpu.dll`（未附） | 179,615,744 B | 同一份代码的 DLL 形态，宿主进程内直连时用。同上，自行编译或补传。 |

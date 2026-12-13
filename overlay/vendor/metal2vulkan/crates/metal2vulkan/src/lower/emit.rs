@@ -247,6 +247,12 @@ pub struct EmitCx<'a> {
     /// ([`crate::pipeline::table::FunctionHandle`]): a query calls it only at a candidate whose
     /// table entry holds this word. `0` when the plan holds no intersector.
     pub(crate) intersector_word: u32,
+    /// How many own `[[buffer(n)]]` arguments the intersector's signature takes
+    /// ([`crate::air::abi::ParamRole::IntersectorArgument`]): the call site passes that many
+    /// fat pointers of the table's argument slot after the ids, and none when the intersector
+    /// declares no such argument — a box intersector of five ids alone is a function of five
+    /// parameters, not six.
+    pub(crate) intersector_own: usize,
 }
 
 /// A value that is the same wherever an invocation computes it, so a block computes it once, and
@@ -335,6 +341,7 @@ impl<'a> EmitCx<'a> {
             },
             intersector_params: Vec::new(),
             intersector_word: 0,
+            intersector_own: 0,
         }
     }
 
@@ -1081,6 +1088,7 @@ impl<'a> Emitter<'a> {
                 },
                 intersector_params: Vec::new(),
                 intersector_word: 0,
+                intersector_own: 0,
             },
             vars: None,
             phis,
@@ -1776,6 +1784,21 @@ pub fn emit_module(e: &Entry, plan: &Plan, m: &mut Meter) -> Result<Emitted, Err
         });
         // The word a table entry holds to select it, which a query reads before calling it.
         em.cx.intersector_word = plan.intersector.as_ref().map_or(0, |i| i.word);
+        // How many own `[[buffer(n)]]` arguments its signature takes beyond the ids: the call site
+        // passes that many fat pointers and no more (`traverse`), so an intersector of ids alone
+        // is called with the ids alone.
+        em.cx.intersector_own = plan.intersector.as_ref().map_or(0, |i| {
+            i.ep
+                .params
+                .iter()
+                .filter(|b| {
+                    matches!(
+                        b.role,
+                        crate::air::abi::ParamRole::IntersectorArgument { .. }
+                    )
+                })
+                .count()
+        });
         let walked = {
             let mut fb = mb.function(void)?;
             // The entry hook: what must happen before any instruction of the body (the pulled

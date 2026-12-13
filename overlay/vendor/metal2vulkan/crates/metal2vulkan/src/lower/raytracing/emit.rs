@@ -351,6 +351,7 @@ fn intersect(
         direction,
         tmin,
         tmax,
+        own: cx.intersector_own,
     });
     // The ids a triangle intersector's signature states, in order, which its call site reads from
     // the candidate (`EmitCx::intersector_params`).
@@ -604,6 +605,9 @@ struct CandidateCall {
     direction: SValue,
     tmin: SValue,
     tmax: SValue,
+    /// How many of the intersector's own `[[buffer(n)]]` arguments the call passes as the table's
+    /// argument slot (`EmitCx::intersector_own`): none when the function takes the ids alone.
+    own: usize,
 }
 
 /// Proceed until traversal completes, committing every triangle candidate the table accepts
@@ -698,20 +702,24 @@ fn traverse(
                             ctx,
                             reached,
                             Box::new(move |fb: &mut FunctionBuilder<'_>, inner: &mut ()| {
-                                // The box's primitive index, the ray, and its interval: the five
-                                // parameters of the intersector's signature. A hull's candidate
-                                // carries the triangle's index, twelve to a box.
+                                // The box's primitive index, and the ray with its interval: the
+                                // ids of the intersector's signature, then its own arguments — the
+                                // table's argument slot once per one, none when it takes no
+                                // `[[buffer(n)]]`. A hull's candidate carries the triangle's index,
+                                // twelve to a box.
                                 let prim =
                                     fb.ray_query_get(query, RayQueryValue::PrimitiveIndex, false)?;
                                 let twelve = u32c(fb, 12)?;
                                 let divided = fb.binary(BinOp::UDiv, prim, twelve)?;
                                 let prim = fb.select(boxed, prim, divided)?;
+                                let mut args =
+                                    vec![c.origin, c.direction, c.tmin, c.tmax, prim];
+                                for _ in 0..c.own {
+                                    args.push(address);
+                                }
                                 // The intersector returns its answer, never `()`: a void callee here
                                 // would be a plan/emission mismatch.
-                                let Some(answer) = fb.call(
-                                    c.func,
-                                    &[c.origin, c.direction, c.tmin, c.tmax, prim, address],
-                                )? else {
+                                let Some(answer) = fb.call(c.func, &args)? else {
                                     return Err(crate::spirv::error::BuildError::Dangling(
                                         crate::spirv::error::Dangling::Value(SValue::new(
                                             u32::MAX,
@@ -784,7 +792,9 @@ fn traverse(
                                         }
                                     });
                                 }
-                                args.push(address);
+                                for _ in 0..c.own {
+                                    args.push(address);
+                                }
                                 let Some(answer) = fb.call(c.func, &args)? else {
                                     return Err(crate::spirv::error::BuildError::Dangling(
                                         crate::spirv::error::Dangling::Value(SValue::new(

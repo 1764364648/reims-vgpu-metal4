@@ -344,7 +344,7 @@ REIMS_IDENTITY: flags […, 0, 1, 1, 0, 0, 0, 0]        <- 第 13 位 1、第 14
 客人探针: SUPPORTS_RAYTRACING: 1
 ```
 
-`supportsRaytracingFromRender` 仍留 false：片元里发射线还没实测过，等有探针再翻。回归：`mtas_stream` / `mtas_query` / `mtas_inst` 修后仍是 `1.000` / `HIT_PRIMITIVE: 0` / `INSTANCE_PROVEN`，没有回退。这条比补桩更要紧：App 普遍先问 `supportsRaytracing`，答 NO 就直接走光栅路径，后面的光追实现根本轮不到。
+`supportsRaytracingFromRender` 仍留 false：片元里发射线还没实测过，等有探针再翻（**已翻：2026-12-13 片元探针 `fragrt.m` PASS 后改 `true`，见 8.12**）。回归：`mtas_stream` / `mtas_query` / `mtas_inst` 修后仍是 `1.000` / `HIT_PRIMITIVE: 0` / `INSTANCE_PROVEN`，没有回退。这条比补桩更要紧：App 普遍先问 `supportsRaytracing`，答 NO 就直接走光栅路径，后面的光追实现根本轮不到。
 
 函数指针那条也要说清：`newVisibleFunctionTableWithDescriptor:` 在 **device** 上返回 nil 是照 Metal 自己的弃用入口来的（表由管线建），不是宿主缺口；真正能建表的是 `MTLComputePipelineState` 的那条，而它已经实现。
 
@@ -607,3 +607,47 @@ RESULT: PASS (0 failures)
 宿主日志对应整条链：`RT isect plan … kind=Triangle params=3 roles=[PrimitiveId, Barycentric] accept=true distance=false layout=true` → `RT plan … chosen=true` → `RT isect: merged=Some(f4)` → `RT isect: emitted` → `RT traverse: call=true table=true`。计数 2 / 拒绝归零 只可能来自 intersector 自身执行。
 
 **6）还欠什么。** `IntersectionKind::Curve` 仍未建模（`layout()` 返 `None`，需要曲线几何与 `geometry_type`，客人侧连曲线几何描述符都没有）；`supportsRaytracingFromRender` 仍 `false`；对象级表语义未做。三项都还在下面的清单里。
+
+### 8.12 第四项收口：渲染管线里的射线（`supportsRaytracingFromRender` 真为 true）（2026-12-13）
+
+这一项讲的是：**片元着色器在 render pass 里自己发射线并读到命中**，且 `supportsRaytracingFromRender` 从 0 变成 1——不是「把标志打开假装支持」，是先有探针证据才改的答复。
+
+**1）先证明能力，再改标志。** 片元探针 `fragrt.m`：一个全屏三角画 1×1 像素，片元函数 `fragment float4 f_ray(primitive_acceleration_structure accel [[buffer(0)]])` 用 `intersector<triangle_data>` 对一片三角 BLAS 打一条从 `(0.25,0.25,-2)` 朝 `+z` 的射线，命中距离写进颜色附件，再 blit 回读。在**标志还开着 0 的旧 exe** 上就已经跑通：
+
+```
+PIXEL: R=1 G=255 B=0 A=255      ← G=255 是命中三角；R=1 是距离 2/400 的 8 位舍入
+FRAG_RAY_HIT / FRAG_RAY_DISTANCE / RENDER_PASS_COMPLETED 全 OK
+RESULT: PASS (0 failures)
+```
+
+也就是说片元侧 `setFragmentAccelerationStructure:atBufferIndex:`（客人 `RgfxCommandObjects.mm:5796`）→ 片元着色器的 `[[buffer(0)]]` 结构 → 查询 → 命中回读，链路本来就通，卡住的只是答复。
+
+**2）改答复的只有两处，都是「平台答什么就答什么」。**
+- `crates/reims-vgpu-vulkan/src/rt_platform/answers.rs`：`supports_raytracing_from_render` 由 `Some(false)` 改为 `Some(facts.raytracing)`，并加了单测断言它与 `supports_raytracing` 同值。
+- `crates/reims-vgpu/src/graphics/device_info.rs::lane()`：把 `supports_raytracing_from_render` 从强制关掉的列表里删掉（原有注释写的就是「等片元射线被探过再开」，现在探过了）。剩下四项（`primitive_motion_blur`、`function_pointers_from_render`、`render_dynamic_libraries`、`placement_sparse`）仍强制 `false`，没有动。
+
+**3）真机证据（`fragrt.m`，exe 257,691,648 字节，客人 bundle 2,491,536 字节）。**
+
+```
+SUPPORTS_RAYTRACING: 1
+SUPPORTS_RAYTRACING_FROM_RENDER: 1     ← 从 0 变 1
+RENDER_PIPELINE: OK / RENDER_TEXTURE: OK / RENDER_TRACE: COMPLETED
+PIXEL: R=1 G=255 B=0 A=255
+FRAG_RAY_HIT: OK / FRAG_RAY_DISTANCE: OK / RENDER_PASS_COMPLETED: OK
+RESULT: PASS (0 failures)
+```
+
+**4）顺手修掉一个真回归。** 改标志时回归第一项，发现 5 参数盒 intersector（`[[intersection(bounding_box)]]` 只收 origin/direction/min/max/primitive_id、**不声明自有 buffer**）在第三项之后编不过：`newComputePipelineState…` 直接 `Internal(Build)`。原因是 `lower/raytracing/emit.rs::traverse` 的调用点**无条件**把 table 的 argument-slot fat pointer 当第 6 个参数塞进去，而该函数签名只有 5 个参数。修法是让 `CandidateCall` / `EmitCx` 带 `intersector_own`（plan 里 `ParamRole::IntersectorArgument` 的个数），调用点按这个数补 fat pointer，0 就一个都不补；三角形分支同样改成按计数补。
+
+修后四个探针全量回归（同一 exe）：
+
+```
+boxone  -DSIDED=1  OUT_DISTANCE 1.000000 OUT_CANDIDATE_TYPE 2.0 INTERSECTOR_RAN OK   RESULT PASS
+boxone  -DSIDED=0  OUT_DISTANCE 0.000000 OUT_CANDIDATE_TYPE 0.0                      RESULT PASS
+boxbuf             OUT_DISTANCE 3.000000 OUT_ENCODER_SCALE 7.0 INTERSECTOR_BUFFER_READ OK  RESULT PASS
+triisect           OUT_ISECT_COUNT 2.0 OUT_BARY 0.25/0.25 七条断言全 OK               RESULT PASS
+fragrt             SUPPORTS_RAYTRACING_FROM_RENDER 1  PIXEL R=1 G=255                 RESULT PASS
+```
+
+**5）还欠什么。** `IntersectionKind::Curve` 仍未建模（成本最高）；对象级表语义、`function_pointers_from_render` 等四项仍关着；渲染侧只探了「片元发射线 + 三角形结构」，没探片元侧 intersection function table（客人接口存在但未跑）。
+

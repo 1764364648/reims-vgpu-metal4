@@ -442,7 +442,11 @@ pub fn identity(
             supports_raytracing: Some(facts.raytracing),
             supports_function_pointers: Some(facts.function_pointers),
             supports_function_pointers_from_render: Some(false),
-            supports_raytracing_from_render: Some(false),
+            // RAYTRACING-HOST-EXPERIMENT (2026-12-13): a render pass traces too — the guest's
+            // fragment probe runs an intersector query against a structure bound at fragment
+            // buffer index 0 and reads the hit back from the colour attachment, so the platform
+            // answers the same as `supports_raytracing`.
+            supports_raytracing_from_render: Some(facts.raytracing),
             ..IdentityFlags::default()
         },
     }
@@ -791,6 +795,9 @@ pub(crate) mod tests {
             };
             let id = identity(&facts, &caps(&facts), |_| None, |_| None);
             assert_eq!(id.flags.supports_raytracing, Some(answer));
+            // A render pass traces through the same structures (`fragrt.m`), so the render stages'
+            // answer is the platform's.
+            assert_eq!(id.flags.supports_raytracing_from_render, Some(answer));
         }
     }
 

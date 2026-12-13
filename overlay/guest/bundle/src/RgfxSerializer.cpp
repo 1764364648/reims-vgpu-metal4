@@ -486,6 +486,23 @@ bool RgfxSerializer::buildAccelerationStructure(RgfxObjId structure, RgfxObjId v
 	return posted;
 }
 
+// RAYTRACING-HOST-EXPERIMENT: one bounding box build, as the triangles' above: the host builds
+// Vulkan's AABBS geometry from it, and a ray query hands its candidates to the shader.
+bool RgfxSerializer::buildAccelerationStructureBoxes(RgfxObjId structure, RgfxObjId box_buffer,
+                                                    uint64_t offset, uint32_t count,
+                                                    uint32_t stride)
+{
+	RgfxOpAccelerationStructureBuildBoxes msg = {};
+	msg.as_obj_id = structure;
+	msg.box_buffer_obj_id = box_buffer;
+	msg.box_offset = offset;
+	msg.box_count = count;
+	msg.box_stride = stride;
+	bool posted = m_control.tryPost(RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_BOXES, &msg,
+	                                sizeof(msg), nullptr);
+	return posted;
+}
+
 // RAYTRACING-HOST-EXPERIMENT: one copy command, as the build's, on the queue the host waits for.
 bool RgfxSerializer::copyAccelerationStructure(RgfxObjId structure, RgfxObjId destination)
 {

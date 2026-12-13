@@ -1188,7 +1188,39 @@ fn intersector_plan(
     let Some(target) = e.intersector.as_ref() else {
         return Ok(None);
     };
-    let Some(ep) = EntryPoint::intersection(&e.module, &target.function) else {
+    // The signature is the one the entry's module holds the function under: the linked module's
+    // own id is not the one the import gave it, so the definition is found by the name the table
+    // holds it under.
+    let merged = e.module.parts().funcs.iter().find_map(|(id, f)| {
+        e.module
+            .symbols()
+            .get(f.name)
+            .filter(|n| n.as_ref() == &*target.function.name)
+            .map(|_| id)
+    });
+    let mut signature = target.function.clone();
+    signature.func = merged.unwrap_or(target.def);
+    eprintln!(
+        "RT isect: merged={:?} def_params={:?} funcs={:?}",
+        merged,
+        e.module.func(signature.func).map(|f| f.params.len()),
+        e.module
+            .parts()
+            .funcs
+            .iter()
+            .map(|(id, f)| (
+                format!("{:?}", id),
+                String::from_utf8_lossy(e.module.symbols().get(f.name).unwrap_or(b"?")).into_owned()
+            ))
+            .collect::<Vec<_>>()
+    );
+    let Some(ep) = EntryPoint::intersection(&e.module, &signature) else {
+        eprintln!(
+            "RT isect: no signature kind={:?} params={} roles={}",
+            target.function.kind,
+            target.function.params,
+            target.function.params_roles.len()
+        );
         return Err(invariant(
             "the intersection function's signature does not bind its parameters",
         ));
@@ -1805,9 +1837,12 @@ fn identity_admits(plan: &Plan) -> Result<(), Error> {
 /// parameter block's address in the push window, and a slot's bind offset where the views are
 /// reached. The match names every field, with no wildcard: a field added to [`PushField`] does not
 /// compile until it is placed on one side of it.
-fn identity_pushes(field: PushField, loc: PushLoc, views: bool) -> bool {
+fn identity_pushes(field: PushField, loc: PushLoc, views: bool, intersection: bool) -> bool {
     match field {
-        PushField::ArgumentTableAddress => matches!(loc, PushLoc::Push { .. }),
+        PushField::ArgumentTableAddress => {
+            matches!(loc, PushLoc::Push { .. })
+                || (intersection && matches!(loc, PushLoc::ArgumentTable { .. }))
+        }
         PushField::SlotBindOffset(_) => views,
         PushField::SlotGuestBase(_)
         | PushField::SlotBounds(_)
@@ -1865,8 +1900,13 @@ fn identity_refusal(plan: &Plan) -> Option<(IdentityCause, String)> {
     // A kernel on a device that binds its buffer arguments reaches each storage view at its
     // pushed bind offset (`AccessPlan::robust_views`).
     let views = plan.families.access.robust_views;
-    let field = (plan.push.fields.iter()).find(|f| !identity_pushes(f.field, f.loc, views));
+    let intersection = matches!(plan.stage, Stage::Intersection);
+    let field = (plan.push.fields.iter()).find(|f| !identity_pushes(f.field, f.loc, views, intersection));
     if let Some(f) = field {
+        eprintln!(
+            "RT identity: stage={:?} encoder value field={:?} loc={:?} push_fields={:?}",
+            plan.stage, f.field, f.loc, plan.push.fields
+        );
         return Some((
             IdentityCause::EncoderValue,
             format!("an encoder value the function reads as {:?}", f.field),
@@ -1875,12 +1915,6 @@ fn identity_refusal(plan: &Plan) -> Option<(IdentityCause, String)> {
     // A buffer argument the function reaches not through its device address. An acceleration
     // structure is the descriptor's only binding and no storage view is read or written through
     // it, so only a slot the function reads or writes counts: its form's question does not arise.
-    for s in plan.slots.iter().flatten() {
-        eprintln!(
-            "RT identity slot: {:?} form={:?} access={:?} views={}",
-            s.slot, s.form, s.access, views
-        );
-    }
     if (plan.slots.iter().flatten())
         .any(|c| !(c.form == BufferForm::Psb || views && c.form == BufferForm::Descriptor)
             && (c.access.read || c.access.write))
@@ -1944,12 +1978,14 @@ fn identity_refusal(plan: &Plan) -> Option<(IdentityCause, String)> {
     }
     // A bound kernel's views are set 0's storage buffers, one a view slot, its uniform views
     // (`AccessPlan::uniform`) uniform buffers there.
-    let bound = match views {
+    // An intersection function table's buffer slot is one of those descriptors and no slot
+    // (`raytracing::select_table` counts it), so it counts here too.
+    let bound = (match views {
         true => (plan.slots.iter().flatten())
             .filter(|c| c.form == BufferForm::Descriptor)
             .count() as u64,
         false => 0,
-    };
+    }) + plan.families.raytracing.tables.len() as u64;
     let uniform = plan.families.access.uniform.len() as u64;
     // An acceleration structure is a descriptor of its own kind, bound beside the buffer slots
     // rather than in one of them (`metal2vulkan::device::AS_SLOTS`), so the bound form's count

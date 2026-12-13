@@ -106,11 +106,13 @@ use crate::pool::PoolLedger;
 use reims_vgpu_graphics::region::Region;
 // RAYTRACING-HOST-EXPERIMENT: the acceleration structures' two ops (revert: delete this line).
 use reims_vgpu_graphics::ops::render::{
-    RgfxOpAccelerationStructureBuild, RgfxOpAccelerationStructureBuildInstances,
+    RgfxOpAccelerationStructureBuild, RgfxOpAccelerationStructureBuildBoxes,
+    RgfxOpAccelerationStructureBuildInstances,
     RgfxOpAccelerationStructureCopy, RgfxOpAccelerationStructureCreate,
 };
 use reims_vgpu_graphics::wire::{
-    RGFX_CMD_ACCELERATION_STRUCTURE_BUILD, RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_INSTANCES,
+    RGFX_CMD_ACCELERATION_STRUCTURE_BUILD, RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_BOXES,
+    RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_INSTANCES,
     RGFX_CMD_ACCELERATION_STRUCTURE_COPY, RGFX_CMD_ACCELERATION_STRUCTURE_CREATE,
     RGFX_CMD_BUFFER_AT_OFFSET, RGFX_CMD_BUFFER_CREATE, RGFX_CMD_BUFFER_DID_MODIFY_RANGE,
     RGFX_CMD_BUFFER_ESCAPED, RGFX_CMD_BUFFER_MANAGED_AT_OFFSET, RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
@@ -5657,6 +5659,63 @@ impl<P: Platform> GraphicsDecoder<P> {
                     m.descriptor_type,
                     &sources,
                 ) {
+                    return Ok(Err(DecodeError::Refused));
+                }
+                Ok(Ok(()))
+            }
+            RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_BOXES => {
+                let Some(m) = read::<RgfxOpAccelerationStructureBuildBoxes>(message) else {
+                    return Ok(Err(DecodeError::Malformed));
+                };
+                let Some(ObjHandle::AccelerationStructure(structure)) = self.named(m.as_obj_id)
+                else {
+                    return Ok(Err(DecodeError::Malformed));
+                };
+                let Some(ObjHandle::Buffer(boxes)) = self.named(m.box_buffer_obj_id) else {
+                    return Ok(Err(DecodeError::Malformed));
+                };
+                // RAYTRACING-HOST-EXPERIMENT: the boxes' bytes are the buffer's mapping as it
+                // stands when the build lands (a blit that wrote them has run by then, its
+                // message following theirs), so they are taken here rather than by device
+                // address: the guest's buffer is not one the build may read by address.
+                let stride = u64::from(m.box_stride);
+                // Metal's `MTLAxisAlignedBoundingBox` takes 32 bytes (two `float3`, each padded
+                // to 16), Vulkan's `VkAabbPositionsKHR` 24 (the six floats contiguous): the range
+                // the boxes occupy is the one their own layout names.
+                let entry = if stride >= 28 { 32 } else { 24 };
+                let length = if m.box_count == 0 {
+                    0
+                } else {
+                    stride * u64::from(m.box_count - 1) + entry
+                };
+                if length == 0 || m.box_offset + length > boxes.length() {
+                    return Ok(Err(DecodeError::Malformed));
+                }
+                let contents = boxes.contents();
+                if contents.is_null() {
+                    return Ok(Err(DecodeError::Refused));
+                }
+                // SAFETY: the buffer's CPU mapping outlives the call, and the range lies in it.
+                let bytes = unsafe {
+                    std::slice::from_raw_parts(
+                        contents.as_ptr::<u8>().add(m.box_offset as usize),
+                        length as usize,
+                    )
+                };
+                let built = device.build_acceleration_structure_boxes(
+                    structure,
+                    bytes,
+                    m.box_stride,
+                    m.box_count,
+                );
+                eprintln!(
+                    "RT boxes: count={} stride={} bytes={} built={}",
+                    m.box_count,
+                    m.box_stride,
+                    length,
+                    built
+                );
+                if !built {
                     return Ok(Err(DecodeError::Refused));
                 }
                 Ok(Ok(()))

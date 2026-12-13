@@ -35,81 +35,50 @@
 	return rgfxHeapTextureSizeAndAlign([self serializer], desc, [self class], _cmd);
 }
 
-// --- acceleration structures (RAYTRACING-HOST-EXPERIMENT) ----------------------------
+
+// --- ray tracing: the structures' sizes (RAYTRACING-HOST-EXPERIMENT) ----------------------
 //
-// The bytes a structure and the scratch a build over it take are the host driver's, and the host
-// answers them only as it builds; the device answers ahead from the geometry's triangle count, over
-// what the drivers measured (160 bytes a triangle for the structure, 224 for the scratch), rounded up
-// to 4 KiB pages. A structure made with these bytes is at least as large as the build needs, so a
-// build over it fits; the host makes its storage of exactly this size.
+// The host makes each structure over its own Vulkan buffer and the Vulkan sizes are the host's
+// alone to ask for, so these are Metal's shapes at a bound: the structure's own bytes, the build's
+// scratch and the refit's. A descriptor names its triangles (a primitive one) or its instances
+// (an instance one); the bound grows with them.
 
-static const NSUInteger kRgfxAccelerationStructurePage = 4096;
-
-static NSUInteger RgfxAccelerationStructurePages(NSUInteger bytes)
+static NSUInteger rgfxASTriangles(MTLAccelerationStructureDescriptor *descriptor)
 {
-	return (bytes + kRgfxAccelerationStructurePage - 1) & ~(kRgfxAccelerationStructurePage - 1);
-}
-
-// The triangles `descriptor` describes: a triangle geometry descriptor's `triangleCount`, the sum
-// over a descriptor's `geometryDescriptors`, and an instance descriptor's `instanceCount` (each
-// instance sized as one unit, an over-estimate the host's buffers can afford), 0 for one that
-// answers no count. Counts are NSUInteger, so each is taken through its own signature rather than
-// performSelector's id.
-static NSUInteger RgfxAccelerationStructureTriangles(id descriptor)
-{
-	if (descriptor == nil)
-		return 0;
-	if ([descriptor respondsToSelector:@selector(triangleCount)]) {
-		typedef NSUInteger (*CountFn)(id, SEL);
-		CountFn fn = reinterpret_cast<CountFn>([descriptor methodForSelector:@selector(triangleCount)]);
-		const NSUInteger count = fn(descriptor, @selector(triangleCount));
-		if (count != 0)
-			return count;
-	}
-	if ([descriptor respondsToSelector:@selector(geometryDescriptors)]) {
-		typedef id (*ArrayFn)(id, SEL);
-		ArrayFn fn =
-		    reinterpret_cast<ArrayFn>([descriptor methodForSelector:@selector(geometryDescriptors)]);
-		id geometries = fn(descriptor, @selector(geometryDescriptors));
-		if ([geometries isKindOfClass:[NSArray class]]) {
-			NSUInteger total = 0;
-			for (id geometry in (NSArray *)geometries)
-				total += RgfxAccelerationStructureTriangles(geometry);
-			return total;
+	if ([descriptor isKindOfClass:[MTLPrimitiveAccelerationStructureDescriptor class]]) {
+		NSUInteger triangles = 0;
+		for (MTLAccelerationStructureGeometryDescriptor *geometry in
+		         ((MTLPrimitiveAccelerationStructureDescriptor *)descriptor).geometryDescriptors) {
+			if ([geometry isKindOfClass:[MTLAccelerationStructureTriangleGeometryDescriptor class]])
+				triangles += (NSUInteger)((MTLAccelerationStructureTriangleGeometryDescriptor *)geometry)
+				                 .triangleCount;
+			else
+				return 65536; // a geometry of no triangle count: the bound under it
 		}
+		return triangles;
 	}
-	if ([descriptor respondsToSelector:@selector(instanceCount)]) {
-		typedef NSUInteger (*CountFn)(id, SEL);
-		CountFn fn = reinterpret_cast<CountFn>([descriptor methodForSelector:@selector(instanceCount)]);
-		return fn(descriptor, @selector(instanceCount));
-	}
-	return 0;
+	if ([descriptor isKindOfClass:[MTLInstanceAccelerationStructureDescriptor class]])
+		return (NSUInteger)((MTLInstanceAccelerationStructureDescriptor *)descriptor).instanceCount * 8;
+	return 1;
 }
 
 - (MTLSizeAndAlign)heapAccelerationStructureSizeAndAlignWithSize:(NSUInteger)size
 {
-	const NSUInteger bytes = RgfxAccelerationStructurePages(size);
-	return {bytes, kRgfxAccelerationStructurePage};
+	return {size != 0 ? size : 8192, 16};
 }
 
 - (MTLSizeAndAlign)heapAccelerationStructureSizeAndAlignWithDescriptor:
     (MTLAccelerationStructureDescriptor *)descriptor
 {
-	const MTLAccelerationStructureSizes sizes = [self accelerationStructureSizesWithDescriptor:descriptor];
-	return {sizes.accelerationStructureSize, kRgfxAccelerationStructurePage};
+	return [self heapAccelerationStructureSizeAndAlignWithSize:(4096 + rgfxASTriangles(descriptor) * 64)];
 }
 
 - (MTLAccelerationStructureSizes)accelerationStructureSizesWithDescriptor:
     (MTLAccelerationStructureDescriptor *)descriptor
 {
-	const NSUInteger triangles = RgfxAccelerationStructureTriangles(descriptor);
-	MTLAccelerationStructureSizes sizes;
-	sizes.accelerationStructureSize =
-	    RgfxAccelerationStructurePages(kRgfxAccelerationStructurePage + 160 * triangles);
-	sizes.buildScratchBufferSize =
-	    RgfxAccelerationStructurePages(kRgfxAccelerationStructurePage + 224 * triangles);
-	sizes.refitScratchBufferSize = sizes.buildScratchBufferSize;
-	return sizes;
+	const NSUInteger triangles = rgfxASTriangles(descriptor);
+	return {(NSUInteger)(4096 + triangles * 64), (NSUInteger)(4096 + triangles * 128),
+	        (NSUInteger)(4096 + triangles * 32)};
 }
 
 - (MTLSizeAndAlign)tensorSizeAndAlignWithDescriptor:(MTLTensorDescriptor *)descriptor
@@ -120,8 +89,8 @@ static NSUInteger RgfxAccelerationStructureTriangles(id descriptor)
 
 - (NSUInteger)sizeOfCounterHeapEntry:(MTL4CounterHeapType)type
 {
-	RGFX_UNSUPPORTED("Metal 4 counter heaps");
-	return 0;
+	// A timestamp heap's entry is one uint64; a heap of no type holds nothing.
+	return type == MTL4CounterHeapTypeTimestamp ? sizeof(uint64_t) : 0;
 }
 
 // --- timestamps ----------------------------------------------------------------------

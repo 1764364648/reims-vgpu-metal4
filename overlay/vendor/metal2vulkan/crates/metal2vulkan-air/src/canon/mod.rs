@@ -547,6 +547,25 @@ pub fn specialize_dynamic(
             intersection_functions.extend(code.abi.intersection_functions.iter().cloned());
         }
     }
+    if std::env::var_os("REIMS_DEBUG").is_some() {
+        for l in linked {
+            eprintln!(
+                "RT link module: ifs={} code={} fns={:?}",
+                l.code
+                    .as_ref()
+                    .map(|c| c.abi.intersection_functions.len())
+                    .unwrap_or(0),
+                if l.code.is_ok() { "ok" } else { "err" },
+                l.functions
+                    .iter()
+                    .map(|f| (
+                        String::from_utf8_lossy(&f.name).into_owned(),
+                        f.handle.is_some()
+                    ))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
     let (mut parts, mut stubs, linked_samplers, candidates) = link::link(
         module.into_parts(),
         abi,
@@ -567,6 +586,26 @@ pub fn specialize_dynamic(
         })
         .collect();
     let intersector = intersector::plan(&intersection_functions, &intersectors);
+    if std::env::var_os("REIMS_DEBUG").is_some() {
+        for c in &candidates {
+            eprintln!(
+                "RT candidate: name={} word={} def={:?}",
+                String::from_utf8_lossy(&c.name),
+                c.word,
+                c.def.as_ref().err().map(|u| u.error.to_string())
+            );
+        }
+    }
+    eprintln!(
+        "RT plan: exported={} links={} names={:?} chosen={}",
+        intersection_functions.len(),
+        intersectors.len(),
+        intersectors
+            .iter()
+            .map(|l| String::from_utf8_lossy(&l.name).into_owned())
+            .collect::<Vec<_>>(),
+        intersector.is_some()
+    );
     fc::bind(
         &parts.types,
         &mut parts.consts,
@@ -917,7 +956,21 @@ pub fn specialize_dynamic(
     let absent_handles = interface::absent_arguments(&mut parts, func, &ep, &absent, m)?;
     // What nothing observes goes before pruning, so nothing it alone reaches is kept.
     interface::unobserved_code(&mut parts, func, &ep, m)?;
-    let pruned = prune::prune(parts, func, m)?;
+    let roots: Vec<FuncId> = intersector.iter().map(|i| i.def).collect();
+    let pruned = prune::prune(parts, func, &roots, m)?;
+    // The entry's module holds the intersection function under its renamed id.
+    let mut intersector = intersector;
+    if let Some(t) = intersector.as_mut() {
+        t.def = pruned
+            .fmap
+            .get(t.def.index())
+            .copied()
+            .flatten()
+            .ok_or_else(|| invariant("the intersection function was not kept"))?;
+        if std::env::var_os("REIMS_DEBUG").is_some() {
+            eprintln!("RT isect: pruned def={:?}", t.def);
+        }
+    }
     // A program-scope binding whose global the entry still reaches was read other than as a
     // buffer parameter.
     global_binding::left(&ep.name, &abi.global_bindings, |g| {

@@ -1826,15 +1826,18 @@ fn emit_intersection_function(
             "the planned intersection function is not a defined function of the module",
         ));
     };
+    eprintln!("RT isect: entry ok");
     let fbody = function
         .module
         .func(function.func)
         .and_then(|f| f.body.as_ref())
         .ok_or_else(|| invariant("the intersection function has no body"))?;
+    eprintln!("RT isect: body ok");
     let view = EntryView::new(&function, fbody, &i.plan);
     let structured = m.weighted(crate::pipeline::compile::weights::STRUCTURIZE, |m| {
         crate::structurize::structurize(&view, m)
     })?;
+    eprintln!("RT isect: structured");
     let emitted = (|| -> Result<crate::spirv::ids::FuncId, Error> {
         // The signature is the one the query's call site passes: the ray, its interval, the box's
         // primitive index, answering the accept/distance pair (`abi::IntersectionFunction`).
@@ -1870,12 +1873,16 @@ fn emit_intersection_function(
             }
         }
         crate::structurize::emit::emit(&structured, &mut fb, &mut em, m)?;
+        eprintln!("RT isect: emitted");
         match &em.cx.fault {
             Some(fault) => Err(fault.clone()),
             None => fb.finish().map_err(Error::from),
         }
     })();
     structured.release(m);
+    if let Err(error) = &emitted {
+        eprintln!("RT isect: FAILED {:?}", error);
+    }
     emitted
 }
 

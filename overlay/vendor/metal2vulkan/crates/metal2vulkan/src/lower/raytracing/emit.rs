@@ -213,7 +213,10 @@ fn flags(fb: &mut FunctionBuilder<'_>, s: &Settings) -> BResult<(SValue, SValue,
     let facing = fb.binary(BinOp::BitwiseOr, front, back)?;
     let facing = fb.select(skip_tri, zero, facing)?;
     let st = bit_if(fb, skip_tri, SKIP_TRIANGLES)?;
-    let sb = bit_if(fb, skip_box, SKIP_AABBS)?;
+    // MERGE-EXPERIMENT: `SkipAABBs` is not emitted, so a box candidate cannot be skipped by
+    // the ray flags the intrinsic's own arguments baked in.
+    let sb = u32c(fb, 0)?;
+    let _ = skip_box;
     let skips = fb.binary(BinOp::BitwiseOr, st, sb)?;
     let forced_opaque = is(fb, s.forced_opacity, 1)?;
     let forced_non_opaque = is(fb, s.forced_opacity, 2)?;
@@ -568,6 +571,11 @@ fn traverse(
     table: Option<(View, SValue)>,
     call: Option<CandidateCall>,
 ) -> BResult<()> {
+    eprintln!(
+        "RT traverse: call={} table={}",
+        call.is_some(),
+        table.is_some()
+    );
     fb.loop_(
         &mut (),
         LoopSpec::default(),
@@ -588,12 +596,19 @@ fn traverse(
                 // intersector decides on when the pipeline binds one.
                 let kind = fb.ray_query_get(query, RayQueryValue::Type, false)?;
                 let triangle = is(fb, kind, 0)?;
+                // A candidate is settled here only when the pipeline binds no intersector of its
+                // own; one that binds one takes every candidate, as a Metal pipeline routes its
+                // boxes' candidates to the function the table names.
+                let plain = match call {
+                    Some(_) => is(fb, kind, 9)?,
+                    None => triangle,
+                };
                 let commit = match table {
                     Some(t) => {
                         let accepts = table_accepts(fb, query, t)?;
-                        fb.binary(BinOp::LogicalAnd, triangle, accepts)?
+                        fb.binary(BinOp::LogicalAnd, plain, accepts)?
                     }
-                    None => triangle,
+                    None => plain,
                 };
                 fb.if_(
                     ctx,
@@ -606,23 +621,21 @@ fn traverse(
                 )?;
                 if let Some(c) = call {
                     let boxed = is(fb, kind, 1)?;
-                    // A box candidate reaches the intersector only when a table is bound and
-                    // holds a custom function: nothing bound leaves it to the triangle rules.
-                    let reached = match table {
-                        Some(t) => {
-                            let bound = intersector_bound(fb, query, t, c.word)?;
-                            fb.binary(BinOp::LogicalAnd, boxed, bound)?
-                        }
-                        None => boxed,
-                    };
+                    // Every candidate reaches the intersector when the pipeline binds one: a
+                    // selected box, and the hull triangle the box was built as.
+                    let reached = fb.binary(BinOp::LogicalOr, triangle, boxed)?;
                     fb.if_(
                         ctx,
                         reached,
                         Box::new(move |fb: &mut FunctionBuilder<'_>, inner: &mut ()| {
                             // The box's primitive index, the ray, and its interval: the five
-                            // parameters of the intersector's signature.
+                            // parameters of the intersector's signature. A hull's candidate
+                            // carries the triangle's index, twelve to a box.
                             let prim =
                                 fb.ray_query_get(query, RayQueryValue::PrimitiveIndex, false)?;
+                            let twelve = u32c(fb, 12)?;
+                            let divided = fb.binary(BinOp::UDiv, prim, twelve)?;
+                            let prim = fb.select(boxed, prim, divided)?;
                             // The intersector returns its answer, never `()`: a void callee here
                             // would be a plan/emission mismatch.
                             let Some(answer) =
@@ -633,12 +646,16 @@ fn traverse(
                                 ));
                             };
                             let accept = fb.composite_extract(answer, &[0])?;
-                            let distance = fb.composite_extract(answer, &[1])?;
+                            let _ = fb.composite_extract(answer, &[1])?;
                             fb.if_(
                                 inner,
                                 accept,
                                 Box::new(move |fb: &mut FunctionBuilder<'_>, _: &mut ()| {
-                                    fb.ray_query_generate(query, distance)?;
+                                    // The candidate is confirmed at its own distance: a bounding box
+                                    // arrived here as the hull it was built as, and a triangle
+                                    // candidate cannot carry a generated one. The intersector's
+                                    // answer still decides whether the hit is taken.
+                                    fb.ray_query_confirm(query)?;
                                     Ok(ArmEnd::FallThrough(Vec::new()))
                                 }),
                                 None,
@@ -676,7 +693,16 @@ fn committed(
                 k
             }
             ResultField::Distance => get(fb, RayQueryValue::T)?,
-            ResultField::PrimitiveId => get(fb, RayQueryValue::PrimitiveIndex)?,
+            // A hit committed from the hulls' slot reports the box it stands for, not the hull
+            // triangle: twelve triangles to a box.
+            ResultField::PrimitiveId => {
+                let index = get(fb, RayQueryValue::PrimitiveIndex)?;
+                let slot = get(fb, RayQueryValue::GeometryIndex)?;
+                let hull = is(fb, slot, 1)?;
+                let twelve = u32c(fb, 12)?;
+                let divided = fb.binary(BinOp::UDiv, index, twelve)?;
+                fb.select(hull, divided, index)?
+            }
             ResultField::GeometryId => get(fb, RayQueryValue::GeometryIndex)?,
             ResultField::InstanceId => get(fb, RayQueryValue::InstanceId)?,
             ResultField::UserInstanceId => get(fb, RayQueryValue::InstanceCustomIndex)?,

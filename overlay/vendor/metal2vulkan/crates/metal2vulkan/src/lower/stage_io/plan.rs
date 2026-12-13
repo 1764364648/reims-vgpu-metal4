@@ -2039,6 +2039,14 @@ pub(crate) fn output_types(cx: &SelectCx<'_>) -> Result<(Returned, Vec<AirTypeId
         Some(_) => (Returned::Value, std::slice::from_ref(ret)),
         None => return Err(cx.invariant("the entry returns an unknown type")),
     };
+    // An intersection function answers through its return value, which the call reads as its
+    // result: it has no stage outputs, and a module whose imported signature states none still
+    // returns the answer the intersector built.
+    let shape = if e.ep.stage == metal2vulkan_air::abi::Stage::Intersection {
+        Returned::Value
+    } else {
+        shape
+    };
     let mut tys = Vec::with_capacity(e.ep.outputs.len());
     let mut last = None;
     for o in &e.ep.outputs {
@@ -3043,7 +3051,10 @@ pub fn finish(cx: &mut SelectCx<'_>) -> Result<(), Error> {
             leaf.fragment_stores_and_atomics,
             VkFeature::FragmentStoresAndAtomics,
         )),
-        Stage::Kernel | Stage::Object | Stage::Mesh => None,
+        // An intersection function's stores reach its caller's buffers in its caller's stage, and
+        // that stage enables the feature: the caller's module carries this function, so nothing
+        // is asked here of a stage this plan has not.
+        Stage::Kernel | Stage::Object | Stage::Mesh | Stage::Intersection => None,
     };
     let writes = cx.memory.slots.iter().any(|s| s.access.write || s.atomic);
     if let Some((false, feature)) = store.filter(|_| writes) {

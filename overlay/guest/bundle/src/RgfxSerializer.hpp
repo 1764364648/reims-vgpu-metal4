@@ -528,6 +528,13 @@ public:
 	                               uint32_t max_vertex, uint32_t triangles,
 	                               uint32_t index_type);
 
+	/// Builds `structure` (createAccelerationStructure's) over `count` bounding boxes of the buffer
+	/// `box_buffer` from `offset` bytes in, `stride` bytes apart, each `MTLAxisAlignedBoundingBox`'s
+	/// six floats — the geometry a custom intersector is invoked over. Answers whether the message
+	/// went out.
+	bool buildAccelerationStructureBoxes(RgfxObjId structure, RgfxObjId box_buffer, uint64_t offset,
+	                                    uint32_t count, uint32_t stride);
+
 	/// Copies `structure`'s bytes into `destination` (both createAccelerationStructure's), as
 	/// `copyAccelerationStructure:toAccelerationStructure:` and its compacting form do. Answers
 	/// whether the message went out.

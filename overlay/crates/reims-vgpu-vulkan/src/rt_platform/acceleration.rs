@@ -297,7 +297,10 @@ fn scratch_buffer(
         .usage(
             vk::BufferUsageFlags::STORAGE_BUFFER
                 | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
-                | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR,
+                | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR
+                // A build input staged from the host is copied into this buffer, and a copy is
+                // only legal into a buffer created for it.
+                | vk::BufferUsageFlags::TRANSFER_DST,
         )
         .sharing_mode(vk::SharingMode::EXCLUSIVE);
     // SAFETY: the device is the runtime's and alive for the call.
@@ -372,8 +375,10 @@ fn host_buffer(
             vk::BufferUsageFlags::STORAGE_BUFFER
                 | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
                 // RAYTRACING-HOST-EXPERIMENT: the vertices arrive in this buffer by a copy, and
-                // Vulkan refuses a copy's destination without this usage.
+                // Vulkan refuses a copy's destination without this usage; the box bytes leave
+                // this buffer by a copy too, which wants the source bit.
                 | vk::BufferUsageFlags::TRANSFER_DST
+                | vk::BufferUsageFlags::TRANSFER_SRC
                 | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR
 
         )
@@ -434,6 +439,96 @@ fn host_buffer(
     // SAFETY: as above.
     let address = unsafe { vk_device.get_buffer_device_address(&address_info) };
     Some((buffer, memory, address, mapped))
+}
+
+/// DUMP-EXPERIMENT: copies `handle`'s serialized bytes out with a `CLONE` copy and prints the first
+/// sixteen words with the copy's own result: a structure a build wrote in is not all zeros, so a
+/// zero head says the build wrote nothing, while a copy error says the dump itself failed.
+fn dump_structure(device: &rt::Device, handle: vk::AccelerationStructureKHR, label: &str) {
+    let raw = device.raw();
+    let vk_device = raw.device;
+    let acceleration = ash::khr::acceleration_structure::Device::new(raw.instance, vk_device);
+    let Some((buffer, memory, address, mapped)) = host_buffer(device, 4096) else {
+        return;
+    };
+    let copy_info = vk::CopyAccelerationStructureToMemoryInfoKHR::default()
+        .src(handle)
+        .dst(vk::DeviceOrHostAddressKHR {
+            device_address: address,
+        })
+        .mode(vk::CopyAccelerationStructureModeKHR::CLONE);
+    let pool_info = vk::CommandPoolCreateInfo::default()
+        .queue_family_index(raw.queue_family_index)
+        .flags(vk::CommandPoolCreateFlags::TRANSIENT);
+    let mut copied: Option<Result<(), vk::Result>> = None;
+    let mut empty = vec![0u32; 16];
+    if let Ok(pool) = unsafe { vk_device.create_command_pool(&pool_info, None) } {
+        let allocate_info = vk::CommandBufferAllocateInfo::default()
+            .command_pool(pool)
+            .level(vk::CommandBufferLevel::PRIMARY)
+            .command_buffer_count(1);
+        if let Ok(mut commands) = unsafe { vk_device.allocate_command_buffers(&allocate_info) } {
+            if commands.len() == 1 {
+                let cmd = commands.remove(0);
+                let begin = vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+                // SAFETY: the pool and the command buffer are this call's; the structures are
+                // alive and nothing else records to them now.
+                let recorded = unsafe {
+                    vk_device.begin_command_buffer(cmd, &begin).is_ok() && {
+                        // The command buffer's own copy: the device-level one acts at once and
+                        // writes nothing here.
+                        // SAFETY: the command buffer is this call's and is recording.
+                        unsafe {
+                            acceleration
+                                .cmd_copy_acceleration_structure_to_memory(cmd, &copy_info);
+                        }
+                        copied = Some(Ok(()));
+                        vk_device.end_command_buffer(cmd).is_ok()
+                    }
+                };
+                if recorded {
+                    if let Ok(fence) = unsafe {
+                        vk_device.create_fence(&vk::FenceCreateInfo::default(), None)
+                    } {
+                        let submits =
+                            [vk::SubmitInfo::default().command_buffers(std::slice::from_ref(&cmd))];
+                        // SAFETY: the queue is the runtime's and the command buffer is this
+                        // call's; the wait below settles its writes before the map is read.
+                        let queued = device
+                            .with_present_queue(|queue| unsafe {
+                                vk_device.queue_submit(queue, &submits, fence)
+                            })
+                            .is_ok();
+                        if queued {
+                            // SAFETY: the fence is this call's.
+                            unsafe {
+                                let _ = vk_device.wait_for_fences(&[fence], true, u64::MAX);
+                                let _ = vk_device.device_wait_idle();
+                                vk_device.destroy_fence(fence, None);
+                            }
+                            // SAFETY: the copy ran and the mapping is this buffer's, its memory
+                            // host coherent.
+                            empty = unsafe {
+                                std::slice::from_raw_parts(mapped as *const u32, 16).to_vec()
+                            };
+                        } else {
+                            unsafe { vk_device.destroy_fence(fence, None) };
+                        }
+                    }
+                }
+            }
+        }
+        // SAFETY: nothing records to the pool now.
+        unsafe { vk_device.destroy_command_pool(pool, None) };
+    }
+    eprintln!("RT as dump {label}: {empty:?} copy={copied:?}");
+    // SAFETY: the copy ran and nothing reads the dump now.
+    unsafe {
+        vk_device.unmap_memory(memory);
+        vk_device.destroy_buffer(buffer, None);
+        vk_device.free_memory(memory, None);
+    }
 }
 
 /// The triangle geometry `sizes_for_triangles` and [`AccelerationStructure::build_triangles`] build:
@@ -1168,6 +1263,15 @@ impl AccelerationStructure {
         done
     }
 
+    /// RAYTRACING-HOST-EXPERIMENT: the wrapper's own handle, for a caller that reads the wrapper's
+    /// bytes; `None` where this structure holds no wrapper.
+    pub(crate) fn wrapper_handle(&self) -> Option<vk::AccelerationStructureKHR> {
+        self.wrapper
+            .lock()
+            .ok()
+            .and_then(|held| held.as_ref().map(|wrapper| wrapper.handle))
+    }
+
     /// RAYTRACING-HOST-EXPERIMENT: the structure a binding of this one names, which is this
     /// structure's own handle where it is top level, and the wrapper over it where it is bottom
     /// level: Vulkan traverses only a top level structure, and Metal traverses a primitive one
@@ -1193,13 +1297,16 @@ impl AccelerationStructure {
         }
         if let Ok(held) = self.wrapper.lock() {
             if held.is_some() {
+                eprintln!("RT wrapper: already held");
                 return true;
             }
         }
         let Some(size) = sizes_for_instances(device, 1) else {
+            eprintln!("RT wrapper: no sizes");
             return false;
         };
         let Some(wrapper) = make(device, size, vk::AccelerationStructureTypeKHR::TOP_LEVEL) else {
+            eprintln!("RT wrapper: make failed");
             return false;
         };
         let flags = vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE.as_raw() as u8;
@@ -1216,6 +1323,7 @@ impl AccelerationStructure {
             },
         };
         if !build_single_instance(device, &wrapper, instance) {
+            eprintln!("RT wrapper: build failed");
             wrapper.destroy(device);
             return false;
         }
@@ -1227,11 +1335,32 @@ impl AccelerationStructure {
             }
         };
         let old = held.replace(Box::new(wrapper));
+        match held.as_ref() {
+            Some(wrapper) => eprintln!(
+                "RT wrapper: installed over blas={} tlas={} instance={}",
+                self.address,
+                wrapper.address,
+                wrapper.address
+            ),
+            None => eprintln!("RT wrapper: installed"),
+        }
         drop(held);
         if let Some(old) = old {
             old.destroy(device);
         }
         true
+    }
+
+    /// RAYTRACING-HOST-EXPERIMENT: drops the wrapper a structure is traversed through, so the
+    /// next `install_wrapper` builds one anew. A top level build takes an instance's bounds from
+    /// the bottom level's bytes as they stand at its build, so a wrapper built before the
+    /// structure's own build would cull every ray against an empty structure's bounds.
+    pub(crate) fn drop_wrapper(&self, device: &rt::Device) {
+        if let Ok(mut held) = self.wrapper.lock() {
+            if let Some(old) = held.take() {
+                old.destroy(device);
+            }
+        }
     }
 }
 
@@ -1242,7 +1371,9 @@ fn sizes_for_instances(device: &rt::Device, count: u32) -> Option<u64> {
     let data = vk::AccelerationStructureGeometryInstancesDataKHR::default();
     let geometry = vk::AccelerationStructureGeometryKHR::default()
         .geometry_type(vk::GeometryTypeKHR::INSTANCES)
-        .flags(vk::GeometryFlagsKHR::OPAQUE)
+        // Not opaque: an intersector asks a query for each intersection of the structure's own
+        // geometry, while an opaque promise answers hits itself instead of handing them over.
+        .flags(vk::GeometryFlagsKHR::empty())
         .geometry(vk::AccelerationStructureGeometryDataKHR { instances: data });
     let mut info = vk::AccelerationStructureBuildGeometryInfoKHR::default()
         .ty(vk::AccelerationStructureTypeKHR::TOP_LEVEL)
@@ -1288,7 +1419,9 @@ fn build_single_instance(
     );
     let geometry = vk::AccelerationStructureGeometryKHR::default()
         .geometry_type(vk::GeometryTypeKHR::INSTANCES)
-        .flags(vk::GeometryFlagsKHR::OPAQUE)
+        // Not opaque: an intersector asks a query for each intersection of the structure's own
+        // geometry, while an opaque promise answers hits itself instead of handing them over.
+        .flags(vk::GeometryFlagsKHR::empty())
         .geometry(vk::AccelerationStructureGeometryDataKHR { instances: data });
     let mut info = vk::AccelerationStructureBuildGeometryInfoKHR::default()
         .ty(vk::AccelerationStructureTypeKHR::TOP_LEVEL)
@@ -1407,5 +1540,649 @@ fn build_single_instance(
         vk_device.destroy_buffer(buffer, None);
         vk_device.free_memory(memory, None);
     }
+    done
+}
+
+/// A structure of the boxes as their twelve-face hulls, in geometry slot one.
+///
+/// Boxes of their own (`VK_GEOMETRY_TYPE_AABBS_KHR`) never reach this device's tree: the build
+/// reports a structure of the right size and no ray ever meets the box inside it, opaque or not,
+/// from inside or out, against host memory or device memory. The hull stands in for the box
+/// instead, in a slot of its own so the shader can tell a box candidate from a triangle one: slot
+/// one is a box, slot zero the inactive triangle that occupies it.
+fn build_hull_boxes(
+    device: &rt::Device,
+    target: &AccelerationStructure,
+    boxes: &[u8],
+    stride: u64,
+    count: u32,
+) -> bool {
+    let raw = device.raw();
+    let vk_device = raw.device;
+    let acceleration = ash::khr::acceleration_structure::Device::new(raw.instance, vk_device);
+    let size_of_box = std::mem::size_of::<vk::AabbPositionsKHR>() as usize;
+    if count == 0 || boxes.len() < (u64::from(count - 1) * stride + size_of_box as u64) as usize {
+        return false;
+    }
+    // The twelve faces of a box, as its eight corners' indices.
+    let faces = [
+        (4usize, 5usize, 6usize),
+        (4, 6, 7),
+        (0, 3, 2),
+        (0, 2, 1),
+        (0, 4, 7),
+        (0, 7, 3),
+        (1, 2, 6),
+        (1, 6, 5),
+        (0, 1, 5),
+        (0, 5, 4),
+        (3, 7, 6),
+        (3, 6, 2),
+    ];
+    let mut vertices: Vec<f32> = Vec::with_capacity(36 * count as usize * 3);
+    // SAFETY: `boxes` holds at least `count` entries `stride` bytes apart.
+    unsafe {
+        for i in 0..count {
+            let at = boxes.as_ptr().add((u64::from(i) * stride) as usize) as *const f32;
+            // Metal pads each `float3` to 16 bytes, Vulkan packs the six: the min's three and the
+            // max's three, read where each layout puts them.
+            let lo = [*at, *at.add(1), *at.add(2)];
+            let hi = if stride >= 28 {
+                [*at.add(4), *at.add(5), *at.add(6)]
+            } else {
+                [*at.add(3), *at.add(4), *at.add(5)]
+            };
+            let corners = [
+                [lo[0], lo[1], lo[2]],
+                [hi[0], lo[1], lo[2]],
+                [hi[0], hi[1], lo[2]],
+                [lo[0], hi[1], lo[2]],
+                [lo[0], lo[1], hi[2]],
+                [hi[0], lo[1], hi[2]],
+                [hi[0], hi[1], hi[2]],
+                [lo[0], hi[1], hi[2]],
+            ];
+            for (a, b, c) in faces {
+                for corner in [a, b, c] {
+                    vertices.extend_from_slice(&corners[corner]);
+                }
+            }
+        }
+    }
+    let hull_len = (vertices.len() * 4) as u64;
+    // SAFETY: the buffer is this call's; the device is alive for it.
+    let Some((hull, hull_memory, hull_address, hull_map)) = host_buffer(device, hull_len) else {
+        return false;
+    };
+    // SAFETY: the mapping is this buffer's and `hull_len` bytes long.
+    unsafe {
+        std::ptr::copy_nonoverlapping(vertices.as_ptr() as *const u8, hull_map, hull_len as usize);
+    }
+    let triangles_of = |address: vk::DeviceAddress, max_vertex: u32, opaque: bool| {
+        let data = vk::AccelerationStructureGeometryTrianglesDataKHR::default()
+            .vertex_format(vk::Format::R32G32B32_SFLOAT)
+            .vertex_data(vk::DeviceOrHostAddressConstKHR {
+                device_address: address,
+            })
+            .vertex_stride(12)
+            .max_vertex(max_vertex)
+            .index_type(vk::IndexType::NONE_KHR)
+            .index_data(vk::DeviceOrHostAddressConstKHR { device_address: 0 });
+        vk::AccelerationStructureGeometryKHR::default()
+            .geometry_type(vk::GeometryTypeKHR::TRIANGLES)
+            .flags(if opaque {
+                vk::GeometryFlagsKHR::OPAQUE
+            } else {
+                vk::GeometryFlagsKHR::empty()
+            })
+            .geometry(vk::AccelerationStructureGeometryDataKHR { triangles: data })
+    };
+    // HULL-EXPERIMENT: `REIMS_HULL_OPAQUE` marks the hull opaque, so the traversal settles it and
+    // no intersector runs: that tells a tree's answer from a call's.
+    let opaque = std::env::var_os("REIMS_HULL_OPAQUE").is_some();
+    let mut geometries: Vec<vk::AccelerationStructureGeometryKHR> = Vec::new();
+    let mut ranges: Vec<vk::AccelerationStructureBuildRangeInfoKHR> = Vec::new();
+    let mut counts: Vec<u32> = Vec::new();
+    // The hull stands alone in slot zero: a candidate's geometry index stays zero, which is the
+    // slot Metal's own single box geometry answers with.
+    // Not opaque, unless the experiment asks it: the box's hit is the intersector's to decide,
+    // never the traversal's.
+    geometries.push(triangles_of(hull_address, 36 * count - 1, opaque));
+    ranges.push(vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(12 * count));
+    counts.push(12 * count);
+    let mut info = vk::AccelerationStructureBuildGeometryInfoKHR::default()
+        .ty(vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL)
+        .flags(vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE)
+        .mode(vk::BuildAccelerationStructureModeKHR::BUILD)
+        .dst_acceleration_structure(target.handle);
+    info.geometry_count = geometries.len() as u32;
+    info.p_geometries = geometries.as_ptr();
+    // SAFETY: the hull's mapping is this buffer's and `hull_len` bytes long.
+    let seen = unsafe {
+        let words = std::slice::from_raw_parts(hull_map as *const f32, 12);
+        format!("{words:?}")
+    };
+    eprintln!(
+        "RT hull: count={count} opaque={opaque} hull_len={hull_len} address={hull_address} first={seen}"
+    );
+    let mut sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
+    // SAFETY: the device is the runtime's and alive; the geometries outlive the query.
+    unsafe {
+        acceleration.get_acceleration_structure_build_sizes(
+            vk::AccelerationStructureBuildTypeKHR::DEVICE,
+            &info,
+            &counts,
+            &mut sizes,
+        );
+    }
+    eprintln!(
+        "RT hull: count={count} as_size={} scratch={} target_size={}",
+        sizes.acceleration_structure_size, sizes.build_scratch_size, target.size
+    );
+    let mut done = false;
+    if sizes.acceleration_structure_size <= target.size {
+        if let Some((scratch, scratch_memory, scratch_address)) =
+            scratch_buffer(device, sizes.build_scratch_size.max(1))
+        {
+            info.scratch_data = vk::DeviceOrHostAddressKHR {
+                device_address: scratch_address,
+            };
+            let pool_info = vk::CommandPoolCreateInfo::default()
+                .queue_family_index(raw.queue_family_index)
+                .flags(vk::CommandPoolCreateFlags::TRANSIENT);
+            // SAFETY: the device is the runtime's and alive; the pool is this call's.
+            if let Ok(pool) = unsafe { vk_device.create_command_pool(&pool_info, None) } {
+                let allocate_info = vk::CommandBufferAllocateInfo::default()
+                    .command_pool(pool)
+                    .level(vk::CommandBufferLevel::PRIMARY)
+                    .command_buffer_count(1);
+                // SAFETY: the pool is this call's.
+                if let Ok(mut commands) =
+                    unsafe { vk_device.allocate_command_buffers(&allocate_info) }
+                {
+                    if commands.len() == 1 {
+                        let cmd = commands.remove(0);
+                        let begin = vk::CommandBufferBeginInfo::default()
+                            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+                        let fence_info = vk::FenceCreateInfo::default();
+                        // SAFETY: the command buffer and the fence are this call's; every handle
+                        // the build names is alive for the submit and the wait.
+                        let built = unsafe {
+                            if vk_device.begin_command_buffer(cmd, &begin).is_ok() {
+                                acceleration.cmd_build_acceleration_structures(
+                                    cmd,
+                                    &[info],
+                                    &[&ranges[..]],
+                                );
+                                let barrier = vk::MemoryBarrier::default()
+                                    .src_access_mask(
+                                        vk::AccessFlags::ACCELERATION_STRUCTURE_WRITE_KHR,
+                                    )
+                                    .dst_access_mask(
+                                        vk::AccessFlags::ACCELERATION_STRUCTURE_READ_KHR
+                                            | vk::AccessFlags::SHADER_READ,
+                                    );
+                                vk_device.cmd_pipeline_barrier(
+                                    cmd,
+                                    vk::PipelineStageFlags::ACCELERATION_STRUCTURE_BUILD_KHR,
+                                    vk::PipelineStageFlags::ACCELERATION_STRUCTURE_BUILD_KHR
+                                        | vk::PipelineStageFlags::COMPUTE_SHADER,
+                                    vk::DependencyFlags::empty(),
+                                    &[barrier],
+                                    &[],
+                                    &[],
+                                );
+                                vk_device.end_command_buffer(cmd).is_ok()
+                            } else {
+                                false
+                            }
+                        };
+                        if built {
+                            if let Ok(fence) = unsafe { vk_device.create_fence(&fence_info, None) }
+                            {
+                                let submits = [vk::SubmitInfo::default()
+                                    .command_buffers(std::slice::from_ref(&cmd))];
+                                let queued = device.with_present_queue(|queue| {
+                                    // SAFETY: the queue is the runtime's; this submission and
+                                    // fence are this call's.
+                                    unsafe { vk_device.queue_submit(queue, &submits, fence).is_ok() }
+                                });
+                                if queued
+                                    && unsafe {
+                                        vk_device.wait_for_fences(
+                                            std::slice::from_ref(&fence),
+                                            true,
+                                            60_000_000_000,
+                                        )
+                                    }
+                                    .is_ok()
+                                {
+                                    done = true;
+                                }
+                                // SAFETY: the fence is this call's.
+                                unsafe { vk_device.destroy_fence(fence, None) };
+                            }
+                        }
+                        // SAFETY: the command buffer is this call's.
+                        unsafe { vk_device.free_command_buffers(pool, &[cmd]) };
+                    }
+                }
+                // SAFETY: the pool is this call's and holds nothing else now.
+                unsafe { vk_device.destroy_command_pool(pool, None) };
+            }
+            // SAFETY: the scratch is this call's.
+            unsafe {
+                vk_device.destroy_buffer(scratch, None);
+                vk_device.free_memory(scratch_memory, None);
+            }
+        }
+    }
+    // SAFETY: the input buffer is this call's and no build reads it now.
+    unsafe {
+        vk_device.unmap_memory(hull_memory);
+        vk_device.destroy_buffer(hull, None);
+        vk_device.free_memory(hull_memory, None);
+    }
+    // A primitive structure is traversed through a wrapper, as the triangle path's build makes
+    // one: without it the binding names a bottom level structure a ray query cannot start from.
+    if done {
+        target.install_wrapper(device);
+    }
+    done
+}
+
+/// RAYTRACING-HOST-EXPERIMENT: builds `target` over the `count` bounding boxes `boxes` holds,
+/// `stride` bytes apart, each `MTLAxisAlignedBoundingBox`'s six floats (min x, y, z then max x, y,
+/// z) — the geometry a custom intersector is invoked over. Vulkan's `AABBS` geometry is that
+/// descriptor's counterpart: `VkAabbPositionsKHR` is the same six floats, so the bytes pass
+/// through into a buffer the build may read. The geometry is not opaque, so a ray query returns
+/// its candidates to the shader rather than dropping them.
+///
+/// The build runs on its own pool and fence and waits for the GPU, as `build_single_instance`
+/// does, and the structure's traversal wrapper is installed after it.
+pub(crate) fn build_aabbs(    device: &rt::Device,
+    target: &AccelerationStructure,
+    boxes: &[u8],
+    stride: u32,
+    count: u32,
+) -> bool {
+    let raw = device.raw();
+    let vk_device = raw.device;
+    let acceleration = ash::khr::acceleration_structure::Device::new(raw.instance, vk_device);
+    // BOX-AS-TRIANGLE-EXPERIMENT: the same box as twelve triangles, to tell a broken `AABBS`
+    // build apart from a broken wrapper, address, binding or ray.
+    if std::env::var_os("REIMS_BOX_AS_TRIANGLES").is_some() {
+        let corners = [
+            [0.0f32, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ];
+        let faces = [
+            (4, 5, 6),
+            (4, 6, 7),
+            (0, 3, 2),
+            (0, 2, 1),
+            (0, 4, 7),
+            (0, 7, 3),
+            (1, 2, 6),
+            (1, 6, 5),
+            (0, 1, 5),
+            (0, 5, 4),
+            (3, 7, 6),
+            (3, 6, 2),
+        ];
+        let mut vertices = Vec::new();
+        for (a, b, c) in faces {
+            for corner in [a, b, c] {
+                vertices.extend_from_slice(&corners[corner]);
+            }
+        }
+        let bytes: Vec<u8> = vertices
+            .iter()
+            .flat_map(|value| (*value).to_ne_bytes())
+            .collect();
+        return target.build_triangles(device, 0, 0, 0, 12, 35, 12, None, Some(&bytes));
+    }
+    // HULL-ROUTE: this device's `AABBS` geometry does not reach its tree, so the boxes are built
+    // as their hulls by default; `REIMS_AABB_NATIVE` keeps the raw path for a device whose tree
+    // does take boxes.
+    if std::env::var_os("REIMS_AABB_NATIVE").is_none() {
+        return build_hull_boxes(device, target, boxes, u64::from(stride), count);
+    }
+    // `VkAabbPositionsKHR`'s own size: the bytes one box takes are fixed.
+    let size_of_box = std::mem::size_of::<vk::AabbPositionsKHR>() as u64;
+    // STRIDE-EXPERIMENT: the entries land on a 16-byte stride, the alignment a driver may want
+    // for AABB input, rather than the six floats' own 24.
+    let entry = 32u64;
+    let stride = u64::from(stride.max(size_of_box as u32));
+    let needed = if count == 0 {
+        0
+    } else {
+        entry * u64::from(count - 1) + size_of_box
+    };
+    if needed == 0 || boxes.len() < (u64::from(count - 1) * stride + size_of_box) as usize {
+        return false;
+    }
+    // DEVICE-LOCAL-EXPERIMENT: the CPU writes the box bytes into a staging buffer, and the build
+    // reads them from a device-local one the staging is copied into.
+    let Some((staging, staging_memory, _, mapped)) = host_buffer(device, needed) else {
+        return false;
+    };
+    let Some((buffer, memory, address)) = scratch_buffer(device, needed) else {
+        // SAFETY: the staging is this call's.
+        unsafe {
+            vk_device.unmap_memory(staging_memory);
+            vk_device.destroy_buffer(staging, None);
+            vk_device.free_memory(staging_memory, None);
+        }
+        return false;
+    };
+    // The boxes arrive `stride` bytes apart. Metal's `MTLAxisAlignedBoundingBox` is two `float3`,
+    // each padded to 16 bytes (min at 0, max at 16), while Vulkan's `VkAabbPositionsKHR` is the
+    // six floats contiguous: the min's three and the max's three are copied across as such.
+    // SAFETY: the mapping is this buffer's and `needed` bytes long, and the boxes' bytes are the
+    // caller's slice of at least that length.
+    unsafe {
+        for i in 0..count {
+            let from = boxes.as_ptr().add((u64::from(i) * stride) as usize);
+            let to = mapped.add((u64::from(i) * entry) as usize);
+            if stride >= 28 {
+                std::ptr::copy_nonoverlapping(from, to, 12);
+                std::ptr::copy_nonoverlapping(from.add(16), to.add(12), 12);
+            } else {
+                std::ptr::copy_nonoverlapping(from, to, size_of_box as usize);
+            }
+        }
+        let written = std::slice::from_raw_parts(mapped as *const f32, 6);
+        eprintln!("RT aabbs mapped0: {written:?}");
+    }
+    eprintln!(
+        "RT aabbs geometry: address={} entry={} count={} source_stride={}",
+        address, entry, count, stride
+    );
+    let data = vk::AccelerationStructureGeometryAabbsDataKHR::default()
+        .data(vk::DeviceOrHostAddressConstKHR {
+            device_address: address,
+        })
+        .stride(entry);
+    let geometry = vk::AccelerationStructureGeometryKHR::default()
+        .geometry_type(vk::GeometryTypeKHR::AABBS)
+        // A box is not opaque: an opaque one would have its hits settled by the traversal itself,
+        // and the intersector would never be handed a candidate. `REIMS_AABB_OPAQUE` marks it
+        // opaque instead, so a hit without any intersector says the box reached the tree.
+        .flags(if std::env::var_os("REIMS_AABB_OPAQUE").is_some() {
+            vk::GeometryFlagsKHR::OPAQUE
+        } else {
+            vk::GeometryFlagsKHR::empty()
+        })
+        .geometry(vk::AccelerationStructureGeometryDataKHR { aabbs: data });
+    // MIXED-EXPERIMENT: a triangle at z = 5 in the same structure as the box, so a hit at 4.5
+    // says the build carried the box's geometry and the shader's box branch is what misses, while
+    // no hit at all says the structure built nothing once an `AABBS` geometry joined it.
+    let mixed = std::env::var_os("REIMS_AABB_MIXED").is_some();
+    let mut triangle_hold = None;
+    let (geometries, ranges, counts) = if mixed {
+        if let Some((tri, tri_memory, tri_address, tri_map)) = host_buffer(device, 36) {
+            // SAFETY: the mapping is this buffer's and 36 bytes long.
+            unsafe {
+                let vertices = [0.2f32, 0.2, 5.0, 0.9, 0.2, 5.0, 0.2, 0.9, 5.0];
+                std::ptr::copy_nonoverlapping(
+                    vertices.as_ptr() as *const u8,
+                    tri_map,
+                    vertices.len() * 4,
+                );
+            }
+            triangle_hold = Some((tri, tri_memory));
+            let tri_data = vk::AccelerationStructureGeometryTrianglesDataKHR::default()
+                .vertex_format(vk::Format::R32G32B32_SFLOAT)
+                .vertex_data(vk::DeviceOrHostAddressConstKHR {
+                    device_address: tri_address,
+                })
+                .vertex_stride(12)
+                .max_vertex(2)
+                .index_type(vk::IndexType::NONE_KHR)
+                .index_data(vk::DeviceOrHostAddressConstKHR { device_address: 0 });
+            let tri_geometry = vk::AccelerationStructureGeometryKHR::default()
+                .geometry_type(vk::GeometryTypeKHR::TRIANGLES)
+                .flags(vk::GeometryFlagsKHR::OPAQUE)
+                .geometry(vk::AccelerationStructureGeometryDataKHR { triangles: tri_data });
+            (
+                vec![geometry, tri_geometry],
+                vec![
+                    vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(count),
+                    vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(1),
+                ],
+                vec![count, 1u32],
+            )
+        } else {
+            (
+                vec![geometry],
+                vec![vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(count)],
+                vec![count],
+            )
+        }
+    } else {
+        (
+            vec![geometry],
+            vec![vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(count)],
+            vec![count],
+        )
+    };
+    let mut info = vk::AccelerationStructureBuildGeometryInfoKHR::default()
+        .ty(vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL)
+        .flags(vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE)
+        .mode(vk::BuildAccelerationStructureModeKHR::BUILD)
+        .dst_acceleration_structure(target.handle);
+    info.geometry_count = geometries.len() as u32;
+    info.p_geometries = geometries.as_ptr();
+    let mut sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
+    // SAFETY: the device is the runtime's and alive; the geometry above outlives the call.
+    unsafe {
+        acceleration.get_acceleration_structure_build_sizes(
+            vk::AccelerationStructureBuildTypeKHR::DEVICE,
+            &info,
+            &counts,
+            &mut sizes,
+        );
+    }
+    let mut done = false;
+    if sizes.acceleration_structure_size <= target.size {
+        if let Some((scratch, scratch_memory, scratch_address)) =
+            scratch_buffer(device, sizes.build_scratch_size.max(1))
+        {
+            info.scratch_data = vk::DeviceOrHostAddressKHR {
+                device_address: scratch_address,
+            };
+            let pool_info = vk::CommandPoolCreateInfo::default()
+                .queue_family_index(raw.queue_family_index)
+                .flags(vk::CommandPoolCreateFlags::TRANSIENT);
+            // SAFETY: the device is the runtime's and alive; the pool is this call's.
+            let pool = unsafe { vk_device.create_command_pool(&pool_info, None) };
+            if let Ok(pool) = pool {
+                let allocate_info = vk::CommandBufferAllocateInfo::default()
+                    .command_pool(pool)
+                    .level(vk::CommandBufferLevel::PRIMARY)
+                    .command_buffer_count(1);
+                // SAFETY: the pool is this call's.
+                let command = unsafe { vk_device.allocate_command_buffers(&allocate_info) };
+                if let Ok(mut commands) = command {
+                    if commands.len() == 1 {
+                        let cmd = commands.remove(0);
+                        let begin = vk::CommandBufferBeginInfo::default()
+                            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+                        let fence_info = vk::FenceCreateInfo::default();
+                        // SAFETY: the command buffer and the fence are this call's; every handle
+                        // the build names is alive for the submit and the wait.
+                        let built = unsafe {
+                            match vk_device.begin_command_buffer(cmd, &begin) {
+                                Ok(()) => {
+                                    // The address the build reads from is the buffer's own rounded
+                                    // up for alignment, so the copy lands at that offset rather
+                                    // than at zero.
+                                    let base_info =
+                                        vk::BufferDeviceAddressInfo::default().buffer(buffer);
+                                    let base = unsafe {
+                                        vk_device.get_buffer_device_address(&base_info)
+                                    };
+                                    let destination = address.saturating_sub(base);
+                                    // The boxes were written by the host above into the staging
+                                    // buffer: this copy lands them where the build reads them.
+                                    vk_device.cmd_copy_buffer(
+                                        cmd,
+                                        staging,
+                                        buffer,
+                                        &[vk::BufferCopy::default()
+                                            .src_offset(0)
+                                            .dst_offset(destination)
+                                            .size(needed)],
+                                    );
+                                    // The copy's write must be visible to the build's read.
+                                    let host_barrier = vk::MemoryBarrier::default()
+                                        .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                                        .dst_access_mask(
+                                            vk::AccessFlags::ACCELERATION_STRUCTURE_READ_KHR
+                                                | vk::AccessFlags::SHADER_READ,
+                                        );
+                                    vk_device.cmd_pipeline_barrier(
+                                        cmd,
+                                        vk::PipelineStageFlags::TRANSFER,
+                                        vk::PipelineStageFlags::ACCELERATION_STRUCTURE_BUILD_KHR,
+                                        vk::DependencyFlags::empty(),
+                                        &[host_barrier],
+                                        &[],
+                                        &[],
+                                    );
+                                    acceleration.cmd_build_acceleration_structures(
+                                        cmd,
+                                        &[info],
+                                        &[&ranges[..]],
+                                    );
+                                    let barrier = vk::MemoryBarrier::default()
+                                        .src_access_mask(
+                                            vk::AccessFlags::ACCELERATION_STRUCTURE_WRITE_KHR,
+                                        )
+                                        .dst_access_mask(
+                                            vk::AccessFlags::ACCELERATION_STRUCTURE_READ_KHR
+                                                | vk::AccessFlags::SHADER_READ,
+                                        );
+                                    vk_device.cmd_pipeline_barrier(
+                                        cmd,
+                                        vk::PipelineStageFlags::ACCELERATION_STRUCTURE_BUILD_KHR,
+                                        vk::PipelineStageFlags::ACCELERATION_STRUCTURE_BUILD_KHR
+                                            | vk::PipelineStageFlags::COMPUTE_SHADER,
+                                        vk::DependencyFlags::empty(),
+                                        &[barrier],
+                                        &[],
+                                        &[],
+                                    );
+                                    vk_device.end_command_buffer(cmd).is_ok()
+                                }
+                                Err(_) => false,
+                            }
+                        };
+                        if built {
+                            if let Ok(fence) = unsafe { vk_device.create_fence(&fence_info, None) } {
+                                let submits = [vk::SubmitInfo::default()
+                                    .command_buffers(std::slice::from_ref(&cmd))];
+                                let queued = device.with_present_queue(|queue| {
+                                    // SAFETY: the queue is the runtime's, and its submission here
+                                    // runs in order with the runtime's on it.
+                                    unsafe { vk_device.queue_submit(queue, &submits, fence) }
+                                });
+                                if queued.is_ok() {
+                                    done = unsafe {
+                                        vk_device
+                                            .wait_for_fences(&[fence], true, u64::MAX)
+                                            .is_ok()
+                                    };
+                                }
+                                // The wrapper is traversed by a later submission: waiting the
+                                // device out settles every write of the build before it reads.
+                                unsafe {
+                                    let _ = vk_device.device_wait_idle();
+                                    vk_device.destroy_fence(fence, None);
+                                }
+                            }
+                        }
+                    }
+                }
+                // SAFETY: the fence waited the command buffer's end.
+                unsafe { vk_device.destroy_command_pool(pool, None) };
+            }
+            // SAFETY: the fence waited the build's end, so nothing reads the scratch.
+            unsafe {
+                vk_device.destroy_buffer(scratch, None);
+                vk_device.free_memory(scratch_memory, None);
+            }
+        }
+    }
+    // SAFETY: the fence waited the build's end, so nothing reads the boxes or the staging.
+    unsafe {
+        vk_device.destroy_buffer(buffer, None);
+        vk_device.free_memory(memory, None);
+        vk_device.unmap_memory(staging_memory);
+        vk_device.destroy_buffer(staging, None);
+        vk_device.free_memory(staging_memory, None);
+        if let Some((tri, tri_memory)) = triangle_hold {
+            vk_device.unmap_memory(tri_memory);
+            vk_device.destroy_buffer(tri, None);
+            vk_device.free_memory(tri_memory, None);
+        }
+    }
+    // RAYTRACING-HOST-EXPERIMENT: the wrapper a primitive structure is traversed through is built
+    // over it now, while the device is idle and the structure's bytes are its build's.
+    if done {
+        eprintln!(
+            "RT as addr: blas={} size={} target={:?}",
+            target.gpu_address(),
+            target.size(),
+            target.raw()
+        );
+        // DUMP-EXPERIMENT: the structure's own bytes, to see whether the build landed the boxes.
+        dump_structure(device, target.raw(), "blas");
+        // The wrapper's build took the structure's bounds as they stood before this one, so it
+        // is rebuilt here over what the build wrote.
+        target.drop_wrapper(device);
+        target.install_wrapper(device);
+        // The wrapper is the structure the shader traverses; it must hold an instance, so its
+        // dump is the same dump's own control.
+        if let Some(wrapper) = target.wrapper_handle() {
+            dump_structure(device, wrapper, "tlas");
+        }
+    }
+    {
+        let offsets = [0usize, 4, 8, 16, 20, 24];
+        let first: [f32; 6] = if boxes.len() >= 28 {
+            let mut v = [0f32; 6];
+            for (i, slot) in v.iter_mut().enumerate() {
+                let o = offsets[i];
+                *slot = f32::from_ne_bytes([
+                    boxes[o],
+                    boxes[o + 1],
+                    boxes[o + 2],
+                    boxes[o + 3],
+                ]);
+            }
+            v
+        } else {
+            [0f32; 6]
+        };
+        eprintln!("RT aabbs box0: {first:?}");
+    }
+    eprintln!(
+        "RT aabbs: count={} stride={} boxes_len={} target_size={} as_size={} scratch={} done={}",
+        count,
+        stride,
+        boxes.len(),
+        target.size,
+        sizes.acceleration_structure_size,
+        sizes.build_scratch_size,
+        done
+    );
     done
 }

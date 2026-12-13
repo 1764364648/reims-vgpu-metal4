@@ -141,6 +141,21 @@ pub struct AirAbi {
 }
 
 impl AirAbi {
+    /// This ABI with intersection function `name` as its one entry: what a dispatch specializes
+    /// such a function through, since `!air.intersection` names no entry of a pipeline
+    /// ([`EntryPoint::intersection`]). `None` when the ABI names no such function, or states none
+    /// a dispatch can call.
+    pub fn for_intersection(&self, module: &crate::ir::Module, name: &[u8]) -> Option<AirAbi> {
+        let f = self
+            .intersection_functions
+            .iter()
+            .find(|f| f.name.as_ref() == name)?;
+        let entry = EntryPoint::intersection(module, f)?;
+        let mut abi = self.clone();
+        abi.entries = vec![entry];
+        Some(abi)
+    }
+
     /// The layout `r` names.
     pub fn struct_info(&self, r: StructRef) -> Option<&StructInfo> {
         self.structs.get(r.0 as usize)
@@ -381,13 +396,21 @@ impl IntersectionFunction {
             IntersectionParam::PrimitiveId,
         ];
         // The five ids, and only them: the parameters after them are the function's own arguments,
-        // which a table binds rather than a dispatch passes.
-        let first: Vec<IntersectionParam> = self
-            .params_roles
-            .iter()
-            .copied()
-            .take(BOUNDING_BOX.len())
-            .collect();
+        // which a table binds rather than a dispatch passes. A module that tags none of the five
+        // still states the kind and the arity; the bounding-box order is fixed, so its signature
+        // is the canonical one.
+        let first: Vec<IntersectionParam> = if self.params_roles.is_empty()
+            && self.kind == IntersectionKind::BoundingBox
+            && self.params >= BOUNDING_BOX.len() as u32
+        {
+            BOUNDING_BOX.to_vec()
+        } else {
+            self.params_roles
+                .iter()
+                .copied()
+                .take(BOUNDING_BOX.len())
+                .collect()
+        };
         if first != BOUNDING_BOX {
             return None;
         }
@@ -441,6 +464,50 @@ pub struct EntryPoint {
 }
 
 impl EntryPoint {
+    /// The entry a dispatch builds for intersection function `f` of `module`: an entry of
+    /// `Stage::Intersection` whose parameters are the five ids its signature states, so a module
+    /// that exports only intersection functions has one function to canonicalize and lower.
+    ///
+    /// `None` when the module states no shape a dispatch can call: not a bounding-box
+    /// intersector ([`IntersectionFunction::layout`]), a function whose parameters disagree with
+    /// the ids its `!air.intersection` node states, or a function whose symbol the module lacks.
+    pub fn intersection(module: &crate::ir::Module, f: &IntersectionFunction) -> Option<EntryPoint> {
+        let layout = f.layout()?;
+        let func = module.func(f.func)?;
+        if func.params.len() != layout.params.len() {
+            return None;
+        }
+        let mut params = Vec::with_capacity(layout.params.len());
+        for (i, role) in layout.params.iter().enumerate() {
+            params.push(ParamBinding {
+                param: u32::try_from(i).ok()?,
+                role: ParamRole::IntersectionArgument(*role),
+                unused: false,
+                predicate: None,
+                // `!air.intersection` states the ids and their order, not the sizes a buffer
+                // argument's metadata states: nothing a dispatch passes has one.
+                ty: ArgTypeInfo {
+                    size: None,
+                    align: None,
+                    name: None,
+                },
+                name: None,
+            });
+        }
+        let name = module.symbols().get(func.name)?;
+        Some(EntryPoint {
+            func: f.func,
+            stage: Stage::Intersection,
+            params,
+            // An intersection function answers through its return value, which lowering models
+            // as the call's result, not as stage outputs.
+            outputs: Vec::new(),
+            name: DiagName::new(String::from_utf8_lossy(name).into_owned()),
+            user_annotation: None,
+            mismatched_component_counts: false,
+        })
+    }
+
     /// Whether the entry takes an indirect command buffer (`air.command_buffer`): as a parameter,
     /// or as a member of a buffer it takes, at any depth of the buffer's `air.struct_type_info`
     /// layouts `structs` (an argument buffer's `command_buffer` member). It is what the metadata
@@ -882,6 +949,9 @@ pub enum ParamRole {
     FunctionTable(ObjectArg),
     /// `air.intersection_function_table`.
     IntersectionTable(ObjectArg),
+    /// One intersection parameter of an intersection function (`air.origin` and its siblings):
+    /// the value a dispatch passes the call, not a binding of the pipeline's.
+    IntersectionArgument(IntersectionParam),
     /// `air.indirect_constant`: a plain value in an argument buffer.
     IndirectConstant {
         /// `air.location_index`: the member's own part of its `[[id(n)]]`.
@@ -1046,6 +1116,7 @@ impl ParamRole {
                 Some(AbiHandle::Interpolant)
             }
             ParamRole::Payload { .. }
+            | ParamRole::IntersectionArgument(_)
             | ParamRole::Buffer(_)
             | ParamRole::ArgumentBuffer(_)
             | ParamRole::Threadgroup(_)

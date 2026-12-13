@@ -535,6 +535,23 @@ public:
 	bool buildAccelerationStructureBoxes(RgfxObjId structure, RgfxObjId box_buffer, uint64_t offset,
 	                                    uint32_t count, uint32_t stride);
 
+	/// Builds `structure` over the curve segments of a
+	/// `MTLAccelerationStructureCurveGeometryDescriptor` (Metal 3.1): the `control_point_count`
+	/// control points of the buffer `control_points` from `control_point_offset` bytes in,
+	/// `control_point_stride` bytes apart and `control_point_components` floats each; the radii of
+	/// the buffer `radii` from `radius_offset` bytes in, `radius_stride` apart, one per control
+	/// point; and the `segment_count` segments' first control point indices of the buffer
+	/// `indices` from `index_offset` bytes in, `index_type` wide. `curve_basis`, `curve_type` and
+	/// `curve_end_caps` are Metal's own numbers, `segment_control_point_count` is 2, 3 or 4, and
+	/// `opaque` is the descriptor's. Answers whether the message went out.
+	bool buildAccelerationStructureCurves(
+	    RgfxObjId structure, RgfxObjId control_points, uint64_t control_point_offset,
+	    uint32_t control_point_count, uint32_t control_point_stride, uint32_t control_point_components,
+	    RgfxObjId radii, uint64_t radius_offset, uint32_t radius_stride, RgfxObjId indices,
+	    uint64_t index_offset, uint32_t index_type, uint32_t segment_count,
+	    uint32_t segment_control_point_count, uint32_t curve_basis, uint32_t curve_type,
+	    uint32_t curve_end_caps, uint32_t opaque);
+
 	/// Copies `structure`'s bytes into `destination` (both createAccelerationStructure's), as
 	/// `copyAccelerationStructure:toAccelerationStructure:` and its compacting form do. Answers
 	/// whether the message went out.
@@ -793,6 +810,13 @@ public:
 	/// (RGFX_FUNCTION_TABLE_OPAQUE, which no handle has): the host writes the reserved word no
 	/// handle has, which accepts a triangle's candidate as it stands.
 	bool setFunctionTableEntriesOpaque(RgfxObjId table, uint64_t first, uint64_t count);
+
+	/// The argument buffer table `table`'s intersection functions read at `index`, buffer `buffer`
+	/// (0 nil) from byte `offset`, through a FUNCTION_TABLE_SET_BUFFER message: the host binds it at
+	/// the synthetic slot the intersector calls read their own `[[buffer(index)]]` from.
+	/// RAYTRACING-HOST-EXPERIMENT.
+	bool setFunctionTableBuffer(RgfxObjId table, RgfxObjId buffer, uint64_t offset,
+	                            uint64_t index);
 
 	/// Sets `count` of table `table`'s entries from `first` to the handles `handles` names (0 a
 	/// nil entry) through FUNCTION_TABLE_SET messages, which the device does not answer and

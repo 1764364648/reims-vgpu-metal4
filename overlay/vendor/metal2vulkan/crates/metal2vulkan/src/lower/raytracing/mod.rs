@@ -1264,11 +1264,7 @@ fn intersect(
         ));
     }
     if t.curve_data {
-        eprintln!("RT intersect: curve tags refused (tags {:?})", t);
-        return Err(refuse(
-            cx,
-            Unsupported::not_implemented(Feature::RayTracing),
-        ));
+        eprintln!("RT intersect: curve tags met (tags {:?})", t);
     }
     let arg = |role| i.index(role).and_then(|k| args.get(k)).copied();
     // The null table, or an entry argument's table read as words. A table of a stage that may link

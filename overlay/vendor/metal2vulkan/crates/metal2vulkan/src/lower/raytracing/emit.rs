@@ -392,6 +392,12 @@ fn intersect(
     };
     // A multi-level intersector also carries out the hit and its instance's two ids.
     let levels = p.levels.is_some();
+    // RAYTRACING-HOST-EXPERIMENT: a curve intersector's committed hit states Metal's curve type
+    // and its segment parameter (`committed`).
+    let curve = matches!(
+        cx.intersector_kind,
+        crate::air::abi::IntersectionKind::Curve
+    );
     let (no, nought) = (bool_c(fb, false)?, u32c(fb, 0)?);
     let mut fault = None;
     let merged = fb.if_(
@@ -401,7 +407,8 @@ fn intersect(
             move |fb: &mut FunctionBuilder<'_>, fault: &mut Option<ResultField>| {
                 fb.ray_query_initialize(query, ray)?;
                 traverse(fb, query, table, call, &ids)?;
-                let (record, hit) = committed(fb, query, &fields, ccw, record_ty, fault)?;
+                let (record, hit) =
+                    committed(fb, query, curve, &fields, ccw, record_ty, fault)?;
                 let mut out = vec![record];
                 if levels {
                     let id = fb.ray_query_get(query, RayQueryValue::InstanceId, true)?;
@@ -610,6 +617,50 @@ struct CandidateCall {
     own: usize,
 }
 
+/// RAYTRACING-HOST-EXPERIMENT: the grid the host tessellates a curve segment with
+/// (`reims-vgpu-vulkan`'s `rt_platform::curve`): nine samples along the segment (eight rings of
+/// quads), six sides around its tube, two triangles a quad, in the order
+/// `((j, k), (j, k + 1), (j + 1, k))` then `((j, k + 1), (j + 1, k + 1), (j + 1, k))`. Those
+/// constants are the mapping a curve candidate's primitive and barycentrics read through.
+const CURVE_TRIANGLES_PER_SEGMENT: u32 = 2 * 6 * 8;
+const CURVE_SIDES: u32 = 6;
+const CURVE_RINGS: u32 = 8;
+
+/// The segment a curve candidate belongs to, and the fraction of its parameter the candidate's
+/// barycentrics name: what a curve intersector's `[[primitive_id]]` and `[[curve_parameter]]` are
+/// handed, and what a hit's record states. Metal computes both from the analytic curve; here they
+/// are the tessellation's, which is what the traversal measured (RAYTRACING-HOST-EXPERIMENT).
+fn curve_candidate(
+    fb: &mut FunctionBuilder<'_>,
+    query: SValue,
+    committed: bool,
+) -> BResult<(SValue, SValue)> {
+    let prim = fb.ray_query_get(query, RayQueryValue::PrimitiveIndex, committed)?;
+    let per = u32c(fb, CURVE_TRIANGLES_PER_SEGMENT)?;
+    let segment = fb.binary(BinOp::UDiv, prim, per)?;
+    let whole = fb.binary(BinOp::IMul, segment, per)?;
+    let remainder = fb.binary(BinOp::ISub, prim, whole)?;
+    let one = u32c(fb, 1)?;
+    let quad = fb.binary(BinOp::ShiftRightLogical, remainder, one)?;
+    let sides = u32c(fb, CURVE_SIDES)?;
+    let ring = fb.binary(BinOp::UDiv, quad, sides)?;
+    let half = fb.binary(BinOp::BitwiseAnd, remainder, one)?;
+    let bary = fb.ray_query_get(query, RayQueryValue::Barycentrics, committed)?;
+    let x = fb.composite_extract(bary, &[0])?;
+    let y = fb.composite_extract(bary, &[1])?;
+    // The first triangle's third vertex is its quad's second sample, its weight the `y`
+    // barycentric; the second's second and third carry it as `x + y`.
+    let sum = fb.binary(BinOp::FAdd, x, y)?;
+    let yes = is(fb, half, 0)?;
+    let first = fb.select(yes, y, sum)?;
+    let f32_ = fb.module().ty(SType::Float { width: 32 })?;
+    let ringf = fb.convert(ConvOp::ConvertUToF, ring, f32_)?;
+    let ahead = fb.binary(BinOp::FAdd, ringf, first)?;
+    let rings = f32c(fb, (CURVE_RINGS as f32).to_bits())?;
+    let t = fb.binary(BinOp::FDiv, ahead, rings)?;
+    Ok((segment, t))
+}
+
 /// Proceed until traversal completes, committing every triangle candidate the table accepts
 /// (every one through the null table, `table` `None`), and reporting a hit at every bounding-box
 /// candidate the intersector accepts (`call`, `None` when the pipeline binds none).
@@ -696,7 +747,53 @@ fn traverse(
                     // A triangle intersector is called at triangle candidates alone; a box
                     // intersector at box candidates, and at the triangle candidate a hull-built
                     // box appears as under `REIMS_BOX_AS_HULLS`.
-                    if !matches!(c.kind, crate::air::abi::IntersectionKind::Triangle) {
+                    // A curve intersector is called at triangle candidates alone: every triangle
+                    // the host builds a curve segment as is that segment's (the grid
+                    // `curve_candidate` reads). Its parameters are the ones its signature states,
+                    // from that grid, then its own arguments; its answer is `bool` alone, so
+                    // accepting commits the candidate the query measured
+                    // (RAYTRACING-HOST-EXPERIMENT).
+                    if matches!(c.kind, crate::air::abi::IntersectionKind::Curve) {
+                        fb.if_(
+                            ctx,
+                            triangle,
+                            Box::new(move |fb: &mut FunctionBuilder<'_>, inner: &mut ()| {
+                                let (segment, t) = curve_candidate(fb, query, false)?;
+                                let geom =
+                                    fb.ray_query_get(query, RayQueryValue::GeometryIndex, false)?;
+                                let mut args = Vec::with_capacity(ids.len() + 1);
+                                for p in ids {
+                                    args.push(match p {
+                                        crate::air::abi::IntersectionParam::PrimitiveId => segment,
+                                        crate::air::abi::IntersectionParam::GeometryId => geom,
+                                        crate::air::abi::IntersectionParam::CurveParameter => t,
+                                        _ => segment,
+                                    });
+                                }
+                                for _ in 0..c.own {
+                                    args.push(address);
+                                }
+                                let Some(answer) = fb.call(c.func, &args)? else {
+                                    return Err(crate::spirv::error::BuildError::Dangling(
+                                        crate::spirv::error::Dangling::Value(SValue::new(
+                                            u32::MAX,
+                                        )),
+                                    ));
+                                };
+                                fb.if_(
+                                    inner,
+                                    answer,
+                                    Box::new(move |fb: &mut FunctionBuilder<'_>, _: &mut ()| {
+                                        fb.ray_query_confirm(query)?;
+                                        Ok(ArmEnd::FallThrough(Vec::new()))
+                                    }),
+                                    None,
+                                )?;
+                                Ok(ArmEnd::FallThrough(Vec::new()))
+                            }),
+                            None,
+                        )?;
+                    } else if !matches!(c.kind, crate::air::abi::IntersectionKind::Triangle) {
                         let reached = fb.binary(BinOp::LogicalOr, triangle, boxed)?;
                         fb.if_(
                             ctx,
@@ -828,6 +925,9 @@ fn traverse(
 fn committed(
     fb: &mut FunctionBuilder<'_>,
     query: SValue,
+    // RAYTRACING-HOST-EXPERIMENT: whether the entry's intersector accepts curve candidates, whose
+    // committed hit states Metal's curve type and the parameter along its segment.
+    curve: bool,
     fields: &[(ResultField, TypeId)],
     ccw: SValue,
     record_ty: TypeId,
@@ -840,20 +940,37 @@ fn committed(
     for (f, member) in fields {
         let x = match f {
             ResultField::Type => {
+                // Metal's `intersection_type`: a committed triangle or box reads as it is, and a
+                // curve hit (the host builds every curve segment as triangles) as `curve`. A miss
+                // reads `none` in either case, so the committed type decides it.
                 let k = get(fb, RayQueryValue::Type)?;
+                let k = if curve {
+                    let none = u32c(fb, 0)?;
+                    let curve_ty = u32c(fb, 3)?;
+                    let committed = fb.binary(BinOp::INotEqual, k, none)?;
+                    fb.select(committed, curve_ty, none)?
+                } else {
+                    k
+                };
                 kind = Some(k);
                 k
             }
             ResultField::Distance => get(fb, RayQueryValue::T)?,
             // A hit committed from the hulls' slot reports the box it stands for, not the hull
-            // triangle: twelve triangles to a box.
+            // triangle: twelve triangles to a box. A curve hit reports its segment: every segment
+            // is `CURVE_TRIANGLES_PER_SEGMENT` triangles of the host's tessellation.
             ResultField::PrimitiveId => {
                 let index = get(fb, RayQueryValue::PrimitiveIndex)?;
-                let slot = get(fb, RayQueryValue::GeometryIndex)?;
-                let hull = is(fb, slot, 1)?;
-                let twelve = u32c(fb, 12)?;
-                let divided = fb.binary(BinOp::UDiv, index, twelve)?;
-                fb.select(hull, divided, index)?
+                if curve {
+                    let per = u32c(fb, CURVE_TRIANGLES_PER_SEGMENT)?;
+                    fb.binary(BinOp::UDiv, index, per)?
+                } else {
+                    let slot = get(fb, RayQueryValue::GeometryIndex)?;
+                    let hull = is(fb, slot, 1)?;
+                    let twelve = u32c(fb, 12)?;
+                    let divided = fb.binary(BinOp::UDiv, index, twelve)?;
+                    fb.select(hull, divided, index)?
+                }
             }
             ResultField::GeometryId => get(fb, RayQueryValue::GeometryIndex)?,
             ResultField::InstanceId => get(fb, RayQueryValue::InstanceId)?,
@@ -889,6 +1006,10 @@ fn committed(
                 })?;
                 fb.module().const_value(one)?
             }
+            // RAYTRACING-HOST-EXPERIMENT: a curve hit states its parameter along the segment, read
+            // off the tessellation the traversal measured; every other record's is the fault it
+            // was. The primitive-data pointer no Vulkan structure holds stays a fault.
+            ResultField::CurveParameter if curve => curve_candidate(fb, query, true)?.1,
             ResultField::PrimitiveData | ResultField::CurveParameter => {
                 *fault = Some(*f);
                 let zero = fb.module().constant(Constant::Null { ty: record_ty })?;

@@ -107,11 +107,12 @@ use reims_vgpu_graphics::region::Region;
 // RAYTRACING-HOST-EXPERIMENT: the acceleration structures' two ops (revert: delete this line).
 use reims_vgpu_graphics::ops::render::{
     RgfxOpAccelerationStructureBuild, RgfxOpAccelerationStructureBuildBoxes,
-    RgfxOpAccelerationStructureBuildInstances,
+    RgfxOpAccelerationStructureBuildCurves, RgfxOpAccelerationStructureBuildInstances,
     RgfxOpAccelerationStructureCopy, RgfxOpAccelerationStructureCreate,
 };
 use reims_vgpu_graphics::wire::{
     RGFX_CMD_ACCELERATION_STRUCTURE_BUILD, RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_BOXES,
+    RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_CURVES,
     RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_INSTANCES,
     RGFX_CMD_ACCELERATION_STRUCTURE_COPY, RGFX_CMD_ACCELERATION_STRUCTURE_CREATE,
     RGFX_CMD_BUFFER_AT_OFFSET, RGFX_CMD_BUFFER_CREATE, RGFX_CMD_BUFFER_DID_MODIFY_RANGE,
@@ -173,7 +174,7 @@ use reims_vgpu_vulkan::core::memory::map::MemoryMap;
 use reims_vgpu_vulkan::core::platform::command::{
     CommandBuffer as _, CommandQueue as _, WorkNames,
 };
-use reims_vgpu_vulkan::core::platform::device::{GpuDevice, NoCopyDeallocator};
+use reims_vgpu_vulkan::core::platform::device::{CurveBuild, GpuDevice, NoCopyDeallocator};
 use reims_vgpu_vulkan::core::platform::event::{EventRef, SharedEvent};
 use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, MonoTime};
 use reims_vgpu_vulkan::core::platform::resource::{
@@ -5733,6 +5734,100 @@ impl<P: Platform> GraphicsDecoder<P> {
                     m.box_stride,
                     length,
                     built
+                );
+                if !built {
+                    return Ok(Err(DecodeError::Refused));
+                }
+                Ok(Ok(()))
+            }
+            RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_CURVES => {
+                let Some(m) = read::<RgfxOpAccelerationStructureBuildCurves>(message) else {
+                    return Ok(Err(DecodeError::Malformed));
+                };
+                let Some(ObjHandle::AccelerationStructure(structure)) = self.named(m.as_obj_id)
+                else {
+                    return Ok(Err(DecodeError::Malformed));
+                };
+                let Some(ObjHandle::Buffer(points)) = self.named(m.control_point_buffer_obj_id)
+                else {
+                    return Ok(Err(DecodeError::Malformed));
+                };
+                let Some(ObjHandle::Buffer(radii)) = self.named(m.radius_buffer_obj_id) else {
+                    return Ok(Err(DecodeError::Malformed));
+                };
+                let Some(ObjHandle::Buffer(indices)) = self.named(m.index_buffer_obj_id) else {
+                    return Ok(Err(DecodeError::Malformed));
+                };
+                // RAYTRACING-HOST-EXPERIMENT: the segments' bytes are each buffer's mapping as it
+                // stands when the build lands, as the boxes' are; the ranges are the ones the
+                // descriptor's own layout names, and a range past its buffer refuses the build
+                // rather than reading outside the mapping.
+                let components = u64::from(m.control_point_components.max(3));
+                let point_stride = u64::from(m.control_point_stride.max((components * 4) as u32));
+                let point_entry = components * 4;
+                let points_len = if m.control_point_count == 0 {
+                    0
+                } else {
+                    point_stride * u64::from(m.control_point_count - 1) + point_entry
+                };
+                let radius_stride = u64::from(m.radius_stride.max(4));
+                let radii_len = if m.control_point_count == 0 {
+                    0
+                } else {
+                    radius_stride * u64::from(m.control_point_count - 1) + 4
+                };
+                let index_width = if m.index_type == 0 { 2 } else { 4 };
+                let indices_len = u64::from(m.segment_count) * index_width;
+                if points_len == 0 || radii_len == 0 || indices_len == 0 {
+                    return Ok(Err(DecodeError::Malformed));
+                }
+                if m.control_point_offset + points_len > points.length()
+                    || m.radius_offset + radii_len > radii.length()
+                    || m.index_offset + indices_len > indices.length()
+                {
+                    return Ok(Err(DecodeError::Malformed));
+                }
+                let (points_contents, radii_contents, indices_contents) =
+                    (points.contents(), radii.contents(), indices.contents());
+                if points_contents.is_null() || radii_contents.is_null() || indices_contents.is_null()
+                {
+                    return Ok(Err(DecodeError::Refused));
+                }
+                // SAFETY: each mapping outlives the build call, and each range lies in its buffer
+                // (checked above).
+                let (points_bytes, radii_bytes, indices_bytes) = unsafe {
+                    (
+                        std::slice::from_raw_parts(
+                            points_contents.as_ptr::<u8>().add(m.control_point_offset as usize),
+                            points_len as usize,
+                        ),
+                        std::slice::from_raw_parts(
+                            radii_contents.as_ptr::<u8>().add(m.radius_offset as usize),
+                            radii_len as usize,
+                        ),
+                        std::slice::from_raw_parts(
+                            indices_contents.as_ptr::<u8>().add(m.index_offset as usize),
+                            indices_len as usize,
+                        ),
+                    )
+                };
+                let built = device.build_acceleration_structure_curves(
+                    structure,
+                    &CurveBuild {
+                        control_points: points_bytes,
+                        radii: radii_bytes,
+                        indices: indices_bytes,
+                        control_point_count: m.control_point_count,
+                        control_point_stride: point_stride as u32,
+                        control_point_components: m.control_point_components,
+                        radius_stride: radius_stride as u32,
+                        segment_count: m.segment_count,
+                        segment_control_point_count: m.segment_control_point_count,
+                        index_type: m.index_type,
+                        basis: m.curve_basis,
+                        curve_type: m.curve_type,
+                        end_caps: m.curve_end_caps,
+                    },
                 );
                 if !built {
                     return Ok(Err(DecodeError::Refused));

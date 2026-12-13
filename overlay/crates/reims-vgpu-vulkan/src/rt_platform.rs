@@ -46,6 +46,9 @@ pub mod buffer;
 pub mod command;
 pub mod compute;
 pub mod copied;
+// RAYTRACING-HOST-EXPERIMENT: Metal 3.1's curve primitives, as the tube a build cuts into
+// triangles (Vulkan has no curve geometry).
+pub mod curve;
 #[cfg(windows)]
 pub mod d3d11_surface;
 pub mod descriptor;

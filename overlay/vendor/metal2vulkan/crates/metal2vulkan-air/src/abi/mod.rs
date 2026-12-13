@@ -332,6 +332,11 @@ pub enum IntersectionParam {
     /// `air.barycentric_coord` (`[[barycentric_coord]]`): the triangle candidate's barycentric
     /// coordinates, `float2`.
     Barycentric,
+    /// `air.curve_parameter` (`[[curve_parameter]]`): the curve candidate's parameter along its
+    /// segment, `float`, the value Metal has already placed the candidate at — the curve
+    /// intersector accepts or rejects that position, it does not state a distance
+    /// (RAYTRACING-HOST-EXPERIMENT).
+    CurveParameter,
 }
 
 /// The result an intersection function answers, as the fields its return type names
@@ -413,6 +418,17 @@ impl IntersectionFunction {
             IntersectionParam::GeometryId,
             IntersectionParam::Barycentric,
         ];
+        /// The curve signature's ids, in the order Apple states them
+        /// (`[[intersection(curve, curve_data)]]`): the candidate's segment index, the geometry it
+        /// came from and its parameter along that segment. A function may state fewer of them, as a
+        /// subsequence of this order, and it answers `bool` (accept) alone: Metal has already
+        /// placed the candidate, so the function states no distance
+        /// (RAYTRACING-HOST-EXPERIMENT).
+        const CURVE: [IntersectionParam; 3] = [
+            IntersectionParam::PrimitiveId,
+            IntersectionParam::GeometryId,
+            IntersectionParam::CurveParameter,
+        ];
         match self.kind {
             IntersectionKind::BoundingBox => {
                 let first: Vec<IntersectionParam> = if self.params_roles.is_empty()
@@ -459,7 +475,29 @@ impl IntersectionFunction {
                     result: self.result,
                 })
             }
-            IntersectionKind::Curve | IntersectionKind::Unknown => None,
+            // The curve signature reads as the triangle's: the ids the module states, in Apple's
+            // order, a subsequence of them, and an answer of `bool` alone.
+            IntersectionKind::Curve => {
+                let stated = &self.params_roles;
+                if stated.is_empty() || stated.len() > CURVE.len() || self.params < stated.len() as u32 {
+                    return None;
+                }
+                let mut next = 0usize;
+                for p in stated {
+                    match CURVE[next..].iter().position(|q| *q == *p) {
+                        Some(at) => next += at + 1,
+                        None => return None,
+                    }
+                }
+                if !self.result.accept || self.result.distance {
+                    return None;
+                }
+                Some(IntersectionLayout {
+                    params: stated.clone(),
+                    result: self.result,
+                })
+            }
+            IntersectionKind::Unknown => None,
         }
     }
 }

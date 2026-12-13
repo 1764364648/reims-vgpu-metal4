@@ -12,8 +12,9 @@
 //! The policy is deliberately narrow, and each limit is a Metal shape this translator does not
 //! translate yet:
 //!
-//! * the function must accept bounding-box or triangle candidates ([`IntersectionKind`]): a curve
-//!   intersector needs the curve's control points, which an opaque AABB candidate does not carry;
+//! * the function must accept bounding-box, triangle or curve candidates ([`IntersectionKind`]);
+//!   a curve intersector is called on the tessellated triangles the host builds for the curve, and
+//!   its segment parameter is the traversal's own measurement of the candidate;
 //! * its type must be a signature a dispatch can call ([`IntersectionFunction::layout`]): the five
 //!   bounding-box ids, or the triangle ids its parameters tag, before the function's own
 //!   `[[buffer(n)]]` arguments (which a table binds, `setBuffer:offset:atIndex:`);
@@ -71,7 +72,7 @@ pub fn plan(functions: &[IntersectionFunction], links: &[Link]) -> Option<Target
         );
         if !matches!(
             function.kind,
-            IntersectionKind::BoundingBox | IntersectionKind::Triangle
+            IntersectionKind::BoundingBox | IntersectionKind::Triangle | IntersectionKind::Curve
         ) {
             continue;
         }
@@ -137,12 +138,30 @@ mod tests {
         );
     }
 
-    /// A curve intersector is not chosen: an opaque AABB candidate carries no control points.
+    /// A curve intersector is chosen, like a triangle one: its signature is the ids its parameters
+    /// tag, and the segment parameter comes from the tessellated candidate the traversal measured.
     #[test]
-    fn skips_a_curve_intersector() {
-        let functions = [function("curve_isect", 3, IntersectionKind::Curve, 5)];
+    fn chooses_the_curve_intersector() {
+        use crate::abi::{IntersectionParam, IntersectionResult};
+        let mut decl = function("curve_isect", 3, IntersectionKind::Curve, 3);
+        decl.params_roles = vec![
+            IntersectionParam::PrimitiveId,
+            IntersectionParam::CurveParameter,
+        ];
+        decl.result = IntersectionResult {
+            accept: true,
+            distance: false,
+        };
+        let functions = [decl.clone()];
         let links = [link("curve_isect", 7, 9)];
-        assert_eq!(plan(&functions, &links), None);
+        assert_eq!(
+            plan(&functions, &links),
+            Some(Target {
+                word: 7,
+                def: FuncId::new(9),
+                function: decl,
+            })
+        );
     }
 
     /// An intersector that takes a buffer of its own is chosen: the ids come first, so the rest of

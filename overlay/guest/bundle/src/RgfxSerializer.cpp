@@ -503,6 +503,41 @@ bool RgfxSerializer::buildAccelerationStructureBoxes(RgfxObjId structure, RgfxOb
 	return posted;
 }
 
+// RAYTRACING-HOST-EXPERIMENT: one curve build, as the boxes' above: Metal 3.1's curve segments,
+// whose control points, radii and segment indices the record names, and which the host builds
+// Vulkan's triangles over (the tube each segment is cut into).
+bool RgfxSerializer::buildAccelerationStructureCurves(
+    RgfxObjId structure, RgfxObjId control_points, uint64_t control_point_offset,
+    uint32_t control_point_count, uint32_t control_point_stride, uint32_t control_point_components,
+    RgfxObjId radii, uint64_t radius_offset, uint32_t radius_stride, RgfxObjId indices,
+    uint64_t index_offset, uint32_t index_type, uint32_t segment_count,
+    uint32_t segment_control_point_count, uint32_t curve_basis, uint32_t curve_type,
+    uint32_t curve_end_caps, uint32_t opaque)
+{
+	RgfxOpAccelerationStructureBuildCurves msg = {};
+	msg.as_obj_id = structure;
+	msg.control_point_buffer_obj_id = control_points;
+	msg.control_point_offset = control_point_offset;
+	msg.control_point_count = control_point_count;
+	msg.control_point_stride = control_point_stride;
+	msg.control_point_components = control_point_components;
+	msg.radius_buffer_obj_id = radii;
+	msg.radius_offset = radius_offset;
+	msg.radius_stride = radius_stride;
+	msg.index_buffer_obj_id = indices;
+	msg.index_offset = index_offset;
+	msg.index_type = index_type;
+	msg.segment_count = segment_count;
+	msg.segment_control_point_count = segment_control_point_count;
+	msg.curve_basis = curve_basis;
+	msg.curve_type = curve_type;
+	msg.curve_end_caps = curve_end_caps;
+	msg.opaque = opaque;
+	msg.reserved = 0;
+	return m_control.tryPost(RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_CURVES, &msg, sizeof(msg),
+	                         nullptr);
+}
+
 // RAYTRACING-HOST-EXPERIMENT: one copy command, as the build's, on the queue the host waits for.
 bool RgfxSerializer::copyAccelerationStructure(RgfxObjId structure, RgfxObjId destination)
 {
@@ -2113,6 +2148,22 @@ bool RgfxSerializer::setFunctionTableEntriesOpaque(RgfxObjId table, uint64_t fir
 		done += n;
 	} while (done < count);
 	return true;
+}
+
+// The argument buffer a table's intersection functions read: one FUNCTION_TABLE_SET_BUFFER
+// record, which the host binds at the slot the function's own `[[buffer(index)]]` reads
+// (RAYTRACING-HOST-EXPERIMENT).
+bool RgfxSerializer::setFunctionTableBuffer(RgfxObjId table, RgfxObjId buffer, uint64_t offset,
+                                            uint64_t index)
+{
+	if (!m_functionPointers)
+		return false;
+	RgfxFunctionTableSetBuffer msg = {};
+	msg.obj_id = table;
+	msg.buffer_obj_id = buffer;
+	msg.offset = offset;
+	msg.index = index;
+	return postWrite(table, RGFX_CMD_FUNCTION_TABLE_SET_BUFFER, &msg, sizeof(msg));
 }
 
 RgfxCreated RgfxSerializer::createEvent()

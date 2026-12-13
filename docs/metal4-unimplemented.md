@@ -649,5 +649,47 @@ triisect           OUT_ISECT_COUNT 2.0 OUT_BARY 0.25/0.25 七条断言全 OK    
 fragrt             SUPPORTS_RAYTRACING_FROM_RENDER 1  PIXEL R=1 G=255                 RESULT PASS
 ```
 
-**5）还欠什么。** `IntersectionKind::Curve` 仍未建模（成本最高）；对象级表语义、`function_pointers_from_render` 等四项仍关着；渲染侧只探了「片元发射线 + 三角形结构」，没探片元侧 intersection function table（客人接口存在但未跑）。
+**5）还欠什么。** 对象级表语义、`function_pointers_from_render` 等四项仍关着；渲染侧只探了「片元发射线 + 三角形结构」，没探片元侧 intersection function table（客人接口存在但未跑）。`IntersectionKind::Curve` 已在 8.13 补上。
+
+### 8.13 第五项收口：曲线图元 + 曲线 intersector（2026-12-13）
+
+Metal 3.1 的曲线有两个独立缺口：**几何**（`MTLAccelerationStructureCurveGeometryDescriptor` 进 BLAS）和 **intersector**（`[[intersection(curve, curve_data)]]`）。两个都做完才算真通，只做几何等于曲线只能被默认三角形 intersector 打到。
+
+**1）官方口径先读准。** 描述符字段是 `controlPointBuffer(+Offset)`、`controlPointCount`、`controlPointFormat`（Float3=30、Float=28、Float4=31）、`controlPointStride`（0 为紧凑）、`radiusBuffer(+Offset)`、`radiusFormat`、`radiusStride`（0 为 4）、`indexBuffer(+Offset)`、`indexType`、`segmentCount`、`segmentControlPointCount`（2/3/4）、`curveType`（Round=0/Flat=1）、`curveBasis`（BSpline=0/CatmullRom=1/Linear=2/Bezier=3）、`curveEndCaps`（None=0/Disk=1/Sphere=2）。曲线 intersector 的签名只有 `accept_intersection`（**没有 distance**），输入多一个 `curve_parameter`（float，由 Metal 算好交给函数），`intersection_type::curve` 的值是 **3**（none 0 / triangle 1 / box 2）。
+
+**2）客人侧：SDK 太老，按名字取类。** 客人头文件里 `MTLCurveBasis`、`MTLCurveGeometryDescriptor` 零命中，所以描述符必须 `NSClassFromString(@"MTLAccelerationStructureCurveGeometryDescriptor")` + KVC 填字段；编码器按 `respondsToSelector:@selector(controlPointBuffer)` 认出曲线 geometry。新增 `RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_CURVES 0x224`（7 个 u64 + 11 个 u32 + 一个显式 `reserved`，共 112 字节，否则 `IntoBytes` 因尾部 44 字节的 8 字节对齐填充报 E0277）。`RgfxMetalDevice+Queries.mm::rgfxASTriangles` 里补了 `segmentCount * 256` 计账——不补的话曲线描述符按 0 三角形只给一页 4096 字节，宿主细分放不下（表现为 `CURVE sizes=4198400` 的兜底值）。
+
+**3）宿主侧：曲线镶嵌成管状三角网格。** 新增 `rt_platform/curve.rs`：`SAMPLES=9`、`SIDES=6`，每段 96 个三角形，Linear/Bezier(3,4)/CatmullRom(4)/uniform BSpline(3,4) 权重，半径用同一组基函数插值，数值微分求切线后取正交框，输出**三角形逐顶点展开**（triangle soup，顶点数 = 3×三角形数）。这里踩过一个真 bug：最初只输出每环 54 个顶点却声明 96×3=288 个顶点，未索引的 Vulkan 三角形几何只覆盖前 54 个、其余为零，射线直接打空（`OUT_HIT=0`）；改 triangle soup 后 `OUT_DIST=1.7500`。
+
+**4）曲线 intersector：ABI 建模 + 候选处调用 + 三处上游拒绝要放开。**
+- `abi/mod.rs`：`IntersectionParam::CurveParameter`；`layout()` 新增 `CURVE = [PrimitiveId, GeometryId, CurveParameter]`，规则同三角形（按严格递增子序列建模，结果 `accept && !distance`）；`abi/module.rs::intersection_signature` 认 `air.curve_parameter`。
+- `lower/emit.rs::emit_intersection_function`：`CurveParameter => f32t`。
+- `lower/raytracing/emit.rs`：`curve_candidate()` 把候选三角换成 `(segment, t)`——`seg = prim/96`、`rem = prim%96`、`quad = rem>>1`、`ring = quad/6`、`half = rem&1`、`f = half==0 ? bary.y : bary.x+bary.y`、`t = (ring+f)/8`；`traverse` 新增 curve 分支（只在三角形候选上调用，按签名顺序传 seg/geom/t，按 `intersector_own` 补 fat pointer，`bool` 接受则 `ray_query_confirm`）。
+- 上游有两处**明确写着「曲线不支持」**，都必须改成支持，否则编不过：`lower/raytracing/mod.rs` 里 `if t.curve_data { return Err(...) }` 的整段拒绝；`canon/intersector.rs::plan` 里 `matches!(kind, BoundingBox | Triangle)` 的过滤（曲线 intersector 因此不会被选中，`chosen=false`）。这两处不改，报错分别是 `curve tags refused` 和 `Internal(Invariant)`。
+
+**5）两个真 bug（都靠探针才抓出来）。**
+- `committed()` 里 Type 原本对 curve 无脑写常量 3，导致**未命中**也报 `type=3`、拒绝路径看起来没生效；改成「查询真committed（非 0）才写 3，否则 0」。
+- `committed()` 里 PrimitiveId 原本直接返回 Vulkan 的三角形号（47），而 Metal 的曲线命中要的是**段号**（0）；改成 curve 时除以 96。
+- 还有一个隐蔽的：调用点读候选用 `ray_query_get(..., true)`（committed 语义），候选阶段读到的是 0，于是 intersector 收到的 `curve_parameter` 恒为 0；三角形分支用的是 `false`，照抄过来就好了。修后 intersector 收到的段参数是 0.5。
+
+**6）真机证据（exe 257,728,512 字节，客人 bundle 2,495,872 字节）。**
+- `curvebuild.m`（几何）：`CURVE sizes=20480`、`RGXCURVE posted=1 segments=1 points=2 components=3 basis=2`、`OUT_HIT=1.0 OUT_DIST=1.7500 OUT_PRIM=47.0`、`CURVE_BUILD PASS`。宿主日志 `RT curves: segments=1 basis=2 points=2 tris=96 bytes=648`。
+- `curveisect.m`（intersector）：一条 Linear 曲线（两控制点 `(0,0,0)-(1,0,0)`、半径 0.25、uint16 索引），`intersector<curve_data>` 从 `(0.5,-2,0)` 打 `+y`；intersector 自身 `[[intersection(curve, curve_data)]]` 收 `primitive_id`/`curve_parameter` + 自有 `[[buffer(0)]]`，按 `tparam >= ctl[0]` 接受：
+
+```
+OUT_DISTANCE 1.750000   OUT_PRIMITIVE_ID 0.0   OUT_TYPE 3.0   OUT_CURVE_PARAM 0.500000
+OUT_REJECT_DISTANCE 0.0 OUT_REJECT_TYPE 0.0   （第二次把阈值抬到 2.0 后正确拒绝）
+OUT_ISECT_SEGMENT 0.0   OUT_ISECT_COUNT 3.0   OUT_ISECT_PARAM 0.500000
+CURVE_HIT / CURVE_DISTANCE / CURVE_SEGMENT_ID / CURVE_PARAMETER_DELIVERED /
+INTERSECTOR_RAN / INTERSECTOR_SAW_SEGMENT / INTERSECTOR_SAW_PARAMETER /
+INTERSECTOR_REFUSAL_HONOURED 全 OK        RESULT: PASS (0 failures)
+```
+
+同 exe 全量回归：`boxone -DSIDED=1`（1.0/2.0）、`boxone -DSIDED=0`（0.0/0.0）、`boxbuf`（3.0/7.0）、`triisect`（D=2.0、prim=0、type=1、bary 0.25/0.25、count 2.0）、`fragrt`（`FROM_RENDER 1`、PIXEL R=1 G=255）、`curvebuild`（1.75/47）全部 `RESULT: PASS`。
+
+**7）口径要说清，不许当成解析解。**
+- 距离与段参数都是**镶嵌精度**（9 采样 × 6 边、线性管面），不是曲线的解析精确值；想让误差更小就加采样，代价是三角形数。
+- `type` 恒写 3 的成立前提是「当前客人一次只建一个曲线几何」；混合三角形 + 曲线同 BLAS 不支援。
+- 未实现：`curveType=Flat`（一律按圆管）、`curveEndCaps != None`、以及曲线图元的 `[[primitive_id]]` 之外的几何级语义（多几何时 Type/段号的映射需要按 geometry_id 分派）。
+
 

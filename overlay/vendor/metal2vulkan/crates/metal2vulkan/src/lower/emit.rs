@@ -1993,6 +1993,9 @@ fn emit_intersection_function(
                     IntersectionParam::MinDistance | IntersectionParam::MaxDistance => f32t,
                     IntersectionParam::PrimitiveId | IntersectionParam::GeometryId => u32t,
                     IntersectionParam::Barycentric => vec2f,
+                    // RAYTRACING-HOST-EXPERIMENT: a curve candidate's parameter along its
+                    // segment, `float` (Metal 3.1).
+                    IntersectionParam::CurveParameter => f32t,
                 }),
                 ParamRole::IntersectorArgument { .. } => own += 1,
                 _ => {

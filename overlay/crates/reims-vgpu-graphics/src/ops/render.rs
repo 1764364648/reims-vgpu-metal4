@@ -488,6 +488,56 @@ pub struct RgfxOpAccelerationStructureBuildBoxes {
     pub box_stride: u32,
 }
 
+/// Op `ACCELERATION_STRUCTURE_BUILD_CURVES`: the curve segments a bottom level structure is built
+/// over, as `MTLAccelerationStructureCurveGeometryDescriptor` names them (`RAYTRACING-HOST-EXPERIMENT`).
+#[repr(C)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
+pub struct RgfxOpAccelerationStructureBuildCurves {
+    /// [`RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_CURVES`](crate::wire::RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_CURVES).
+    pub header: crate::wire::RgfxMsgHeader,
+    /// The structure's object id.
+    pub as_obj_id: u64,
+    /// The buffer holding the control points.
+    pub control_point_buffer_obj_id: u64,
+    /// The byte offset of the first control point in that buffer.
+    pub control_point_offset: u64,
+    /// The buffer holding the radii, one per control point.
+    pub radius_buffer_obj_id: u64,
+    /// The byte offset of the first radius in that buffer.
+    pub radius_offset: u64,
+    /// The buffer holding the segments' first control point indices.
+    pub index_buffer_obj_id: u64,
+    /// The byte offset of the first index in that buffer.
+    pub index_offset: u64,
+    /// How many curve segments there are.
+    pub segment_count: u32,
+    /// How many control points each segment is defined by: 2, 3 or 4.
+    pub segment_control_point_count: u32,
+    /// How many control points the control point buffer holds.
+    pub control_point_count: u32,
+    /// The bytes between control points.
+    pub control_point_stride: u32,
+    /// How many floats a control point is: 3 or 4.
+    pub control_point_components: u32,
+    /// The bytes between radii.
+    pub radius_stride: u32,
+    /// Metal's `MTLIndexType`: 0 `UInt16`, 1 `UInt32`.
+    pub index_type: u32,
+    /// Metal's `MTLCurveBasis`: 0 B-spline, 1 Catmull-Rom, 2 linear, 3 Bézier.
+    pub curve_basis: u32,
+    /// Metal's `MTLCurveType`: 0 round, 1 flat.
+    pub curve_type: u32,
+    /// Metal's `MTLCurveEndCaps`: 0 none, 1 disk, 2 sphere.
+    pub curve_end_caps: u32,
+    /// The descriptor's `opaque`: 1 lets the traversal answer hits itself.
+    pub opaque: u32,
+    /// Zero: keeps the record's `u32` tail a whole number of eight-byte words, so the C and Rust
+    /// layouts agree with no implicit padding.
+    pub reserved: u32,
+}
+
 // The resource-kind tags are shared across the encoder groups (defined once in the parent
 // module) so the guest-facing ABI has a single numbering.
 pub use super::{

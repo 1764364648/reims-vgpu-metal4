@@ -90,6 +90,40 @@ pub struct Settled {
     pub quiet: std::time::Duration,
 }
 
+/// No Metal counterpart (RAYTRACING-HOST-EXPERIMENT): the curve geometry a build reads — Metal
+/// 3.1's `MTLAccelerationStructureCurveGeometryDescriptor`, whose control points, radii and
+/// segments' first control point indices the guest's buffers hold (their bytes, as the build
+/// runs), plus the descriptor's own numbers.
+#[derive(Clone, Copy, Debug)]
+pub struct CurveBuild<'a> {
+    /// The control points' bytes, one point every `control_point_stride` bytes.
+    pub control_points: &'a [u8],
+    /// The radii's bytes, the first every `radius_stride` bytes, one per control point.
+    pub radii: &'a [u8],
+    /// The segments' first control point indices' bytes, `index_type` wide each.
+    pub indices: &'a [u8],
+    /// How many control points the control point buffer holds.
+    pub control_point_count: u32,
+    /// The bytes between control points.
+    pub control_point_stride: u32,
+    /// How many floats a control point is: 3 or 4 (the fourth is ignored).
+    pub control_point_components: u32,
+    /// The bytes between radii.
+    pub radius_stride: u32,
+    /// How many curve segments there are.
+    pub segment_count: u32,
+    /// How many control points each segment is defined by: 2, 3 or 4.
+    pub segment_control_point_count: u32,
+    /// Metal's `MTLIndexType`: 0 `UInt16`, 1 `UInt32`.
+    pub index_type: u32,
+    /// Metal's `MTLCurveBasis`: 0 B-spline, 1 Catmull-Rom, 2 linear, 3 Bézier.
+    pub basis: u32,
+    /// Metal's `MTLCurveType`: 0 round, 1 flat.
+    pub curve_type: u32,
+    /// Metal's `MTLCurveEndCaps`: 0 none, 1 disk, 2 sphere.
+    pub end_caps: u32,
+}
+
 /// `id<MTLDevice>` (`id<MTLDeviceSPI>`).
 pub trait GpuDevice<P: Platform>: Handle {
     /// sel: allowLibrariesFromOtherPlatforms SPI
@@ -579,6 +613,17 @@ pub trait GpuDevice<P: Platform>: Handle {
         _boxes: &[u8],
         _stride: u32,
         _count: u32,
+    ) -> bool {
+        false
+    }
+    /// No Metal counterpart (RAYTRACING-HOST-EXPERIMENT): builds `structure` over the curve
+    /// segments of a `MTLAccelerationStructureCurveGeometryDescriptor` — Metal 3.1's curve
+    /// primitives, whose control points, radii and segment indices `curves` carries. False where
+    /// the platform builds none. The default builds none.
+    fn build_acceleration_structure_curves(
+        &self,
+        _structure: &P::AccelerationStructure,
+        _curves: &CurveBuild<'_>,
     ) -> bool {
         false
     }

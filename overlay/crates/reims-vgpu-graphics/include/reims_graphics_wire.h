@@ -6918,6 +6918,62 @@ typedef struct RgfxOpAccelerationStructureBuildBoxes {
   // The bytes between boxes.
   uint32_t box_stride;
 } RgfxOpAccelerationStructureBuildBoxes;
+
+// Op `ACCELERATION_STRUCTURE_BUILD_CURVES` ([`RgfxOpAccelerationStructureBuildCurves`]): build the
+// structure `as_obj_id` over the curve segments of a
+// `MTLAccelerationStructureCurveGeometryDescriptor` (Metal 3.1). The control points are `float3`
+// (or the format the record names) at `control_point_offset` bytes into
+// `control_point_buffer_obj_id`, `control_point_stride` bytes apart; the radii are floats at
+// `radius_offset` bytes into `radius_buffer_obj_id`, `radius_stride` apart; the segment indices
+// name the first control point of each segment, `index_type` wide, at `index_offset` bytes into
+// `index_buffer_obj_id`. `curve_basis` is Metal's: 0 B-spline, 1 Catmull-Rom, 2 linear, 3 Bézier;
+// `curve_type` 0 round, 1 flat; `curve_end_caps` 0 none, 1 disk, 2 sphere
+// (RAYTRACING-HOST-EXPERIMENT).
+#define RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_CURVES 0x224
+typedef struct RgfxOpAccelerationStructureBuildCurves {
+  // The record's header.
+  RgfxMsgHeader header;
+  // The structure's object id.
+  uint64_t as_obj_id;
+  // The buffer holding the control points.
+  uint64_t control_point_buffer_obj_id;
+  // The byte offset of the first control point in that buffer.
+  uint64_t control_point_offset;
+  // The buffer holding the radii, one per control point.
+  uint64_t radius_buffer_obj_id;
+  // The byte offset of the first radius in that buffer.
+  uint64_t radius_offset;
+  // The buffer holding the segments' first control point indices.
+  uint64_t index_buffer_obj_id;
+  // The byte offset of the first index in that buffer.
+  uint64_t index_offset;
+  // How many curve segments there are.
+  uint32_t segment_count;
+  // How many control points each segment is defined by: 2, 3 or 4.
+  uint32_t segment_control_point_count;
+  // How many control points the control point buffer holds.
+  uint32_t control_point_count;
+  // The bytes between control points.
+  uint32_t control_point_stride;
+  // How many floats a control point is: 3 or 4.
+  uint32_t control_point_components;
+  // The bytes between radii.
+  uint32_t radius_stride;
+  // Metal's `MTLIndexType`: 0 `UInt16`, 1 `UInt32`.
+  uint32_t index_type;
+  // Metal's `MTLCurveBasis`: 0 B-spline, 1 Catmull-Rom, 2 linear, 3 Bézier.
+  uint32_t curve_basis;
+  // Metal's `MTLCurveType`: 0 round, 1 flat.
+  uint32_t curve_type;
+  // Metal's `MTLCurveEndCaps`: 0 none, 1 disk, 2 sphere.
+  uint32_t curve_end_caps;
+  // The descriptor's `opaque`: 1 lets the traversal answer hits itself.
+  uint32_t opaque;
+  // Zero: keeps the record's u32 tail a whole number of eight-byte words, so the C and Rust
+  // layouts agree with no implicit padding.
+  uint32_t reserved;
+} RgfxOpAccelerationStructureBuildCurves;
+
 // `drawMeshThreads:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:`. The `MTLSize` fields
 // are `NSUInteger`.
 typedef struct {

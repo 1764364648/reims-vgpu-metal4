@@ -118,6 +118,9 @@ fn intersection_signature(
                     b"air.primitive_id" => roles.push(IntersectionParam::PrimitiveId),
                     b"air.geometry_id" => roles.push(IntersectionParam::GeometryId),
                     b"air.barycentric_coord" => roles.push(IntersectionParam::Barycentric),
+                    // RAYTRACING-HOST-EXPERIMENT: the curve intersector's parameter along its
+                    // segment (Metal 3.1).
+                    b"air.curve_parameter" => roles.push(IntersectionParam::CurveParameter),
                     b"air.accept_intersection" => result.accept = true,
                     b"air.distance" => result.distance = true,
                     _ => {}

@@ -407,7 +407,7 @@ use ash::vk;
 use metal2vulkan_runtime as rt;
 
 use crate::core::platform::caps::{DeviceCaps, IdentityCaps, SAMPLE_COUNTS};
-use crate::core::platform::device::{GpuDevice, NoCopyDeallocator, SettleBounds, Settled};
+use crate::core::platform::device::{CurveBuild, GpuDevice, NoCopyDeallocator, SettleBounds, Settled};
 use crate::core::platform::host_range::HostRange;
 use crate::core::platform::stage::StageFills;
 use crate::core::platform::types::{
@@ -2868,6 +2868,46 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         structure
             .with(|structure| {
                 crate::rt_platform::acceleration::build_aabbs(self.rt(), structure, boxes, stride, count)
+            })
+            .unwrap_or(false)
+    }
+
+    /// [`build_acceleration_structure_curves`](GpuDevice::build_acceleration_structure_curves)'s:
+    /// Vulkan's bottom level build over the triangles each curve segment's tube is cut into, taken
+    /// as a triangle build's vertices are, and waited for as a build's is
+    /// ([`curve::tessellate`] then [`acceleration::build_triangles`]).
+    fn build_acceleration_structure_curves(
+        &self,
+        structure: &<RtPlatform as Platform>::AccelerationStructure,
+        curves: &CurveBuild<'_>,
+    ) -> bool {
+        let Some((vertices, triangles)) = crate::rt_platform::curve::tessellate(curves) else {
+            return false;
+        };
+        // A triangle vertex's `float3` is 12 bytes, and the build reads the highest vertex of its
+        // triangles: three a triangle, the last one the count's end.
+        let max_vertex = triangles.saturating_mul(3).saturating_sub(1);
+        eprintln!(
+            "RT curves: segments={} basis={} points={} tris={} bytes={}",
+            curves.segment_count,
+            curves.basis,
+            curves.control_point_count,
+            triangles,
+            vertices.len()
+        );
+        structure
+            .with(|structure| {
+                structure.build_triangles(
+                    self.rt(),
+                    0,
+                    0,
+                    0,
+                    12,
+                    max_vertex,
+                    triangles,
+                    None,
+                    Some(&vertices),
+                )
             })
             .unwrap_or(false)
     }

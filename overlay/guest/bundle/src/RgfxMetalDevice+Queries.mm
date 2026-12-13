@@ -13,6 +13,13 @@
 #include "RgfxCaps.hpp"
 #include "RgfxHeapSizes.hpp"
 
+// A curve geometry descriptor's segment count, declared by protocol: the SDK this bundle builds
+// against predates Metal 3.1, while the class is in the runtime's framework (macOS 14)
+// (RAYTRACING-HOST-EXPERIMENT).
+@protocol RgfxCurveSegmentCount <NSObject>
+@property (readonly) NSUInteger segmentCount;
+@end
+
 @implementation RgfxMetalDevice (Queries)
 
 // --- heap placement ------------------------------------------------------------------
@@ -52,6 +59,11 @@ static NSUInteger rgfxASTriangles(MTLAccelerationStructureDescriptor *descriptor
 			if ([geometry isKindOfClass:[MTLAccelerationStructureTriangleGeometryDescriptor class]])
 				triangles += (NSUInteger)((MTLAccelerationStructureTriangleGeometryDescriptor *)geometry)
 				                 .triangleCount;
+			else if ([geometry respondsToSelector:@selector(segmentCount)])
+				// A curve geometry (Metal 3.1): the host builds Vulkan's triangles over the tube
+				// each segment is cut into, so each segment is counted as the bound's triangles
+				// (RAYTRACING-HOST-EXPERIMENT).
+				triangles += (NSUInteger)((id<RgfxCurveSegmentCount>)geometry).segmentCount * 256;
 			else
 				return 65536; // a geometry of no triangle count: the bound under it
 		}

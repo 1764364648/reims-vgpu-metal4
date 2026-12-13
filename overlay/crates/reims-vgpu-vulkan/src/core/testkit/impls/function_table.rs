@@ -32,6 +32,9 @@ pub struct FunctionTableModel {
     pub set: BTreeMap<u64, ObjId>,
     /// The entries set to Metal's opaque triangle intersection function.
     pub opaque: BTreeSet<u64>,
+    /// The argument buffers its intersection functions read, by index: the buffer's device
+    /// address, the byte offset and the buffer's length (`setBuffer:offset:atIndex:`).
+    pub arguments: BTreeMap<u64, (u64, u64, u64)>,
 }
 
 impl VisibleFunctionTable<FakePlatform> for Fk<kind::VisibleFunctionTable> {
@@ -96,6 +99,36 @@ impl VisibleFunctionTable<FakePlatform> for Fk<kind::VisibleFunctionTable> {
             }
         });
         Ok(())
+    }
+
+    /// The fake keeps the binding, which its dispatches read through `argument_buffer`: the
+    /// buffer's model answers the address and length Metal's would (the fake's `gpu_address`).
+    fn set_argument_buffer(
+        &self,
+        index: u64,
+        buffer: Option<&<FakePlatform as Platform>::Buffer>,
+        offset: u64,
+    ) -> RaiseResult<()> {
+        use crate::core::platform::resource::Buffer as _;
+        self.act(
+            Policy::Caught,
+            "setBuffer:offset:atIndex:",
+            vec![Arg::val(&index), Arg::val(&offset)],
+        )?;
+        self.with_model_mut(|m: &mut FunctionTableModel| match buffer {
+            None => {
+                m.arguments.remove(&index);
+            }
+            Some(buffer) => {
+                m.arguments
+                    .insert(index, (buffer.gpu_address(), offset, buffer.length()));
+            }
+        });
+        Ok(())
+    }
+
+    fn argument_buffer(&self, index: u64) -> Option<(u64, u64, u64)> {
+        self.with_model(|m: &FunctionTableModel| m.arguments.get(&index).copied())
     }
 }
 

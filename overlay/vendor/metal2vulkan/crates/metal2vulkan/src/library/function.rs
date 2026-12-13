@@ -945,9 +945,11 @@ impl Function {
                 bitcode,
                 index: *index,
             },
-            EntrySource::Visible { .. } | EntrySource::Intersection { .. } => {
-                FunctionSource::Visible
-            }
+            EntrySource::Intersection { index } => FunctionSource::Intersection {
+                bitcode,
+                index: *index,
+            },
+            EntrySource::Visible { .. } => FunctionSource::Visible,
         })
     }
 }
@@ -962,6 +964,9 @@ pub(crate) enum FunctionSource<'a> {
     /// A visible function, a function a dynamic library exports, or a Core Image kernel
     /// library's extern function: not a stage.
     Visible,
+    /// The `index`-th intersection function of the module (`bitcode`): a function a ray query's
+    /// intersection table holds, compiled as a function rather than a stage.
+    Intersection { bitcode: &'a [u8], index: u32 },
 }
 
 /// What a library says about one function without decoding its bitcode.

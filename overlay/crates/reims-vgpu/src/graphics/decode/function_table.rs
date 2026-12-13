@@ -21,7 +21,7 @@ use reims_vgpu_graphics::wire::{
     RGFX_EVT_FUNCTION_POINTER_STATE, RGFX_FUNCTION_TABLE_OPAQUE, RGFX_LINKED_FUNCTIONS,
     RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_NOT_FOUND, RGFX_STATUS_OK, RGFX_STATUS_REFUSED,
     RgfxFunctionHandleCreate, RgfxFunctionPointerState, RgfxFunctionTableCreate, RgfxFunctionTableSet,
-    RgfxMsgHeader,
+    RgfxFunctionTableSetBuffer, RgfxMsgHeader,
 };
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::function_table::VisibleFunctionTable;
@@ -252,6 +252,50 @@ impl<P: Platform> GraphicsDecoder<P> {
             }
             i = j;
         }
+        Ok(Ok(()))
+    }
+
+    /// `FUNCTION_TABLE_SET_BUFFER`: the argument buffer of table `obj_id`'s intersection
+    /// functions at `index`, bound through the table's platform object
+    /// (`setBuffer:offset:atIndex:`). A table or buffer the sender does not hold is a bad
+    /// reference, a message shorter than its head malformed, each binding nothing.
+    pub(crate) fn function_table_set_buffer(
+        &self,
+        message: &[u8],
+    ) -> RaiseResult<Result<(), DecodeError>> {
+        let Some(m) = read::<RgfxFunctionTableSetBuffer>(message) else {
+            eprintln!("RT table buffer: read refused len={}", message.len());
+            return Ok(Err(DecodeError::Malformed));
+        };
+        eprintln!(
+            "RT table buffer: arrived table={} buffer={} offset={} index={}",
+            m.obj_id, m.buffer_obj_id, m.offset, m.index
+        );
+        let Some(ObjHandle::FunctionTable(table)) = self.named(m.obj_id) else {
+            eprintln!("RT table buffer: table {} not held", m.obj_id);
+            return Ok(Err(DecodeError::BadReference));
+        };
+        // Id 0 is Metal's nil buffer, which unbinds the index.
+        let buffer = if m.buffer_obj_id == 0 {
+            None
+        } else {
+            match self.named(m.buffer_obj_id) {
+                Some(ObjHandle::Buffer(buffer)) => Some(buffer),
+                _ => {
+                    eprintln!("RT table buffer: buffer {} not held", m.buffer_obj_id);
+                    return Ok(Err(DecodeError::BadReference));
+                }
+            }
+        };
+        table.set_argument_buffer(m.index, buffer, m.offset)?;
+        eprintln!(
+            "RT table buffer: table={} index={} buffer={} offset={} bound={}",
+            m.obj_id,
+            m.index,
+            m.buffer_obj_id,
+            m.offset,
+            table.argument_buffer(m.index).is_some(),
+        );
         Ok(Ok(()))
     }
 }

@@ -467,6 +467,27 @@ pub struct RgfxOpAccelerationStructureBuildInstances {
     pub source_count: u32,
 }
 
+/// Op `ACCELERATION_STRUCTURE_BUILD_BOXES`: the bounding boxes a bottom level structure is built
+/// over, each the six floats of `MTLAxisAlignedBoundingBox` (minimum x, y, z then maximum x, y, z).
+#[repr(C)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
+pub struct RgfxOpAccelerationStructureBuildBoxes {
+    /// [`RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_BOXES`](crate::wire::RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_BOXES).
+    pub header: crate::wire::RgfxMsgHeader,
+    /// The structure's object id.
+    pub as_obj_id: u64,
+    /// The buffer holding the boxes.
+    pub box_buffer_obj_id: u64,
+    /// The byte offset of the first box in that buffer.
+    pub box_offset: u64,
+    /// How many boxes there are.
+    pub box_count: u32,
+    /// The bytes between boxes.
+    pub box_stride: u32,
+}
+
 // The resource-kind tags are shared across the encoder groups (defined once in the parent
 // module) so the guest-facing ABI has a single numbering.
 pub use super::{

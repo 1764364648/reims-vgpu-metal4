@@ -404,6 +404,10 @@ fn slot_write(ep: &EntryPoint, p: &ParamBinding) -> Option<SlotWrite> {
         | ParamRole::ColorInput { .. }
         | ParamRole::PatchInput(_)
         | ParamRole::MeshGridProperties
+        // An intersection parameter is the caller's value: it binds no slot. So is the
+        // intersector's own argument, whose table binds it.
+        | ParamRole::IntersectionArgument(_)
+        | ParamRole::IntersectorArgument { .. }
         | ParamRole::Mesh(_) => return None,
         // Roles of argument-buffer members only.
         ParamRole::IndirectConstant { .. }

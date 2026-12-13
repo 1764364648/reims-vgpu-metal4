@@ -68,7 +68,7 @@
 use crate::air::canon::function_table::{FIRST_ENTRY_WORD, PRESENT_WORD, SIZE_WORD};
 use crate::air::intrinsics::{AirIntrinsic, Instancing, Intersect, IntersectRole, ResultField};
 use crate::air::ir::{InstId, InstKind, Value};
-use crate::lower::access::local;
+use crate::lower::access::{local, slot_root};
 use crate::lower::arith;
 use crate::lower::emit::EmitCx;
 use crate::lower::raytracing::{structure, table, IntersectPlan, RayTracingStrategy};
@@ -80,7 +80,7 @@ use crate::spirv::builder::ops::ray::RayInit;
 use crate::spirv::builder::FunctionBuilder;
 use crate::spirv::error::BResult;
 use crate::spirv::ids::{DemoteTy, TypeId, Value as SValue};
-use crate::spirv::ir::{BinOp, ConstBits, Constant, GlslOp, RayQueryValue, Type as SType, UnOp};
+use crate::spirv::ir::{BinOp, ConstBits, Constant, ConvOp, GlslOp, RayQueryValue, Type as SType, UnOp};
 
 /// `CullBackFacingTrianglesKHR`.
 const CULL_BACK: u32 = 0x10;
@@ -345,12 +345,16 @@ fn intersect(
     // query calls it with its own ray at each bounding-box candidate.
     let call = cx.intersector.map(|func| CandidateCall {
         func,
+        kind: cx.intersector_kind,
         word: cx.intersector_word,
         origin,
         direction,
         tmin,
         tmax,
     });
+    // The ids a triangle intersector's signature states, in order, which its call site reads from
+    // the candidate (`EmitCx::intersector_params`).
+    let ids = cx.intersector_params.clone();
     let Some(record_ty) = arith::spirv_type(fb.module(), &p.record)? else {
         return Err(cx.fail("an intersect record without a lowered type"));
     };
@@ -395,7 +399,7 @@ fn intersect(
         Box::new(
             move |fb: &mut FunctionBuilder<'_>, fault: &mut Option<ResultField>| {
                 fb.ray_query_initialize(query, ray)?;
-                traverse(fb, query, table, call)?;
+                traverse(fb, query, table, call, &ids)?;
                 let (record, hit) = committed(fb, query, &fields, ccw, record_ty, fault)?;
                 let mut out = vec![record];
                 if levels {
@@ -545,12 +549,54 @@ fn word_after(fb: &mut FunctionBuilder<'_>, base: SValue, word: u32) -> BResult<
     fb.binary(BinOp::IAdd, base, word)
 }
 
+/// The device address the table (`view`, its words starting at word `base`) holds for argument
+/// slot `index`: the `[[buffer(index)]]` argument of its intersection functions, two words past
+/// its entries (`bind::function_table_argument_offset`). An unbound table holds none, and its
+/// intersector reads no buffer, as Metal's nil one reads none: the address is 0.
+fn table_argument(
+    fb: &mut FunctionBuilder<'_>,
+    (view, base): (View, SValue),
+    index: u32,
+) -> BResult<SValue> {
+    let global = fb.module().global_value(view.global)?;
+    let len = fb.array_length(global, 0)?;
+    let at_present = word_after(fb, base, PRESENT_WORD)?;
+    let present = contained_word(fb, view, len, at_present)?;
+    let at_size = word_after(fb, base, SIZE_WORD)?;
+    let size = contained_word(fb, view, len, at_size)?;
+    // Past the entries: the word of slot `index`'s low half, then its high half.
+    let past = u32c(fb, FIRST_ENTRY_WORD + 2 * index)?;
+    let at = fb.binary(BinOp::IAdd, base, past)?;
+    let at = fb.binary(BinOp::IAdd, at, size)?;
+    let low = contained_word(fb, view, len, at)?;
+    let next = word_after(fb, at, 1)?;
+    let high = contained_word(fb, view, len, next)?;
+    let u64_ty = fb.module().ty(SType::Int {
+        width: 64,
+        signed: false,
+    })?;
+    let low = fb.convert(ConvOp::UConvert, low, u64_ty)?;
+    let high = fb.convert(ConvOp::UConvert, high, u64_ty)?;
+    let shift = u32c(fb, 32)?;
+    let shift = fb.convert(ConvOp::UConvert, shift, u64_ty)?;
+    let high = fb.binary(BinOp::ShiftLeftLogical, high, shift)?;
+    let address = fb.binary(BinOp::BitwiseOr, low, high)?;
+    // An unbound table reads no slot.
+    let unbound = is(fb, present, FunctionHandle::NULL_WORD)?;
+    let zero = u32c(fb, 0)?;
+    let zero = fb.convert(ConvOp::UConvert, zero, u64_ty)?;
+    fb.select(unbound, zero, address)
+}
+
 /// The intersection function a query calls at each bounding-box candidate, with the ray the call
 /// takes: the function the plan emitted beside the entry (`EmitCx::intersector`), and the query's
 /// own origin, direction and interval.
 #[derive(Clone, Copy)]
 struct CandidateCall {
     func: crate::spirv::ids::FuncId,
+    /// The candidates its signature accepts
+    /// ([`crate::air::abi::IntersectionKind`]): box candidates, or triangle candidates.
+    kind: crate::air::abi::IntersectionKind,
     /// The table word that selects the function: the query calls it only at a candidate whose
     /// table entry holds it.
     word: u32,
@@ -568,12 +614,39 @@ fn traverse(
     query: SValue,
     table: Option<(View, SValue)>,
     call: Option<CandidateCall>,
+    ids: &[crate::air::abi::IntersectionParam],
 ) -> BResult<()> {
     eprintln!(
         "RT traverse: call={} table={}",
         call.is_some(),
         table.is_some()
     );
+    // The intersection function's own `[[buffer(n)]]` arguments: the fat pointer of the table's
+    // argument slot, in the range the tables alone bind (`abi::intersector_argument_slot`), so
+    // the intersector's reads of it lower as any buffer's. A pipeline binds none of them.
+    let slot = crate::air::abi::intersector_argument_slot(0);
+    let address = {
+        let u = fb.module().ty(SType::Int {
+            width: 32,
+            signed: false,
+        })?;
+        let v2 = fb
+            .module()
+            .ty(SType::Vector { elem: u, len: 2 })?;
+        let root = fb.module().constant(Constant::Scalar {
+            ty: u,
+            bits: ConstBits(u64::from(slot_root(slot))),
+        })?;
+        let zero = fb.module().constant(Constant::Scalar {
+            ty: u,
+            bits: ConstBits(0),
+        })?;
+        let c = fb.module().constant(Constant::Composite {
+            ty: v2,
+            parts: [root, zero].into(),
+        })?;
+        fb.module().const_value(c)?
+    };
     fb.loop_(
         &mut (),
         LoopSpec::default(),
@@ -615,64 +688,124 @@ fn traverse(
                 }
                 if let Some(c) = call {
                     let boxed = is(fb, kind, 1)?;
-                    // Every candidate reaches the bound intersector: a box candidate, and the
-                    // triangle candidate a hull-built box appears as under `REIMS_BOX_AS_HULLS`.
                     let triangle = is(fb, kind, 0)?;
-                    let reached = fb.binary(BinOp::LogicalOr, triangle, boxed)?;
-                    fb.if_(
-                        ctx,
-                        reached,
-                        Box::new(move |fb: &mut FunctionBuilder<'_>, inner: &mut ()| {
-                            // The box's primitive index, the ray, and its interval: the five
-                            // parameters of the intersector's signature. A hull's candidate
-                            // carries the triangle's index, twelve to a box.
-                            let prim =
-                                fb.ray_query_get(query, RayQueryValue::PrimitiveIndex, false)?;
-                            let twelve = u32c(fb, 12)?;
-                            let divided = fb.binary(BinOp::UDiv, prim, twelve)?;
-                            let prim = fb.select(boxed, prim, divided)?;
-                            // The intersector returns its answer, never `()`: a void callee here
-                            // would be a plan/emission mismatch.
-                            let Some(answer) =
-                                fb.call(c.func, &[c.origin, c.direction, c.tmin, c.tmax, prim])?
-                            else {
-                                return Err(crate::spirv::error::BuildError::Dangling(
-                                    crate::spirv::error::Dangling::Value(SValue::new(u32::MAX)),
-                                ));
-                            };
-                            let accept = fb.composite_extract(answer, &[0])?;
-                            // A bounding-box candidate is committed only by a generated hit at the
-                            // distance the intersector answers; a triangle candidate (the hull a
-                            // box was built as) is confirmed as it stands.
-                            let distance = fb.composite_extract(answer, &[1])?;
-                            fb.if_(
-                                inner,
-                                accept,
-                                Box::new(move |fb: &mut FunctionBuilder<'_>, slot: &mut ()| {
-                                    fb.if_(
-                                        slot,
-                                        boxed,
-                                        Box::new(
-                                            move |fb: &mut FunctionBuilder<'_>, _: &mut ()| {
-                                                fb.ray_query_generate(query, distance)?;
-                                                Ok(ArmEnd::FallThrough(Vec::new()))
-                                            },
-                                        ),
-                                        Some(Box::new(
-                                            move |fb: &mut FunctionBuilder<'_>, _: &mut ()| {
-                                                fb.ray_query_confirm(query)?;
-                                                Ok(ArmEnd::FallThrough(Vec::new()))
-                                            },
+                    // A triangle intersector is called at triangle candidates alone; a box
+                    // intersector at box candidates, and at the triangle candidate a hull-built
+                    // box appears as under `REIMS_BOX_AS_HULLS`.
+                    if !matches!(c.kind, crate::air::abi::IntersectionKind::Triangle) {
+                        let reached = fb.binary(BinOp::LogicalOr, triangle, boxed)?;
+                        fb.if_(
+                            ctx,
+                            reached,
+                            Box::new(move |fb: &mut FunctionBuilder<'_>, inner: &mut ()| {
+                                // The box's primitive index, the ray, and its interval: the five
+                                // parameters of the intersector's signature. A hull's candidate
+                                // carries the triangle's index, twelve to a box.
+                                let prim =
+                                    fb.ray_query_get(query, RayQueryValue::PrimitiveIndex, false)?;
+                                let twelve = u32c(fb, 12)?;
+                                let divided = fb.binary(BinOp::UDiv, prim, twelve)?;
+                                let prim = fb.select(boxed, prim, divided)?;
+                                // The intersector returns its answer, never `()`: a void callee here
+                                // would be a plan/emission mismatch.
+                                let Some(answer) = fb.call(
+                                    c.func,
+                                    &[c.origin, c.direction, c.tmin, c.tmax, prim, address],
+                                )? else {
+                                    return Err(crate::spirv::error::BuildError::Dangling(
+                                        crate::spirv::error::Dangling::Value(SValue::new(
+                                            u32::MAX,
                                         )),
-                                    )?;
-                                    Ok(ArmEnd::FallThrough(Vec::new()))
-                                }),
-                                None,
-                            )?;
-                            Ok(ArmEnd::FallThrough(Vec::new()))
-                        }),
-                        None,
-                    )?;
+                                    ));
+                                };
+                                let accept = fb.composite_extract(answer, &[0])?;
+                                // A bounding-box candidate is committed only by a generated hit at
+                                // the distance the intersector answers; a triangle candidate (the
+                                // hull a box was built as) is confirmed as it stands.
+                                let distance = fb.composite_extract(answer, &[1])?;
+                                fb.if_(
+                                    inner,
+                                    accept,
+                                    Box::new(move |fb: &mut FunctionBuilder<'_>, slot: &mut ()| {
+                                        fb.if_(
+                                            slot,
+                                            boxed,
+                                            Box::new(
+                                                move |fb: &mut FunctionBuilder<'_>, _: &mut ()| {
+                                                    fb.ray_query_generate(query, distance)?;
+                                                    Ok(ArmEnd::FallThrough(Vec::new()))
+                                                },
+                                            ),
+                                            Some(Box::new(
+                                                move |fb: &mut FunctionBuilder<'_>, _: &mut ()| {
+                                                    fb.ray_query_confirm(query)?;
+                                                    Ok(ArmEnd::FallThrough(Vec::new()))
+                                                },
+                                            )),
+                                        )?;
+                                        Ok(ArmEnd::FallThrough(Vec::new()))
+                                    }),
+                                    None,
+                                )?;
+                                Ok(ArmEnd::FallThrough(Vec::new()))
+                            }),
+                            None,
+                        )?;
+                    } else {
+                        // A triangle intersector's parameters are the ids its signature states
+                        // (`abi::IntersectionLayout`), read from the candidate, then its own
+                        // arguments. Its answer is `bool`: accepting commits the candidate as it
+                        // stands, the query owning the distance.
+                        fb.if_(
+                            ctx,
+                            triangle,
+                            Box::new(move |fb: &mut FunctionBuilder<'_>, inner: &mut ()| {
+                                let prim =
+                                    fb.ray_query_get(query, RayQueryValue::PrimitiveIndex, false)?;
+                                let geom =
+                                    fb.ray_query_get(query, RayQueryValue::GeometryIndex, false)?;
+                                let bary =
+                                    fb.ray_query_get(query, RayQueryValue::Barycentrics, false)?;
+                                let mut args = Vec::with_capacity(ids.len() + 1);
+                                for p in ids {
+                                    args.push(match p {
+                                        crate::air::abi::IntersectionParam::PrimitiveId => prim,
+                                        crate::air::abi::IntersectionParam::GeometryId => geom,
+                                        crate::air::abi::IntersectionParam::Barycentric => bary,
+                                        _ => {
+                                            // `abi::IntersectionFunction::layout` accepts a
+                                            // triangle signature only as this order's prefix, so
+                                            // no other id reaches here.
+                                            debug_assert!(
+                                                false,
+                                                "a triangle intersector states a box id"
+                                            );
+                                            prim
+                                        }
+                                    });
+                                }
+                                args.push(address);
+                                let Some(answer) = fb.call(c.func, &args)? else {
+                                    return Err(crate::spirv::error::BuildError::Dangling(
+                                        crate::spirv::error::Dangling::Value(SValue::new(
+                                            u32::MAX,
+                                        )),
+                                    ));
+                                };
+                                fb.if_(
+                                    inner,
+                                    answer,
+                                    Box::new(move |fb: &mut FunctionBuilder<'_>, _: &mut ()| {
+                                        fb.ray_query_confirm(query)?;
+                                        Ok(ArmEnd::FallThrough(Vec::new()))
+                                    }),
+                                    None,
+                                )?;
+                                Ok(ArmEnd::FallThrough(Vec::new()))
+                            }),
+                            None,
+                        )?;
+                    }
                 }
                 Ok(())
             },

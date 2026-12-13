@@ -569,6 +569,19 @@ pub trait GpuDevice<P: Platform>: Handle {
     ) -> bool {
         false
     }
+    /// No Metal counterpart (RAYTRACING-HOST-EXPERIMENT): builds `structure` over `count` bounding
+    /// boxes, `stride` bytes apart in `boxes`, each `MTLAxisAlignedBoundingBox`'s six floats (min
+    /// x, y, z then max x, y, z) — Metal's bounding box geometry, which a custom intersector is
+    /// invoked over. False where the platform builds none. The default builds none.
+    fn build_acceleration_structure_boxes(
+        &self,
+        _structure: &P::AccelerationStructure,
+        _boxes: &[u8],
+        _stride: u32,
+        _count: u32,
+    ) -> bool {
+        false
+    }
     /// No Metal counterpart (RAYTRACING-HOST-EXPERIMENT): copies `source`'s bytes into
     /// `destination`, as `copyAccelerationStructure:toAccelerationStructure:` and its compacting
     /// form do. False where the platform copies none. The default copies none.

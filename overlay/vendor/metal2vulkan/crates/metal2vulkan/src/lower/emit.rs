@@ -232,6 +232,17 @@ pub struct EmitCx<'a> {
     /// The intersection function this module emits beside the entry, which a query's bounding-box
     /// candidate calls: `None` when the plan holds none.
     pub(crate) intersector: Option<crate::spirv::ids::FuncId>,
+    /// The candidates the intersector's signature accepts
+    /// ([`crate::air::abi::IntersectionKind`]): a box intersector is called at bounding-box
+    /// candidates, a triangle one at triangle candidates.
+    pub(crate) intersector_kind: crate::air::abi::IntersectionKind,
+    /// The fields the intersector's answer states ([`crate::air::abi::IntersectionResult`]):
+    /// `accept_intersection` alone, or with the `distance` a box intersector computes.
+    pub(crate) intersector_result: crate::air::abi::IntersectionResult,
+    /// The ids a triangle intersector's signature states, in parameter order
+    /// ([`crate::air::abi::IntersectionFunction::layout`]): what the call site reads from the
+    /// candidate and passes. Empty for a bounding-box intersector, whose five ids are fixed.
+    pub(crate) intersector_params: Vec<crate::air::abi::IntersectionParam>,
     /// The table word that selects [`Self::intersector`]
     /// ([`crate::pipeline::table::FunctionHandle`]): a query calls it only at a candidate whose
     /// table entry holds this word. `0` when the plan holds no intersector.
@@ -317,6 +328,12 @@ impl<'a> EmitCx<'a> {
             merged_fragment_table: None,
             quad: Default::default(),
             intersector: None,
+            intersector_kind: crate::air::abi::IntersectionKind::Unknown,
+            intersector_result: crate::air::abi::IntersectionResult {
+                accept: false,
+                distance: false,
+            },
+            intersector_params: Vec::new(),
             intersector_word: 0,
         }
     }
@@ -758,6 +775,7 @@ impl<'a> EmitCx<'a> {
         field: PushField,
     ) -> BResult<SValue> {
         if self.derives(field) {
+            trace(format_args!("push field {:?} derived", field));
             return match field {
                 // A merged draw's vertex function reads its command's slot table.
                 PushField::RootTableAddress if self.plan.families.stage_io.merged.is_some() => {
@@ -792,6 +810,12 @@ impl<'a> EmitCx<'a> {
         field: PushField,
     ) -> BResult<SValue> {
         let member = self.decl.push.iter().find(|m| m.field == field).copied();
+        trace(format_args!(
+            "push field {:?} held member={:?} global={:?}",
+            field,
+            member.map(|m| m.index),
+            self.decl.push_global.is_some()
+        ));
         let (Some(member), Some(g)) = (member, self.decl.push_global) else {
             // A field the push block does not hold is in the stage's `ArgumentTable`, which the
             // access family declares and reads.
@@ -812,12 +836,34 @@ impl<'a> EmitCx<'a> {
     /// The SPIR-V value of AIR value `v` in the open block: a value bound in the block, a
     /// parameter's value from its family, or a constant.
     pub fn operand(&mut self, fb: &mut FunctionBuilder<'_>, v: ValueId) -> BResult<SValue> {
+        let trace = {
+            let n = TRACE_OPERAND.load(std::sync::atomic::Ordering::Relaxed);
+            if n == usize::MAX {
+                false
+            } else {
+                if n < 30 {
+                    eprintln!(
+                        "RT operand {} {:?} env={} val={:?}",
+                        n,
+                        v,
+                        matches!(self.env.get(v.index()), Some(Some(_))),
+                        self.plan.values.value(v)
+                    );
+                }
+                TRACE_OPERAND.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                true
+            }
+        };
+        let _ = trace;
         if let Some(Some(x)) = self.env.get(v.index()) {
             return Ok(*x);
         }
         let val = self.plan.values.value(v);
         let entry = self.entry;
         if let Some(b) = val.and_then(|val| param_binding(entry, val)) {
+            if trace {
+                eprintln!("RT operand bind param={} role={:?}", b.param, b.role);
+            }
             return match entry_param_family(entry, self.plan.stage, &b.role) {
                 Ok(LowerFamily::Access) => access::param_value(self, fb, b),
                 Ok(LowerFamily::Texture) => texture::param_value(self, fb, b),
@@ -1028,6 +1074,12 @@ impl<'a> Emitter<'a> {
                 merged_fragment_table: None,
                 quad: Default::default(),
                 intersector: None,
+                intersector_kind: crate::air::abi::IntersectionKind::Unknown,
+                intersector_result: crate::air::abi::IntersectionResult {
+                    accept: false,
+                    distance: false,
+                },
+                intersector_params: Vec::new(),
                 intersector_word: 0,
             },
             vars: None,
@@ -1383,6 +1435,15 @@ impl<'a> Emitter<'a> {
         let Some(s) = plan.strategy(v) else {
             return Err(self.cx.fail(format!("{id:?} has no strategy")));
         };
+        {
+            let n = TRACE_STRAT.load(std::sync::atomic::Ordering::Relaxed);
+            if n != usize::MAX {
+                let n = TRACE_STRAT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if n < 40 {
+                    eprintln!("RT strategy {} {:?} {:?}", n, id, s);
+                }
+            }
+        }
         let cx = &mut self.cx;
         fragment::emit_quad_exit(cx, fb, id)?;
         match s {
@@ -1689,6 +1750,30 @@ pub fn emit_module(e: &Entry, plan: &Plan, m: &mut Meter) -> Result<Emitted, Err
             Some(i) => Some(emit_intersection_function(e, i, &mut mb, &decl, m)?),
         };
         em.cx.intersector = intersector;
+        // What its signature accepts and what its answer states, which the call site branches on.
+        em.cx.intersector_kind = plan
+            .intersector
+            .as_ref()
+            .map_or(crate::air::abi::IntersectionKind::Unknown, |i| i.kind);
+        em.cx.intersector_result = plan
+            .intersector
+            .as_ref()
+            .map_or(crate::air::abi::IntersectionResult {
+                accept: false,
+                distance: false,
+            }, |i| i.result);
+        // The ids a triangle intersector's signature states, in order: the call site reads them
+        // from the candidate.
+        em.cx.intersector_params = plan.intersector.as_ref().map_or_else(Vec::new, |i| {
+            i.ep
+                .params
+                .iter()
+                .filter_map(|b| match b.role {
+                    crate::air::abi::ParamRole::IntersectionArgument(p) => Some(p),
+                    _ => None,
+                })
+                .collect()
+        });
         // The word a table entry holds to select it, which a query reads before calling it.
         em.cx.intersector_word = plan.intersector.as_ref().map_or(0, |i| i.word);
         let walked = {
@@ -1821,6 +1906,9 @@ fn emit_intersection_function(
     decl: &Declared,
     m: &mut Meter,
 ) -> Result<crate::spirv::ids::FuncId, Error> {
+    TRACE_STRAT.store(0, std::sync::atomic::Ordering::Relaxed);
+    TRACE_ACCESS.store(0, std::sync::atomic::Ordering::Relaxed);
+    TRACE_OPERAND.store(0, std::sync::atomic::Ordering::Relaxed);
     let Some(function) = e.function_entry(i.def, i.ep.clone(), m)? else {
         return Err(invariant(
             "the planned intersection function is not a defined function of the module",
@@ -1839,8 +1927,10 @@ fn emit_intersection_function(
     })?;
     eprintln!("RT isect: structured");
     let emitted = (|| -> Result<crate::spirv::ids::FuncId, Error> {
-        // The signature is the one the query's call site passes: the ray, its interval, the box's
-        // primitive index, answering the accept/distance pair (`abi::IntersectionFunction`).
+        // The signature is the one the query's call site passes: the ids the function's
+        // `!air.intersection` node states, then its own `[[buffer(n)]]` arguments, answering the
+        // fields its result states (`abi::IntersectionFunction::layout`).
+        use crate::air::abi::{IntersectionParam, ParamRole};
         let f32t = mb.ty(Type::Float { width: 32 }).map_err(Error::from)?;
         let u32t = mb
             .ty(Type::Int {
@@ -1852,19 +1942,57 @@ fn emit_intersection_function(
         let vec3 = mb
             .ty(Type::Vector { elem: f32t, len: 3 })
             .map_err(Error::from)?;
-        let answer = mb
-            .ty(Type::Struct {
+        let vec2f = mb
+            .ty(Type::Vector { elem: f32t, len: 2 })
+            .map_err(Error::from)?;
+        // A bounding-box intersector answers the accept/distance pair; a triangle one answers
+        // `bool` alone, the query owning the distance (`abi::IntersectionResult`).
+        let answer = if i.result.distance {
+            mb.ty(Type::Struct {
                 members: Box::new([boolt, f32t]),
                 layout: None,
             })
+            .map_err(Error::from)?
+        } else {
+            boolt
+        };
+        let mut params: Vec<TypeId> = Vec::new();
+        // The function's own `[[buffer(n)]]` arguments: the fat pointer of the table's argument
+        // slot, which the entry makes and the call passes after the ids (`traverse`). The slot lies
+        // in the tables' range and its memory is planned as any buffer's
+        // (`abi::ParamRole::IntersectorArgument`), so the body's reads of it lower through the
+        // buffer path rather than through a pointer the plan cannot root.
+        let mut own = 0usize;
+        for binding in &i.ep.params {
+            match binding.role {
+                ParamRole::IntersectionArgument(p) => params.push(match p {
+                    IntersectionParam::Origin | IntersectionParam::Direction => vec3,
+                    IntersectionParam::MinDistance | IntersectionParam::MaxDistance => f32t,
+                    IntersectionParam::PrimitiveId | IntersectionParam::GeometryId => u32t,
+                    IntersectionParam::Barycentric => vec2f,
+                }),
+                ParamRole::IntersectorArgument { .. } => own += 1,
+                _ => {
+                    return Err(invariant(
+                        "the intersection function's parameters are not its signature's",
+                    ))
+                }
+            }
+        }
+        let vec2 = mb
+            .ty(Type::Vector { elem: u32t, len: 2 })
             .map_err(Error::from)?;
-        let params = [vec3, vec3, f32t, f32t, u32t];
         let mut fb = mb.function(answer).map_err(Error::from)?;
-        let mut slots = Vec::with_capacity(params.len());
+        let mut slots = Vec::with_capacity(params.len() + own);
         for t in params {
             slots.push(fb.param(t).map_err(Error::from)?);
         }
+        for _ in 0..own {
+            slots.push(fb.param(vec2).map_err(Error::from)?);
+        }
+        eprintln!("RT isect: params made ids={} own={}", slots.len() - own, own);
         let mut em = Emitter::new(&function, fbody, &i.plan, decl);
+        eprintln!("RT isect: emitter made");
         // The body reads these as the AIR function's arguments, in the declared order.
         for (k, slot) in slots.into_iter().enumerate() {
             let arg = Value::Arg(crate::air::ir::ArgIdx::new(k as u32));
@@ -1884,6 +2012,32 @@ fn emit_intersection_function(
         eprintln!("RT isect: FAILED {:?}", error);
     }
     emitted
+}
+
+/// The count of strategies the trace prints since an intersector's emission began (`usize::MAX`
+/// outside it).
+static TRACE_STRAT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(usize::MAX);
+
+/// The count of access emissions the trace prints since an intersector's emission began
+/// (`usize::MAX` outside it).
+pub(super) static TRACE_ACCESS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(usize::MAX);
+
+/// The count of operands the trace prints since an intersector's emission began (`usize::MAX`
+/// outside it).
+static TRACE_OPERAND: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(usize::MAX);
+
+/// Prints `msg` when the access trace is on (an intersector's emission).
+pub(super) fn trace(msg: std::fmt::Arguments<'_>) {
+    if TRACE_ACCESS.load(std::sync::atomic::Ordering::Relaxed) != usize::MAX {
+        static STEPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = STEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if n < 80 {
+            eprintln!("RT step {} {}", n, msg);
+        }
+    }
 }
 
 #[cfg(test)]

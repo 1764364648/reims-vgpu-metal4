@@ -72,12 +72,41 @@ pub struct RtFunctionTable {
     rt: rt::VisibleFunctionTable,
     /// Its entries, `functionCount`.
     count: u32,
+    /// The argument buffers the table's intersection functions read, by index: the buffer's
+    /// device address, the byte offset and its length (`setBuffer:offset:atIndex:`).
+    arguments: std::sync::Mutex<std::collections::BTreeMap<u64, (u64, u64, u64)>>,
+    /// The same bindings' buffers, which the encoder binds at the kernel's synthetic slots when it
+    /// binds the table (`crate::rt_platform::compute`, `INTERSECTOR_ARGUMENT_SLOT_BASE`).
+    argument_objects: std::sync::Mutex<
+        std::collections::BTreeMap<u64, super::RtObj<super::RtBuffer>>,
+    >,
 }
 
 impl RtFunctionTable {
     /// The table `rt` of `count` entries.
     pub fn new(rt: rt::VisibleFunctionTable, count: u32) -> RtFunctionTable {
-        RtFunctionTable { rt, count }
+        RtFunctionTable {
+            rt,
+            count,
+            arguments: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+            argument_objects: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+        }
+    }
+
+    /// The buffers of the table's argument bindings, by index, with their byte offsets: what the
+    /// kernel's synthetic slots bind when a dispatch binds the table.
+    pub fn argument_objects(&self) -> Vec<(u32, super::RtObj<super::RtBuffer>, u64)> {
+        let objects = self
+            .argument_objects
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let arguments = self.arguments.lock().unwrap_or_else(|e| e.into_inner());
+        (objects.iter())
+            .filter_map(|(&index, buffer)| {
+                let (_, offset, _) = arguments.get(&index)?;
+                Some((u32::try_from(index).ok()?, buffer.clone(), *offset))
+            })
+            .collect()
     }
 
     /// rt's table.
@@ -147,6 +176,51 @@ impl VisibleFunctionTable<RtPlatform> for RtObj<RtFunctionTable> {
         });
         crate::recorder::rec_done!(recorded_call, recorded_answer);
         recorded_answer
+    }
+
+    /// rt has no words for an argument buffer: the table keeps the binding here, which the
+    /// dispatch that binds the table reads (the reader `argument_buffer`). A nil buffer unbinds
+    /// the index, as Metal's nil does. A buffer whose device address the platform has not (an
+    /// inert one) binds nothing.
+    fn set_argument_buffer(
+        &self,
+        index: u64,
+        buffer: Option<&<RtPlatform as Platform>::Buffer>,
+        offset: u64,
+    ) -> RaiseResult<()> {
+        use crate::core::platform::resource::Buffer as _;
+        let mut arguments = self.arguments.lock().unwrap_or_else(|e| e.into_inner());
+        let mut objects = self
+            .argument_objects
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match buffer {
+            None => {
+                arguments.remove(&index);
+                objects.remove(&index);
+                self.rt.set_argument(index as u32, 0);
+            }
+            Some(buffer) => {
+                let address = buffer.gpu_address();
+                if address != 0 {
+                    // The wired address: what the intersector's `[[buffer(index)]]` reads, the
+                    // table's words past its entries (the translator passes it to the call).
+                    self.rt
+                        .set_argument(index as u32, address.saturating_add(offset));
+                    arguments.insert(index, (address, offset, buffer.length()));
+                    objects.insert(index, buffer.clone());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn argument_buffer(&self, index: u64) -> Option<(u64, u64, u64)> {
+        self.arguments
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&index)
+            .copied()
     }
 }
 

@@ -1214,6 +1214,8 @@ const MESH: u8 = 32;
 const VERTICES: u8 = VERTEX | POST_TESSELLATION;
 /// The stages that run as threadgroups of a grid: kernels, object and mesh functions.
 const GRIDS: u8 = KERNEL | OBJECT | MESH;
+/// An intersection function: a pipeline stage list never names it, so no other bit reaches it.
+const INTERSECTION: u8 = 64;
 const ANY: u8 = KERNEL | VERTICES | FRAGMENT | OBJECT | MESH;
 
 fn stage_bit(stage: &Stage) -> u8 {
@@ -1258,6 +1260,8 @@ fn input_in_stage(role: &ParamRole, stage: &Stage) -> bool {
         ParamRole::Threadgroup(_) => KERNEL | FRAGMENT | OBJECT,
         ParamRole::Imageblock(_) => KERNEL | FRAGMENT,
         ParamRole::StageIn { .. } => KERNEL,
+        // An intersection function is its own stage, and none of the pipeline stages run it.
+        ParamRole::IntersectionArgument(_) | ParamRole::IntersectorArgument { .. } => INTERSECTION,
         ParamRole::Payload { .. } => OBJECT | MESH,
         ParamRole::MeshGridProperties => OBJECT,
         ParamRole::Mesh(_) => MESH,

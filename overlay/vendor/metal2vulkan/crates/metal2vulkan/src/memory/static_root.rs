@@ -11,12 +11,12 @@ pub use super::plan::analyze_memory;
 pub use super::plan::MemoryPlan;
 
 use crate::air::Entry;
-use crate::error::{Error, Feature, Unsupported};
+use crate::error::Error;
 use crate::pipeline::sym::Stage;
 
-/// The pipeline stage of an AIR entry point. An intersection function is not a stage of a
-/// pipeline: it runs inside a ray query's traversal, so it has none and is refused here rather
-/// than given another stage's memory model.
+/// The pipeline stage of an AIR entry point. An intersection function has none as an entry point
+/// (it is no entry), but its plan is a unit of its own, so [`Stage::Intersection`] names it rather
+/// than another stage's memory model.
 pub fn stage_of(e: &Entry) -> Result<Stage, Error> {
     Ok(match e.ep.stage {
         crate::air::abi::Stage::Kernel { .. } => Stage::Kernel,
@@ -24,10 +24,8 @@ pub fn stage_of(e: &Entry) -> Result<Stage, Error> {
         crate::air::abi::Stage::Fragment { .. } => Stage::Fragment,
         crate::air::abi::Stage::Object { .. } => Stage::Object,
         crate::air::abi::Stage::Mesh { .. } => Stage::Mesh,
-        crate::air::abi::Stage::Intersection => {
-            return Err(Error::Unsupported(Unsupported::not_implemented(
-                Feature::IntersectionFunctionTable,
-            )))
-        }
+        // A function an intersection table holds: planned as its own unit, emitted into the module
+        // of the shader whose query calls it.
+        crate::air::abi::Stage::Intersection => Stage::Intersection,
     })
 }

@@ -2756,6 +2756,15 @@ typedef struct {
 // hold, a range past the table, a handle the platform refuses) sets none of its entries.
 #define RGFX_CMD_FUNCTION_TABLE_SET 568
 
+// Command `FUNCTION_TABLE_SET_BUFFER` ([`RgfxFunctionTableSetBuffer`]), where the guest took
+// [`RGFX_FEATURE_FUNCTION_POINTERS`]: the intersection functions of table `obj_id` read argument
+// buffer `index` at byte `offset` of buffer `buffer_obj_id` (`setBuffer:offset:atIndex:` of an
+// `MTLIntersectionFunctionTable`), 0 for a nil buffer, which unbinds the index. Unlike
+// `FUNCTION_TABLE_SET` the binding is the table's, not an entry's: every entry's function reads
+// it as its own `[[buffer(index)]]`. Ring 0, carried out before any command buffer the process
+// posts after it; not answered.
+#define RGFX_CMD_FUNCTION_TABLE_SET_BUFFER 578
+
 // Command `DYNAMIC_LIBRARY_CREATE` ([`RgfxDynamicLibraryCreate`]), where the guest took
 // [`RGFX_FEATURE_DYNAMIC_LIBRARIES`]: library `library_obj_id` as a dynamic library
 // (`newDynamicLibrary:error:`), made under `obj_id`, answered by [`RGFX_EVT_COMPLETE`]:
@@ -5785,6 +5794,21 @@ typedef struct {
   uint64_t count;
 } RgfxFunctionTableSet;
 
+// `FUNCTION_TABLE_SET_BUFFER`: the argument buffer of table `obj_id`'s intersection functions at
+// `index`: `buffer_obj_id` at byte `offset` (0 unbinds it).
+typedef struct {
+  // [`RGFX_CMD_FUNCTION_TABLE_SET_BUFFER`].
+  RgfxMsgHeader header;
+  // The table: one of the sender's.
+  uint64_t obj_id;
+  // The buffer: one of the sender's, or 0 for nil.
+  uint64_t buffer_obj_id;
+  // The byte offset the functions read the buffer at.
+  uint64_t offset;
+  // The function argument's buffer index (`[[buffer(index)]]`).
+  uint64_t index;
+} RgfxFunctionTableSetBuffer;
+
 // `GET_DISPLAYS`: no payload.
 typedef struct {
   // [`RGFX_CMD_GET_DISPLAYS`].
@@ -6875,6 +6899,25 @@ typedef struct RgfxOpAccelerationStructureBuildInstances {
   uint32_t source_count;
 } RgfxOpAccelerationStructureBuildInstances;
 
+// Op `ACCELERATION_STRUCTURE_BUILD_BOXES` ([`RgfxOpAccelerationStructureBuildBoxes`]): build the
+// structure `as_obj_id` over `box_count` bounding boxes at `box_offset` bytes into
+// `box_buffer_obj_id`, `box_stride` bytes apart, each the six floats of `MTLAxisAlignedBoundingBox`:
+// its minimum x, y and z, then its maximum x, y and z (RAYTRACING-HOST-EXPERIMENT).
+#define RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_BOXES 0x223
+typedef struct RgfxOpAccelerationStructureBuildBoxes {
+  // The record's header.
+  RgfxMsgHeader header;
+  // The structure's object id.
+  uint64_t as_obj_id;
+  // The buffer holding the boxes.
+  uint64_t box_buffer_obj_id;
+  // The byte offset of the first box in that buffer.
+  uint64_t box_offset;
+  // How many boxes there are.
+  uint32_t box_count;
+  // The bytes between boxes.
+  uint32_t box_stride;
+} RgfxOpAccelerationStructureBuildBoxes;
 // `drawMeshThreads:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:`. The `MTLSize` fields
 // are `NSUInteger`.
 typedef struct {

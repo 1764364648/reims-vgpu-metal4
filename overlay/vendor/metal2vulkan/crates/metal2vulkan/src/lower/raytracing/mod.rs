@@ -352,8 +352,19 @@ fn slot_of(b: &ParamBinding) -> Result<(u32, AccelerationStructureLevel), Error>
 /// argument whose every reader is an instance count query has no descriptor: each query reads the
 /// binder's count, which needs no device feature.
 pub fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<(), Error> {
+    // The intersector's query values: the call site passes them, no pipeline binds one, so the
+    // plan has nothing to make of them (the emitted function takes each as its own parameter).
+    if let ParamRole::IntersectionArgument(_) = &b.role {
+        return Ok(());
+    }
     if let ParamRole::IntersectionTable(arg) = &b.role {
         return select_table(cx, b, arg);
+    }
+    // The intersector's own argument: a buffer the table binds, whose slot lies in the tables'
+    // range and whose memory is planned as any buffer's, so every read of it lowers through the
+    // buffer path (`lower::access::select_param`).
+    if let ParamRole::IntersectorArgument { .. } = &b.role {
+        return crate::lower::access::select_param(cx, b);
     }
     let at = Value::Arg(ArgIdx::new(b.param));
     let read = readers(cx, at);
@@ -381,7 +392,10 @@ pub fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<(), Error
     if !missing.is_empty() {
         return Err(Unsupported::needs_any_of(Feature::RayTracing, vec![missing]).into());
     }
-    let (slot, level) = slot_of(b)?;
+    let (slot, level) = slot_of(b).map_err(|e| {
+        eprintln!("RT param refused: param={} role={:?}", b.param, b.role);
+        e
+    })?;
     if cx
         .families
         .raytracing

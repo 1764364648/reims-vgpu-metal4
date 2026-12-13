@@ -538,3 +538,72 @@ k_noop.air     -> DECODE OK: entries=1
 
 **6）还欠什么（不假通口径）。**
 三角形 / 曲线 intersector 的签名建模（`abi::IntersectionFunction::layout()` 对 Triangle/Curve 仍返 `None`）、相交函数自有 buffer 通道（客人 `setBuffer:offset:atIndex:` 仍只记日志）、`supportsRaytracingFromRender` 仍 `false`、对象级表语义，四项都还没做。壳路径保留为显式回退（`REIMS_BOX_AS_HULLS`），该路径下 `primitive_id` 仍是「壳三角号 → 盒号」的 `/12` 折回。
+
+### 8.10 第二项收口：相交函数的自有 buffer 通道（2026-12-13）
+
+这一项只讲一件事：**客人 `MTLIntersectionFunctionTable setBuffer:offset:atIndex:` 绑进表里的 buffer，真能被 intersector 的 `[[buffer(0)]]` 读到**，不是只记日志。
+
+**1）链路。** 客人 `RgfxFunctionTable.mm::setBuffer:offset:atIndex:` → 命令 `RGFX_CMD_FUNCTION_TABLE_SET_BUFFER`（578；原编号 772 被 kext 的准入闸门拒，必须落在 513..751）→ kext `rgfxSubmitAdmitted` → 宿主 `decode/function_table.rs::function_table_set_buffer` → 表对象按 index 记住 buffer/offset → 转译器给 intersector 的自有 buffer 参数分配合成槽 30（`INTERSECTOR_ARGUMENT_SLOT_BASE`，从 30 往小取，必须 `< BUFFER_SLOTS=31`）→ dispatch 时表的 argument buffer 绑到槽 30 → 着色器读到 `scale[0]`。
+
+**2）三个真拦住的地方。**
+- **push 放置合并**：intersector 的内存计划走 `Stage::Intersection`，而 `push::window` 对该阶段返回 `(0,0)`，于是它所有字段（连 `PushField::ArgumentTableAddress`）都溢出进参数块，读「参数块地址」时要先读参数块地址 → 自引用递归。改成 intersector 字段与 kernel 字段合并成一份 placement（`lower/select.rs::select`），并过滤掉 `ArgumentTableAddress`。
+- **runtime 拒 `Stage::Intersection` 的 placement**：`metal2vulkan-runtime/src/pipeline.rs` 的 KernelInput 解析原先只认 kernel；改为接受 `Stage::Intersection` 的 placement（直接跳过，`push_len`/`block_len` 仍取 kernel）与 `SlotRef{stage:Intersection}`。
+- **表对象没保存 argument buffer**：`rt_platform/function_table.rs` 新增 `argument_objects: Mutex<BTreeMap<u64, RtObj<RtBuffer>>>` 及访问器；`rt_platform/compute.rs` 在 `SetVisibleFunctionTable` / `SetVisibleFunctionTables` 两个 arm 里把合成槽 30 绑上。
+
+**3）真机证据（`boxbuf.m`，exe 257,727,488 字节）。**
+
+```
+OUT_DISTANCE: 3.000000      ← intersector 读到的 distance 就是表绑的 buffer 里的 3.0
+OUT_PRIMITIVE_ID: 0.0
+OUT_TYPE: 2.0               ← Metal 的 bounding_box
+OUT_ENCODER_SCALE: 7.0      ← encoder 自己的 user buffer，没串槽
+INTERSECTOR_BUFFER_READ: OK
+RESULT: PASS (0 failures)
+```
+
+`OUT_DISTANCE` 是 intersector 从 table 绑的 buffer 里读出来的常量 3.0（盒面几何距离是 1.0/2.0），`OUT_ENCODER_SCALE` 同时是 7.0，说明「表绑的槽」与「encoder 直接绑的槽」是两条独立通道。
+
+**4）已知边界。** 合成槽目前只接 index 0（`checked_sub` 跳过 index>0），用户自己写 `[[buffer(30)]]` 会撞槽且没有检测；这两条都记在这里，不假装没有。
+
+### 8.11 第三项收口：三角形 intersector 的签名建模与真机调用（2026-12-13）
+
+这一项只讲一件事：**`[[intersection(triangle, triangle_data)]]` 的相交函数，从签名建模、管线选中、发射、到每个三角形候选处被真正调用，整条链在真机跑通**。
+
+**1）先查官方口径（用户要求「先查再写」）。**
+- 三角形 intersector 的签名是 `bool f(uint primitive_id [[primitive_id]], uint geometry_id [[geometry_id]], float2 barycentric [[barycentric_coord]], device X *bufs [[buffer(0)]])`，返回 `bool`（接受/拒绝），**没有 distance 输出**——距离由查询自己拥有。box 才是 `BoundingBoxResult { bool accept [[accept_intersection]]; float distance [[distance]] }`。
+- `[[geometry_id]]` 可以省略（实测 AIR 元数据就是 `params=3, roles=[PrimitiveId, Barycentric]`）。
+- 另外确认：`opaque=YES` 的几何，Metal **跳过相交函数**、直接当命中（`MTLAccelerationStructureGeometryDescriptor.opaque` 官方文档原文）。来源：WWDC20 10012、WWDC21 10149、Apple 文档 `opaque`、`MTLAccelerationStructureGeometryDescriptor`。
+
+**2）ABI 建模（`metal2vulkan-air/src/abi`）。**
+`IntersectionParam` 增加 `GeometryId`、`Barycentric`；`IntersectionFunction::layout()` 按 kind 分派：BoundingBox 保持原逻辑；Triangle 要求 **stated roles 是 `[PrimitiveId, GeometryId, Barycentric]` 的严格递增子序列**（允许跳过 `geometry_id`）、`params >= stated.len()`、结果必须 `accept=true && distance=false`，否则 `None`。`abi/module.rs::intersection_signature` 补解析 `air.geometry_id`、`air.barycentric_coord`。
+
+中途踩过一次真实的错：第一版要求「严格前缀」，真机跑出来 `layout=false`，plan 不选 intersector，三角形候选走 `table_accepts` 直接 confirm——就是兜底形态（`INTERSECTOR_RAN: FAIL` / `OUT_ISECT_COUNT: 0`，但 `TRIANGLE_HIT: OK`）。加了 `RT isect plan:` 诊断才看到真实 roles 是 `[PrimitiveId, Barycentric]`，改成子序列模型后 `layout=true`、`chosen=true`。
+
+**3）发射与调用。**
+- `lower/emit.rs::emit_intersection_function` 不再硬编码「5 参 + 1 fat pointer」，改为遍历 `i.ep.params`：`IntersectionArgument` 按角色取类型（Origin/Direction→`vec3<f32>`、Min/MaxDistance→`f32`、PrimitiveId/GeometryId→`u32`、Barycentric→`vec2<f32>`），`IntersectorArgument` 计自有参数个数（各为 `vec2<u32>` fat pointer），返回类型按 `i.result.distance` 取 `{bool,f32}` 或 `bool`。
+- `lower/raytracing/emit.rs::traverse` 按 kind 分叉：三角形 intersector 只在三角形候选上进入，依次 `RayQueryGetIntersectionPrimitiveIndexKHR` / `GeometryIndex` / `Barycentrics`（`vec2<f32>`），按 `ids` 顺序组参数 + 末尾 fat pointer，调用后按返回的 `bool` 决定 `confirm`。
+- `lower/select.rs` 的 `Intersector` 带上 `kind` / `result`，并由 `EmitCx` 传到发射侧与调用侧。
+
+**4）真机最后两道坎。**
+- `Internal(InternalError { kind: Invariant, detail: "an acceleration structure without its role" })`：`lower/raytracing/mod.rs::select_param` 没有处理 `ParamRole::IntersectionArgument`（box 探针里这些参数恰好没被读，所以一直没暴露），补上「查询值由调用点传，计划无需绑定」后管线编译通过。
+- 编译通过但 `OUT_ISECT_COUNT: 0.0`：Vulkan 侧三角形几何被硬编码成 `OPAQUE`，不透明候选由遍历自己结清、根本不交给着色器。`rt_platform/acceleration.rs::triangles()` 改成非 opaque（AABB 已经是这个口径），探针同步改 `opaque = NO`。
+
+**5）真机证据（`triisect.m`，exe 257,674,240 字节，客人 bundle 2,491,536 字节）。**
+三角形 BLAS 一个图元、`opaque=NO`；intersector 两参 `bool tri_isect(uint prim [[primitive_id]], float2 bary [[barycentric_coord]], device float *ctl [[buffer(0)]])`，体内 `ctl[2]++`、`ctl[1]=prim`、`return bary.x >= ctl[0];`；kernel 先 `ctl[0]=2.0` trace 一次、再 trace 一次。
+
+```
+OUT_DISTANCE: 2.000000
+OUT_PRIMITIVE_ID: 0.0
+OUT_TYPE: 1.0               ← Metal 的 triangle
+OUT_BARY_X: 0.250000 BARY_Y: 0.250000
+OUT_ISECT_PRIM: 0.0
+OUT_ISECT_COUNT: 2.0        ← intersector 真被调了两次（两次 trace）
+OUT_REJECT_DISTANCE: 0.000000 REJECT_TYPE: 0.0   ← bary.x >= 2.0 为假，拒绝生效
+TRIANGLE_HIT / TRIANGLE_DISTANCE / TRIANGLE_PRIMITIVE_ID / BARYCENTRICS_DELIVERED /
+INTERSECTOR_RAN / INTERSECTOR_SAW_PRIMITIVE / INTERSECTOR_REFUSAL_HONOURED 全 OK
+RESULT: PASS (0 failures)
+```
+
+宿主日志对应整条链：`RT isect plan … kind=Triangle params=3 roles=[PrimitiveId, Barycentric] accept=true distance=false layout=true` → `RT plan … chosen=true` → `RT isect: merged=Some(f4)` → `RT isect: emitted` → `RT traverse: call=true table=true`。计数 2 / 拒绝归零 只可能来自 intersector 自身执行。
+
+**6）还欠什么。** `IntersectionKind::Curve` 仍未建模（`layout()` 返 `None`，需要曲线几何与 `geometry_type`，客人侧连曲线几何描述符都没有）；`supportsRaytracingFromRender` 仍 `false`；对象级表语义未做。三项都还在下面的清单里。

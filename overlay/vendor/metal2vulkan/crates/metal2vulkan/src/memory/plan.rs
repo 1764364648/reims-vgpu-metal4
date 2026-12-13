@@ -967,6 +967,10 @@ impl Planner<'_> {
         for b in &self.e.ep.params {
             let (arg, argument_buffer) = match &b.role {
                 ParamRole::Buffer(arg) => (arg, false),
+                // An intersection function's own `[[buffer(n)]]`: the table binds it, and its
+                // slot lies in the tables' range, but the memory it names is planned exactly as a
+                // pipeline-bound buffer's.
+                ParamRole::IntersectorArgument { arg } => (arg, false),
                 ParamRole::ArgumentBuffer(arg) => (arg, true),
                 _ => continue,
             };

@@ -399,9 +399,14 @@ pub struct Plan {
 pub struct Intersector {
     /// The function in the entry's module that the call reaches.
     pub def: crate::air::ir::FuncId,
-    /// The entry point its signature binds: the five intersection parameters and the answer's
-    /// layout.
+    /// The candidates its signature accepts ([`crate::air::abi::IntersectionKind`]): a box
+    /// intersector is called at bounding-box candidates, a triangle one at triangle candidates.
+    pub kind: crate::air::abi::IntersectionKind,
+    /// The entry point its signature binds: the intersection parameters and the answer's layout.
     pub ep: EntryPoint,
+    /// The fields its answer states ([`EntryPoint`]'s plan, `accept_intersection` alone or with
+    /// `distance`): what the call site reads back from the call.
+    pub result: crate::air::abi::IntersectionResult,
     /// The function's own selection.
     pub plan: Box<Plan>,
     /// The table word that selects it ([`crate::pipeline::table::FunctionHandle`]): a query calls
@@ -699,6 +704,8 @@ pub fn param_family(stage: Stage, role: &ParamRole) -> Result<LowerFamily, Error
         // An intersection parameter is the caller's value, never a binding: only an intersection
         // function states one, and the ABI check admits the role in no other stage.
         ParamRole::IntersectionArgument(_) => LowerFamily::RayTracing,
+        // The intersector's own argument, the address of its table's slot: the caller's too.
+        ParamRole::IntersectorArgument { .. } => LowerFamily::RayTracing,
         ParamRole::CommandBuffer(_)
         | ParamRole::ComputePipelineState(_)
         | ParamRole::RenderPipelineState(_) => return refuse(Feature::ArgumentBufferObjects),
@@ -1165,13 +1172,44 @@ pub fn select(
         func: e.func,
         observed,
     };
+    let push_base = crate::lower::push::base(&cx);
     let result = select_entry(cx, body, func.params.len(), widest_pin, m);
     m.release(observed_bytes);
     m.release(root_bytes);
     let mut plan = result?;
     // The intersection function the entry's queries call: its body is a function of the same
-    // module, selected as a unit of its own, so the compiled module can call it per candidate.
-    plan.intersector = intersector_plan(e, mp, p, (inputs, widest_pin), m)?;
+    // module, selected as a unit of its own, so the compiled module can call it per candidate. An
+    // intersection function's own plan takes none of its own: the module states one intersector,
+    // which every call of it reaches from the entry.
+    if !matches!(e.ep.stage, crate::air::abi::Stage::Intersection) {
+        plan.intersector = intersector_plan(e, mp, p, (inputs, widest_pin), m)?;
+        // An intersection function runs inside the entry's execution and reads the entry's push
+        // block, not a window of its own (`push::window` places nothing for
+        // `Stage::Intersection`), so its fields are placed beside the entry's and both plans
+        // carry that one placement.
+        if let Some(isect) = plan.intersector.as_mut() {
+            eprintln!(
+                "RT isect: entry fields={} isect fields={}",
+                plan.push.fields.len(),
+                isect.plan.push.fields.len()
+            );
+            let fields: BTreeSet<_> = (plan.push.fields.iter())
+                .map(|f| f.field)
+                .chain(isect.plan.push.fields.iter().map(|f| f.field))
+                // The address of the block is pushed only where a field spills into it
+                // (`push::place`); a spilled plan's own field says nothing of the merged one.
+                .filter(|&f| f != crate::pipeline::sym::PushField::ArgumentTableAddress)
+                .collect();
+            let placement = crate::lower::push::place(stage, push_base, p.push_window(), &fields);
+            if plan.families.access.argument_table || placement.argument_table_size != 0 {
+                return Err(invariant(
+                    "the intersection function's fields do not fit the entry's push window",
+                ));
+            }
+            plan.push = placement.clone();
+            isect.plan.push = placement;
+        }
+    }
     Ok(plan)
 }
 
@@ -1225,15 +1263,35 @@ fn intersector_plan(
             "the intersection function's signature does not bind its parameters",
         ));
     };
-    let Some(function) = e.function_entry(target.def, ep.clone(), m)? else {
+    let Some(function) = e.function_entry(target.def, ep.clone(), m).map_err(|e| {
+        eprintln!("RT isect: function_entry failed {:?}", e);
+        e
+    })? else {
+        eprintln!(
+            "RT isect: function_entry none def={:?} ep_func={:?} params={:?}",
+            target.def,
+            ep.func,
+            e.module.func(target.def).map(|f| f.params.len())
+        );
         return Err(invariant(
             "the planned intersection function is not a defined function of the module",
         ));
     };
-    let plan = select(&function, mp, p, at, m)?;
+    // The function's own memory: its parameters are its own, so its plan counts the slots of its
+    // `[[buffer(n)]]` arguments, which the entry's plan has none of.
+    let imp = crate::memory::plan::analyze_memory(&function, p, m).map_err(|e| {
+        eprintln!("RT isect: analyze_memory failed {:?}", e);
+        e
+    })?;
+    let plan = select(&function, &imp, p, at, m).map_err(|e| {
+        eprintln!("RT isect: select failed {:?}", e);
+        e
+    })?;
     Ok(Some(Intersector {
         def: target.def,
+        kind: target.function.kind,
         ep,
+        result: target.function.result,
         plan: Box::new(plan),
         word: target.word,
     }))

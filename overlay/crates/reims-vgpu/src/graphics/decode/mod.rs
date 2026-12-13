@@ -118,7 +118,8 @@ use reims_vgpu_graphics::wire::{
     RGFX_CMD_BUFFER_ESCAPED, RGFX_CMD_BUFFER_MANAGED_AT_OFFSET, RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
     RGFX_CMD_BUFFER_OVER_PAGES, RGFX_CMD_BUFFER_OVER_SURFACE_PAGES, RGFX_CMD_COMMAND_BUFFER,
     RGFX_CMD_COMPUTE_PIPELINE_CREATE, RGFX_CMD_DEPTH_STENCIL_CREATE, RGFX_CMD_EVENT_CREATE,
-    RGFX_CMD_FENCE_CREATE, RGFX_CMD_FUNCTION_TABLE_SET, RGFX_CMD_HEAP_CREATE,
+    RGFX_CMD_FENCE_CREATE, RGFX_CMD_FUNCTION_TABLE_SET, RGFX_CMD_FUNCTION_TABLE_SET_BUFFER,
+    RGFX_CMD_HEAP_CREATE,
     RGFX_CMD_HEAP_OVER_HOST_MEMORY, RGFX_CMD_HEAP_OVER_PAGES, RGFX_CMD_HEAP_OVER_POOL,
     RGFX_CMD_ICB_CREATE, RGFX_CMD_ICB_SLOTS, RGFX_CMD_ICB_SLOTS_IN_PAGES, RGFX_CMD_ICB_WRITE,
     RGFX_CMD_LIBRARY_CREATE, RGFX_CMD_LIBRARY_FROM_REGION, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER,
@@ -5285,6 +5286,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         };
         // The rt platform's boot diagnostics name an import by the message it was made under.
         reims_vgpu_vulkan::rt_platform::diag::message(header.r#type);
+        if header.r#type >= 0x23f {
+            eprintln!("RT dbg hi cmd=0x{:x} len={}", header.r#type, message.len());
+        }
         match header.r#type {
             RGFX_CMD_OBJECT_DESTROY => {
                 let Some(m) = read::<RgfxObjectDestroy>(message) else {
@@ -5458,6 +5462,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             RGFX_CMD_ICB_CREATE => Ok(self.new_icb(device, message, false)?.map(|_| ())),
             RGFX_CMD_ICB_WRITE => self.icb_write(message),
             RGFX_CMD_FUNCTION_TABLE_SET => self.function_table_set(message),
+            RGFX_CMD_FUNCTION_TABLE_SET_BUFFER => self.function_table_set_buffer(message),
             RGFX_CMD_ICB_SLOTS => self.icb_slots(message),
             RGFX_CMD_ICB_SLOTS_IN_PAGES => self.icb_slots_in_pages(device, message),
             RGFX_CMD_DEPTH_STENCIL_CREATE => {
@@ -5484,21 +5489,35 @@ impl<P: Platform> GraphicsDecoder<P> {
                 // refused for too.
                 match device.new_acceleration_structure(m.size, m.ty) {
                     Some(structure) => {
+                        eprintln!("RT ascreate: made as={} size={} ty={}", m.as_obj_id, m.size, m.ty);
                         self.store(m.as_obj_id, Entry::of(ObjHandle::AccelerationStructure(structure)));
                         Ok(Ok(()))
                     }
                     None => {
+                        eprintln!("RT ascreate: refused as={} size={} ty={}", m.as_obj_id, m.size, m.ty);
                         Ok(Err(DecodeError::Refused))
                     }
                 }
             }
             RGFX_CMD_ACCELERATION_STRUCTURE_BUILD => {
+                eprintln!("RT asbuild: arrived len={}", message.len());
                 let Some(m) = read::<RgfxOpAccelerationStructureBuild>(message) else {
+                    eprintln!("RT asbuild: read refused");
                     return Ok(Err(DecodeError::Malformed));
                 };
+                eprintln!(
+                    "RT asbuild: as={} vb={} vo={} stride={} maxv={} tris={}",
+                    m.as_obj_id,
+                    m.vertex_buffer_obj_id,
+                    m.vertex_offset,
+                    m.stride,
+                    m.max_vertex,
+                    m.triangle_count
+                );
                 // The build reads the vertices by the buffer's device address, which the platform's
                 // buffer answers: the guest's address is the lane's own and names nothing on Vulkan.
                 let Some(ObjHandle::Buffer(buffer)) = self.named(m.vertex_buffer_obj_id) else {
+                    eprintln!("RT asbuild: vertex buffer {} not held", m.vertex_buffer_obj_id);
                     return Ok(Err(DecodeError::Malformed));
                 };
                 let vertices = buffer.gpu_address() + m.vertex_offset;

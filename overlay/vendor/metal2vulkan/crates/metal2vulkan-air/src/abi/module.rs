@@ -116,6 +116,8 @@ fn intersection_signature(
                     b"air.min_distance" => roles.push(IntersectionParam::MinDistance),
                     b"air.max_distance" => roles.push(IntersectionParam::MaxDistance),
                     b"air.primitive_id" => roles.push(IntersectionParam::PrimitiveId),
+                    b"air.geometry_id" => roles.push(IntersectionParam::GeometryId),
+                    b"air.barycentric_coord" => roles.push(IntersectionParam::Barycentric),
                     b"air.accept_intersection" => result.accept = true,
                     b"air.distance" => result.distance = true,
                     _ => {}

@@ -375,7 +375,11 @@ impl RtComputeEncoder {
                 // top level one built over it: Vulkan traverses only a top level structure, while
                 // Metal's primitive structure is traversed directly.
                 let handle = acceleration_structure.and_then(|a| {
-                    a.with(|s| s.wrap_handle().unwrap_or_else(|| s.raw()))
+                    a.with(|s| {
+                        let wrapped = s.wrap_handle();
+                        eprintln!("RT bind: index={buffer_index} wrapper={}", wrapped.is_some());
+                        wrapped.unwrap_or_else(|| s.raw())
+                    })
                 });
                 e.set_acceleration_structure(handle, small(buffer_index)?)?;
             }
@@ -385,6 +389,13 @@ impl RtComputeEncoder {
             } => {
                 let table = function_table.map(|t| t.rt());
                 e.set_visible_function_table(table, small(buffer_index)?)?;
+                if let Some(table) = function_table {
+                    for (index, buffer, offset) in table.argument_objects() {
+                        if let Some(slot) = INTERSECTOR_ARGUMENT_SLOT_BASE.checked_sub(index) {
+                            e.set_buffer(Some(buffer.rt()), offset, slot)?;
+                        }
+                    }
+                }
             }
             ComputeCmd::SetVisibleFunctionTables {
                 function_tables,
@@ -393,6 +404,13 @@ impl RtComputeEncoder {
                 let at = slots(range, &[function_tables.len()])?;
                 for (table, index) in function_tables.iter().zip(at) {
                     e.set_visible_function_table(table.map(|t| t.rt()), index)?;
+                    if let Some(table) = table {
+                        for (at, buffer, offset) in table.argument_objects() {
+                            if let Some(slot) = INTERSECTOR_ARGUMENT_SLOT_BASE.checked_sub(at) {
+                                e.set_buffer(Some(buffer.rt()), offset, slot)?;
+                            }
+                        }
+                    }
                 }
             }
             ComputeCmd::UpdateFence { fence } => e.update_fence(fence)?,
@@ -419,6 +437,10 @@ impl RtComputeEncoder {
         Ok(())
     }
 }
+
+/// The kernel's synthetic buffer slot the intersector's `[[buffer(0)]]` reads
+/// (`metal2vulkan_air::abi::INTERSECTOR_ARGUMENT_SLOT_BASE`, from the buffer slots' top).
+const INTERSECTOR_ARGUMENT_SLOT_BASE: u32 = 30;
 
 /// Whether `cmd` is a dispatch, which runs the kernel of the pipeline state set.
 fn dispatches(cmd: &ComputeCmd<'_, RtPlatform>) -> bool {

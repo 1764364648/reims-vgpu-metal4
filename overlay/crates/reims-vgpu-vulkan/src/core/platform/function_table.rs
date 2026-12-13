@@ -36,4 +36,20 @@ pub trait VisibleFunctionTable<P: Platform>: Handle {
     /// table does, so a range past the table's size is the platform's refusal (a raise, or a
     /// refusal it counts), and sets none of them.
     fn set_opaque_triangles(&self, range: NsRange) -> RaiseResult<()>;
+    /// sel: setBuffer:offset:atIndex:
+    /// The intersection functions of every entry read their own argument buffer `index` at byte
+    /// `offset` of `buffer` (`None` for nil, which unbinds the index). Metal's intersection
+    /// function table carries these bindings beside its entries, so the binding is the table's,
+    /// not an entry's: the function an entry calls reads it as its `[[buffer(index)]]` argument.
+    /// The platform keeps it for the dispatch that binds the table, where the functions read the
+    /// buffer's device address.
+    fn set_argument_buffer(
+        &self,
+        index: u64,
+        buffer: Option<&P::Buffer>,
+        offset: u64,
+    ) -> RaiseResult<()>;
+    /// The binding `set_argument_buffer` made at `index`: the buffer's device address, the byte
+    /// offset and the buffer's length; `None` where the index is unbound.
+    fn argument_buffer(&self, index: u64) -> Option<(u64, u64, u64)>;
 }

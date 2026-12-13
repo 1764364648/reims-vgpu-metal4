@@ -327,6 +327,11 @@ pub enum IntersectionParam {
     MaxDistance,
     /// `air.primitive_id` (`[[primitive_id]]`): the candidate's id within its instance.
     PrimitiveId,
+    /// `air.geometry_id` (`[[geometry_id]]`): the index of the geometry the candidate came from.
+    GeometryId,
+    /// `air.barycentric_coord` (`[[barycentric_coord]]`): the triangle candidate's barycentric
+    /// coordinates, `float2`.
+    Barycentric,
 }
 
 /// The result an intersection function answers, as the fields its return type names
@@ -343,9 +348,13 @@ pub struct IntersectionResult {
 /// parameters are, in order, and the fields its result states.
 ///
 /// Apple states the bounding-box signature (`[[intersection(bounding_box)]]`) as the five ids
-/// [`IntersectionFunc::layout`] returns, in that order, before the function's own arguments (the
-/// buffers a table binds); its result is a struct of `accept_intersection` and `distance`. The
-/// triangle and curve signatures are not modelled here, so they have no layout.
+/// [`IntersectionLayout`]'s producer returns, in that order, before the function's own arguments
+/// (the buffers a table binds); its result is a struct of `accept_intersection` and `distance`.
+/// It states the triangle signature (`[[intersection(triangle, triangle_data)]]`) as the ids
+/// `[[primitive_id]]`, `[[geometry_id]]` and `[[barycentric_coord]]`, in that order, or a
+/// subsequence of them (a function that takes no `[[geometry_id]]` states the first and the
+/// third); its result is `accept_intersection` alone. The curve signatures are not modelled
+/// here, so they have no layout.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct IntersectionLayout {
     /// The intersection parameters, in parameter order, before the function's own arguments.
@@ -395,33 +404,62 @@ impl IntersectionFunction {
             IntersectionParam::MaxDistance,
             IntersectionParam::PrimitiveId,
         ];
-        // The five ids, and only them: the parameters after them are the function's own arguments,
-        // which a table binds rather than a dispatch passes. A module that tags none of the five
-        // still states the kind and the arity; the bounding-box order is fixed, so its signature
-        // is the canonical one.
-        let first: Vec<IntersectionParam> = if self.params_roles.is_empty()
-            && self.kind == IntersectionKind::BoundingBox
-            && self.params >= BOUNDING_BOX.len() as u32
-        {
-            BOUNDING_BOX.to_vec()
-        } else {
-            self.params_roles
-                .iter()
-                .copied()
-                .take(BOUNDING_BOX.len())
-                .collect()
-        };
-        if first != BOUNDING_BOX {
-            return None;
-        }
+        /// The triangle signature's ids, in the order Apple states them
+        /// (`[[intersection(triangle, triangle_data)]]`): the candidate's primitive and geometry
+        /// indices and its barycentric coordinates. A function may state fewer of them, as a
+        /// prefix of this order, and it answers `bool` (accept) alone.
+        const TRIANGLE: [IntersectionParam; 3] = [
+            IntersectionParam::PrimitiveId,
+            IntersectionParam::GeometryId,
+            IntersectionParam::Barycentric,
+        ];
         match self.kind {
-            IntersectionKind::BoundingBox => Some(IntersectionLayout {
-                params: first,
-                result: self.result,
-            }),
-            IntersectionKind::Triangle | IntersectionKind::Curve | IntersectionKind::Unknown => {
-                None
+            IntersectionKind::BoundingBox => {
+                let first: Vec<IntersectionParam> = if self.params_roles.is_empty()
+                    && self.params >= BOUNDING_BOX.len() as u32
+                {
+                    BOUNDING_BOX.to_vec()
+                } else {
+                    self.params_roles
+                        .iter()
+                        .copied()
+                        .take(BOUNDING_BOX.len())
+                        .collect()
+                };
+                if first != BOUNDING_BOX {
+                    return None;
+                }
+                Some(IntersectionLayout {
+                    params: first,
+                    result: self.result,
+                })
             }
+            // The triangle signature is the ids the module states, in Apple's order: a subsequence
+            // of that order, so a function that takes no `geometry_id` states
+            // `(primitive_id, barycentric_coord)`. The ids it gives no tag for are ones its type
+            // does not take. Its answer is `bool`: it accepts or rejects the candidate, and the
+            // candidate's distance is the query's own.
+            IntersectionKind::Triangle => {
+                let stated = &self.params_roles;
+                if stated.is_empty() || stated.len() > TRIANGLE.len() || self.params < stated.len() as u32 {
+                    return None;
+                }
+                let mut next = 0usize;
+                for p in stated {
+                    match TRIANGLE[next..].iter().position(|q| *q == *p) {
+                        Some(at) => next += at + 1,
+                        None => return None,
+                    }
+                }
+                if !self.result.accept || self.result.distance {
+                    return None;
+                }
+                Some(IntersectionLayout {
+                    params: stated.clone(),
+                    result: self.result,
+                })
+            }
+            IntersectionKind::Curve | IntersectionKind::Unknown => None,
         }
     }
 }
@@ -474,10 +512,12 @@ impl EntryPoint {
     pub fn intersection(module: &crate::ir::Module, f: &IntersectionFunction) -> Option<EntryPoint> {
         let layout = f.layout()?;
         let func = module.func(f.func)?;
-        if func.params.len() != layout.params.len() {
+        // The five ids first, then the function's own arguments, the buffers its table binds
+        // (`[[buffer(n)]]`), which the intersect call passes rather than the pipeline binding.
+        if func.params.len() < layout.params.len() {
             return None;
         }
-        let mut params = Vec::with_capacity(layout.params.len());
+        let mut params = Vec::with_capacity(func.params.len());
         for (i, role) in layout.params.iter().enumerate() {
             params.push(ParamBinding {
                 param: u32::try_from(i).ok()?,
@@ -486,6 +526,36 @@ impl EntryPoint {
                 predicate: None,
                 // `!air.intersection` states the ids and their order, not the sizes a buffer
                 // argument's metadata states: nothing a dispatch passes has one.
+                ty: ArgTypeInfo {
+                    size: None,
+                    align: None,
+                    name: None,
+                },
+                name: None,
+            });
+        }
+        // The function's own arguments: the table's argument slots, in parameter order. Their
+        // slots lie in the tables' own range, past every slot a pipeline binds, since the table
+        // binds them rather than the dispatch.
+        for i in layout.params.len()..func.params.len() {
+            let index = u32::try_from(i - layout.params.len()).ok()?;
+            params.push(ParamBinding {
+                param: u32::try_from(i).ok()?,
+                role: ParamRole::IntersectorArgument {
+                    arg: BufferArg {
+                        location: Slot {
+                            index: AbiInt::Const(intersector_argument_slot(index)),
+                            count: AbiInt::Const(1),
+                        },
+                        access: Access::ReadWrite,
+                        space: AddrSpace::Device,
+                        buffer_size: None,
+                        layout: None,
+                        raster_order_group: None,
+                    },
+                },
+                unused: false,
+                predicate: None,
                 ty: ArgTypeInfo {
                     size: None,
                     align: None,
@@ -895,6 +965,19 @@ pub enum PatchInput {
     },
 }
 
+/// The highest buffer slot an intersection function's own `[[buffer(n)]]` arguments take: a table
+/// binds them, not the pipeline, so they take slots from the top of a dispatch's buffer range
+/// (`[[buffer(n)]]` `n` becomes `INTERSECTOR_ARGUMENT_SLOT_BASE - n`), where a pipeline's own
+/// signature rarely reaches. The encoder refuses an index past the last slot, so the tables' slots
+/// cannot lie past them.
+pub const INTERSECTOR_ARGUMENT_SLOT_BASE: u32 = 30;
+
+/// The slot of an intersection function's `[[buffer(index)]]` argument: its index counted down
+/// from the top of the dispatch's buffer range ([`INTERSECTOR_ARGUMENT_SLOT_BASE`]).
+pub fn intersector_argument_slot(index: u32) -> u32 {
+    INTERSECTOR_ARGUMENT_SLOT_BASE.saturating_sub(index)
+}
+
 /// The role of an entry parameter or argument-buffer member.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ParamRole {
@@ -952,6 +1035,15 @@ pub enum ParamRole {
     /// One intersection parameter of an intersection function (`air.origin` and its siblings):
     /// the value a dispatch passes the call, not a binding of the pipeline's.
     IntersectionArgument(IntersectionParam),
+    /// The intersection function's own argument, the buffer its table binds at
+    /// `[[buffer(n)]]`: the intersect call passes it as a buffer pointer, and the slot it names
+    /// is the table's argument slot, moved into the slots the tables' arguments alone use
+    /// ([`INTERSECTOR_ARGUMENT_SLOT_BASE`]).
+    IntersectorArgument {
+        /// `air.location_index` of the table's `[[buffer(n)]]`, its index moved into the tables'
+        /// range.
+        arg: BufferArg,
+    },
     /// `air.indirect_constant`: a plain value in an argument buffer.
     IndirectConstant {
         /// `air.location_index`: the member's own part of its `[[id(n)]]`.
@@ -1117,6 +1209,7 @@ impl ParamRole {
             }
             ParamRole::Payload { .. }
             | ParamRole::IntersectionArgument(_)
+            | ParamRole::IntersectorArgument { .. }
             | ParamRole::Buffer(_)
             | ParamRole::ArgumentBuffer(_)
             | ParamRole::Threadgroup(_)
@@ -1682,6 +1775,61 @@ mod intersection_layout_tests {
     #[test]
     fn an_untagged_signature_has_no_layout() {
         assert_eq!(function(IntersectionKind::BoundingBox, 5, &[]).layout(), None);
+    }
+
+    /// A triangle function's ids come in Apple's order, as a prefix of it, and its result is
+    /// `accept_intersection` alone.
+    #[test]
+    fn triangle_layout_is_the_ids_it_states() {
+        let mut f = function(
+            IntersectionKind::Triangle,
+            3,
+            &[IntersectionParam::PrimitiveId, IntersectionParam::Barycentric],
+        );
+        f.result = IntersectionResult {
+            accept: true,
+            distance: false,
+        };
+        let layout = f.layout().expect("the triangle signature is modelled");
+        assert_eq!(
+            layout.params,
+            vec![
+                IntersectionParam::PrimitiveId,
+                IntersectionParam::Barycentric
+            ]
+        );
+        assert!(layout.result.accept);
+        assert!(!layout.result.distance);
+    }
+
+    /// A triangle function whose result states a distance is not one Metal has: a triangle
+    /// intersector answers `bool`, and the query owns the distance.
+    #[test]
+    fn a_triangle_signature_with_a_distance_has_no_layout() {
+        let f = function(
+            IntersectionKind::Triangle,
+            2,
+            &[IntersectionParam::PrimitiveId],
+        );
+        assert_eq!(f.layout(), None);
+    }
+
+    /// A triangle function whose ids are not a prefix of Apple's order is refused.
+    #[test]
+    fn a_reordered_triangle_signature_has_no_layout() {
+        let mut f = function(
+            IntersectionKind::Triangle,
+            2,
+            &[
+                IntersectionParam::Barycentric,
+                IntersectionParam::PrimitiveId,
+            ],
+        );
+        f.result = IntersectionResult {
+            accept: true,
+            distance: false,
+        };
+        assert_eq!(f.layout(), None);
     }
 
     /// A kind whose signature this front end does not model, or a type shorter than its claimed

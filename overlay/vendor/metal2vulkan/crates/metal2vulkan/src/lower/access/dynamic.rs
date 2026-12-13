@@ -389,7 +389,9 @@ pub(crate) fn stage_stores(stage: Stage) -> impl Iterator<Item = VkFeature> {
         Stage::Vertex => Some(VkFeature::VertexPipelineStoresAndAtomics),
         Stage::Fragment => Some(VkFeature::FragmentStoresAndAtomics),
         // Vulkan's stage store features name no task or mesh stage: their stores need none.
-        Stage::Kernel | Stage::Object | Stage::Mesh => None,
+        // An intersection function's stores reach the buffers its caller passes, whose stage the
+        // plan does not know; the query's own shader enables the feature it needs.
+        Stage::Kernel | Stage::Object | Stage::Mesh | Stage::Intersection => None,
     }
     .into_iter()
 }

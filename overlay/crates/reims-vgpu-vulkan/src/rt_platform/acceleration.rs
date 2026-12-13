@@ -474,7 +474,9 @@ fn triangles(
         .index_data(index_data);
     vk::AccelerationStructureGeometryKHR::default()
         .geometry_type(vk::GeometryTypeKHR::TRIANGLES)
-        .flags(vk::GeometryFlagsKHR::OPAQUE)
+        // Not opaque: a triangle intersector decides every candidate, and an opaque promise makes
+        // the traversal answer hits itself instead of handing them over (Metal's `opaque`).
+        .flags(vk::GeometryFlagsKHR::empty())
         .geometry(vk::AccelerationStructureGeometryDataKHR { triangles: data })
 }
 

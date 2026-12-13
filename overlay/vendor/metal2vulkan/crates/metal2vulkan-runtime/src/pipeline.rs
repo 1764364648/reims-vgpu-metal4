@@ -1954,6 +1954,13 @@ pub(crate) fn interface(
             {
                 buffers.push((slot.index, access(buffer.access)));
             }
+            // An intersection function's own buffer, bound at the kernel's synthetic slot
+            // (`lower::select::intersector_plan`), is a slot of this dispatch's encoder too.
+            (Stage::Intersection, SlotClass::Buffer, SlotInterface::Buffer(buffer))
+                if buffer.kind == BufferKind::Buffer =>
+            {
+                buffers.push((slot.index, access(buffer.access)));
+            }
             // A visible-function table, read as its words at the slot's pushed address: the
             // table's own, which no command writes (`crate::function_table`). An intersection
             // function table reads the same words the same way, and the guest binds it at the
@@ -1992,9 +1999,22 @@ pub(crate) fn interface(
     let mut block_len = 0;
     let mut block_address = None;
     for placement in &translated.push {
-        if placement.stage != Stage::Kernel {
+        // An intersection function reads the kernel's block (the translator places its fields
+        // beside the kernel's, `lower::select::intersector_plan`), so only the kernel's placement
+        // states the block the encoder pushes.
+        if !matches!(placement.stage, Stage::Kernel | Stage::Intersection) {
             return Err(KernelInputKind::PushField);
         }
+        if placement.stage == Stage::Intersection {
+            continue;
+        }
+        eprintln!(
+            "RT push: stage={:?} range={:?} table={} fields={}",
+            placement.stage,
+            placement.push_range,
+            placement.argument_table_size,
+            placement.fields.len()
+        );
         push_len = placement
             .push_range
             .map_or(0, |(offset, size)| offset + size);
@@ -2012,7 +2032,7 @@ pub(crate) fn interface(
                 }
                 (
                     PushField::SlotGuestBase(SlotRef {
-                        stage: Stage::Kernel,
+                        stage: Stage::Kernel | Stage::Intersection,
                         class,
                         index,
                     }),
@@ -2073,7 +2093,7 @@ pub(crate) fn interface(
                 (PushField::StageInStride(index), _) => FieldValue::StageInStride(index),
                 (
                     PushField::SlotBounds(SlotRef {
-                        stage: Stage::Kernel,
+                        stage: Stage::Kernel | Stage::Intersection,
                         class: SlotClass::Buffer,
                         index,
                     }),
@@ -2083,7 +2103,7 @@ pub(crate) fn interface(
                 // address and takes none.
                 (
                     PushField::SlotBindOffset(SlotRef {
-                        stage: Stage::Kernel,
+                        stage: Stage::Kernel | Stage::Intersection,
                         class: SlotClass::Buffer,
                         index,
                     }),

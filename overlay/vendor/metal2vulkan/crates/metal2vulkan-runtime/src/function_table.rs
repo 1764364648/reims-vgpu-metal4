@@ -16,7 +16,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use ash::vk;
-use metal2vulkan::bind::{function_table_entry_offset, function_table_header};
+use metal2vulkan::bind::{
+    function_table_argument_offset, function_table_entry_offset, function_table_header,
+    FUNCTION_TABLE_ARGUMENT_SLOTS,
+};
 use metal2vulkan::pipeline::{
     FunctionHandle, LinkedFunction, LinkedFunctions, MeshPipelineDescriptor, RenderPipelineDescriptor,
     StageSource,
@@ -173,6 +176,21 @@ impl VisibleFunctionTable {
         let at = unsafe { mapping_word(self.mapping, offset) };
         at.store(word.to_le(), Ordering::Relaxed);
     }
+
+    /// `setBuffer:offset:atIndex:`: the address the table's intersection functions read at
+    /// [`argument index`](metal2vulkan::bind::function_table_argument_offset) `index`, its offset
+    /// already added by the caller; `0` unbinds it, as Metal's nil buffer and a buffer at no
+    /// address do. The translator calls the intersector with the address, which it reads through
+    /// the slot past the entries ([`metal2vulkan::bind::FUNCTION_TABLE_ARGUMENT_SLOTS`] of them;
+    /// an index past them writes nothing).
+    pub fn set_argument(&self, index: u32, address: u64) {
+        if index >= FUNCTION_TABLE_ARGUMENT_SLOTS {
+            return;
+        }
+        let at = function_table_argument_offset(self.count, index);
+        self.write(at, address as u32);
+        self.write(at + 4, (address >> 32) as u32);
+    }
 }
 
 /// The word at byte `offset` of `mapping`.
@@ -277,7 +295,10 @@ impl RenderPipelineState {
 /// what both a compute and a render pipeline state's `newVisibleFunctionTable...` make.
 fn make_table(core: &Arc<Core>, function_count: u64) -> Result<VisibleFunctionTable, Error> {
     let entries = function_count.saturating_mul(4);
-    let length = function_table_entry_offset(0).saturating_add(entries);
+    let arguments = 8 * u64::from(FUNCTION_TABLE_ARGUMENT_SLOTS);
+    let length = function_table_entry_offset(0)
+        .saturating_add(entries)
+        .saturating_add(arguments);
     if length > MAX_BUFFER_LENGTH {
         return Err(Error::Refused(Refusal::BufferTooLong {
             length,

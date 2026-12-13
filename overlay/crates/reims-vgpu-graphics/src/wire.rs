@@ -1466,6 +1466,14 @@ pub const RGFX_CMD_FUNCTION_TABLE_CREATE: u32 = 0x237;
 /// Metal's does. Not answered: a set the host cannot carry out (a table or handle it does not
 /// hold, a range past the table, a handle the platform refuses) sets none of its entries.
 pub const RGFX_CMD_FUNCTION_TABLE_SET: u32 = 0x238;
+/// Command `FUNCTION_TABLE_SET_BUFFER` ([`RgfxFunctionTableSetBuffer`]), where the guest took
+/// [`RGFX_FEATURE_FUNCTION_POINTERS`]: the intersection functions of table `obj_id` read argument
+/// buffer `index` at byte `offset` of buffer `buffer_obj_id` (`setBuffer:offset:atIndex:` of an
+/// `MTLIntersectionFunctionTable`), 0 for a nil buffer, which unbinds the index. Unlike
+/// [`RGFX_CMD_FUNCTION_TABLE_SET`] the binding is the table's, not an entry's: every entry's
+/// function reads it as its own `[[buffer(index)]]`. Ring 0, carried out before any command
+/// buffer the process posts after it; not answered.
+pub const RGFX_CMD_FUNCTION_TABLE_SET_BUFFER: u32 = 578;
 /// A [`RGFX_CMD_FUNCTION_TABLE_SET`] entry's id for Metal's opaque triangle intersection
 /// function (`setOpaqueTriangleIntersectionFunctionWithSignature:atIndex:` and its range form):
 /// the id no handle has (every handle's id is a small object id). The host writes it as the
@@ -1688,7 +1696,10 @@ pub const RGFX_CMD_ACCELERATION_STRUCTURE_COPY: u32 = 0x221;
 /// instances of a buffer (`RgfxOpAccelerationStructureBuildInstances`), as
 /// `buildAccelerationStructure:descriptor:` does for an instance descriptor.
 pub const RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_INSTANCES: u32 = 0x222;
-/// A Private block's length is a multiple of this: 64 KiB.
+/// No Metal counterpart (RAYTRACING-HOST-EXPERIMENT): builds a structure over the bounding boxes
+/// of a buffer (`RgfxOpAccelerationStructureBuildBoxes`), as `buildAccelerationStructure:descriptor:`
+/// does for a bounding box geometry descriptor.
+pub const RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_BOXES: u32 = 0x223;/// A Private block's length is a multiple of this: 64 KiB.
 pub const RGFX_PRIVATE_BLOCK_ALIGN: u64 = 0x1_0000;
 /// The longest block a `PRIVATE_TAKE` may ask for: 1 TiB.
 pub const RGFX_PRIVATE_TAKE_MAX: u64 = 0x100_0000_0000;
@@ -4538,6 +4549,25 @@ pub struct RgfxFunctionTableSet {
     pub first: u64,
     /// How many entries are set: how many handle ids follow.
     pub count: u64,
+}
+
+/// `FUNCTION_TABLE_SET_BUFFER`: the argument buffer of table `obj_id`'s intersection functions at
+/// `index`: `buffer_obj_id` at byte `offset` (0 unbinds it).
+#[repr(C)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
+pub struct RgfxFunctionTableSetBuffer {
+    /// [`RGFX_CMD_FUNCTION_TABLE_SET_BUFFER`].
+    pub header: RgfxMsgHeader,
+    /// The table: one of the sender's.
+    pub obj_id: u64,
+    /// The buffer: one of the sender's, or 0 for nil.
+    pub buffer_obj_id: u64,
+    /// The byte offset the functions read the buffer at.
+    pub offset: u64,
+    /// The function argument's buffer index (`[[buffer(index)]]`).
+    pub index: u64,
 }
 
 /// `DYNAMIC_LIBRARY_CREATE`: library `library_obj_id` as a dynamic library, made under `obj_id`.

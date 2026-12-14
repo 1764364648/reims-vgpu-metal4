@@ -169,6 +169,8 @@ QEMU 侧不受这个影响，能钉死：基线 `c143c2f437a0c6388bc90091aab8518
 
 ## 出问题了怎么问：先把日志抓下来（最快三步）
 
+本节有独立的多语言版本，内容与下面这段逐段对应：[English](docs/troubleshooting/README.en.md) / [日本語](docs/troubleshooting/README.ja.md) / [Deutsch](docs/troubleshooting/README.de.md) / [Español](docs/troubleshooting/README.es.md) / [Français](docs/troubleshooting/README.fr.md) / [한국어](docs/troubleshooting/README.ko.md)。
+
 **不用先描述现象，先给日志。** 有日志我一眼能定位到哪一层（宿主 Vulkan 后端 / 线上协议 / 客户机驱动 / App 本身）；没有日志只能靠猜。下面三条按「最快」排，能全给就给全。
 
 **第一步：宿主侧日志（Windows，一条命令）**

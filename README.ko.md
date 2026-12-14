@@ -27,6 +27,44 @@ Languages: [中文](README.md) · [English](README.en.md) · [日本語](README.
 
 **이 프로젝트는 업스트림 [reims-vgpu](https://github.com/steelbrain/reims-vgpu) 위에 얹은 변경이다**: 업스트림은 steelbrain이 유지하며, 먼저 업스트림 저자에게 감사를 표한다 — 가상 GPU를 쓸 만한 오픈소스 프로젝트로 만들어 공개해 주었기에 아래의 변경과 실측과 완성된 증거가 존재한다. 우리의 일은 그 토대에서 더 나아가는 것이다: Metal 4를 통과시키고, 레이트레이싱 경로를 출력까지 끌어올리고, 모든 변경과 모든 실측값을 이 저장소에 남기는 것. 업스트림 프로젝트 자체의 설치와 사용법은 업스트림 문서를 따른다.
 
+## 설치와 사용법(이 순서대로)
+
+이 절은 가장 짧은 길을 준다: **그냥 돌려 보고 싶은 사람은 빌드할 필요가 없다**, 소스에서 재현하려는 사람은 세 단계로 빌드한다. 세부는 [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md)(설치와 실행)와 [docs/build.md](docs/build.md)(빌드와 배포)에 있다.
+
+**먼저 갖춰야 할 것**: WHPX를 켠 Windows 11 호스트 한 대; macOS를 띄울 수 있는 QEMU 게스트(OVMF + OpenCore + qcow2 디스크 — 이 세 가지는 이 저장소가 제공하지 않으니 자신의 것을 쓴다); 직접 빌드하려면 Rust `nightly-2026-11-03`와 PATH에 `C:\msys64\clang64\bin`(`clang`, `lld`, `ninja`, `meson` 제공).
+
+**경로 A: 빌드 없이 Release에 있는 것을 그대로 쓴다(최단)**
+
+1. Release에서 `qemu-system-x86_64.exe`(257,691,648 바이트)와 `reims-graphics.bundle.zip`(880,081 바이트)을 받는다;
+2. bundle을 게스트에 설치한다(아래 "게스트에 드라이버 설치" 참조);
+3. `scripts/launch-qemu.cmd`를 본보기로 삼아 안의 경로를 자기 것으로 고치고 기동한다.
+
+**경로 B: 직접 빌드, 세 단계**
+
+1. 호스트 라이브러리: `pwsh -File scripts\build-lib.ps1 -SrcDir <당신의 reims-vgpu 소스 디렉터리>`, 산출물은 `target\dist-vulkan\`(`lib\libreims_vgpu.a`, `lib\libreims_vgpu.dll`, `include\reims_vgpu.h`, `lib\pkgconfig\reims-vgpu.pc`);
+2. QEMU: `/c/msys64/usr/bin/bash.exe scripts/build-qemu.sh`, 소스 변경은 0이고 위 라이브러리를 링크할 뿐이다; `--disable-werror`는 반드시 붙여야 한다, 아니면 `util/rcu.c`의 경고 하나로 빌드가 죽는다;
+3. 게스트에 드라이버 설치:
+
+```bash
+cd guest/bundle && make bundle
+sudo cp build/reims-graphics.bundle/Contents/MacOS/reims-graphics \
+  /System/Volumes/Data/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/ai.aneesiqbal.reims-graphics/reims-graphics.bundle/Contents/MacOS/reims-graphics
+```
+
+기억할 세 가지: 라이브러리와 QEMU는 **같은** `reims_vgpu.h`로 빌드한 것을 짝으로 교체해야 한다(`struct_size`가 판을 지키므로 크기가 어긋나면 장치 생성 시 거부된다); 이 시스템 경로에서 `codesign`은 `Operation not permitted`를 내지만 unsigned도 로드되니 무시하면 된다; 게스트를 재부팅해 바탕화면이 나오고 `시스템 정보`의 GPU가 `AMD - GeForce RTX 5060 Ti`, `Metal Support: Metal 4`로 나와야 세 부품이 연결된 것이다.
+
+**기동과 조작**
+
+기동 인자는 `scripts/launch-qemu.cmd`에 고정되어 있다. 베낄 때 바꾸는 것은 세 경로뿐: QEMU 본체와 `-L`의 share 디렉터리, `D:\ReimsVMs\mac` 아래의 OVMF / OpenCore / 디스크, 그래픽 장치의 option ROM. 요점은 `-accel whpx`, `-smp 6`(물리 코어 수에 맞춰 바꾸고, 바꿨으면 다시 측정), `-m 8192M`, `-device reims-graphics-pci,…,resolution=2560x1440`, `-display none`. `-display none`에는 클릭할 창이 없으므로 키보드·마우스는 `scripts/vmclick.ps1` / `vmtype.ps1`로 게스트에 보내고 화면은 QMP `screendump`로 찍는다 — 사용법은 아래 "호스트 측 스크립트"에 있다. 게스트와 호스트 사이에 공유 디렉터리가 없으니 파일은 게스트의 ssh / scp로 꺼낸다.
+
+**쓰기: 한 번 점수 재기**
+
+게스트에 Geekbench를 설치한다(`https://cdn.geekbench.com/Geekbench-6.5.0-Mac.zip`, 공식 다운로드 페이지는 일부 회선에서 403을 돌려준다). 먼저 `defaults write com.primatelabs.Geekbench6 AgreedToEULA -bool true`로 첫 두 대화 상자를 건너뛰고, `--compute Metal`로 한 번 돌린다. 약 60초. 점수를 읽는 법과 한 번 측정마다 기록해야 할 네 가지는 [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md)에 있다.
+
+**설치가 안 될 때**
+
+현상 설명부터 하지 말고 로그부터 준다: 호스트 `qemu-launch.log`(기동 전에 `REIMS_VGPU_LOG='error,reims_vgpu::graphics=info'`를 더하면 더 자세한 줄이 나온다), 게스트 `sudo log collect --last 10m`. 세 단계 전체는 [docs/troubleshooting/README.md](docs/troubleshooting/README.md).
+
 ## 이 기계가 낸 점수
 
 환경: x86-64 macOS 26.7.3(25G342), 기종 `iMac20,1`, 6 vCPU, 8GB 메모리, 게스트의 GPU는 `AMD - GeForce RTX 5060 Ti`, `Metal Support: Metal 4`, 호스트는 Windows 11 + WHPX. 항목은 Geekbench 7의 **Metal** 연산:

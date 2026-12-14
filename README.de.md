@@ -27,6 +27,44 @@ Klären Sie diese drei Punkte, bevor Sie weiterlesen; der restliche Text wiederh
 
 **Dieses Projekt ist eine Sammlung von Änderungen auf Basis von Upstream [reims-vgpu](https://github.com/steelbrain/reims-vgpu)**: Der Upstream wird von steelbrain gepflegt, und zuerst gebührt dem Upstream-Autor Dank dafür, dass er eine virtuelle GPU zu einem brauchbaren Open-Source-Projekt gemacht und öffentlich geteilt hat – ohne das gäbe es die Änderungen, Messungen und den fertigen Beweis unten nicht. Unsere eigene Arbeit ist, von dieser Basis weiterzugehen: Metal 4 durchzubekommen, die Raytracing-Kette bis zum gerenderten Bild zu bringen und jede Änderung und jede Messzahl in diesem Repository festzuhalten. Installation und Nutzung des Upstream-Projekts selbst folgen dessen eigener Dokumentation.
 
+## Wie man es installiert und benutzt (in dieser Reihenfolge)
+
+Dieser Abschnitt gibt den kürzesten Weg: **wer es nur laufen lassen will, muss nichts bauen**, wer aus dem Quellcode reproduzieren will, baut in drei Schritten. Details stehen in [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md) (Installieren und Ausführen) und [docs/build.md](docs/build.md) (Bauen und Veröffentlichen).
+
+**Voraussetzungen**: ein Windows-11-Host mit aktivem WHPX; ein QEMU-Gast, der macOS starten kann (OVMF + OpenCore + qcow2-Disk — diese drei liefert dieses Repository nicht, nehmen Sie Ihre eigenen); wer selbst baut, braucht zusätzlich Rust `nightly-2026-11-03` und `C:\msys64\clang64\bin` im PATH (`clang`, `lld`, `ninja`, `meson`).
+
+**Weg A: nicht bauen, einfach die Releases benutzen (am schnellsten)**
+
+1. Aus den Releases `qemu-system-x86_64.exe` (257.691.648 Bytes) und `reims-graphics.bundle.zip` (880.081 Bytes) herunterladen;
+2. Das Bundle in den Gast installieren (siehe „Treiber im Gast installieren" unten);
+3. `scripts/launch-qemu.cmd` als Vorlage nehmen, die Pfade darin auf Ihre eigenen ändern, starten.
+
+**Weg B: selbst bauen, drei Schritte**
+
+1. Host-Bibliothek: `pwsh -File scripts\build-lib.ps1 -SrcDir <Ihr reims-vgpu-Quellverzeichnis>`, die Artefakte landen in `target\dist-vulkan\` (`lib\libreims_vgpu.a`, `lib\libreims_vgpu.dll`, `include\reims_vgpu.h`, `lib\pkgconfig\reims-vgpu.pc`);
+2. QEMU: `/c/msys64/usr/bin/bash.exe scripts/build-qemu.sh` — null Quellcodeänderungen, es linkt nur die obige Bibliothek; `--disable-werror` ist Pflicht, sonst tötet eine Warnung in `util/rcu.c` den Build;
+3. Treiber im Gast installieren:
+
+```bash
+cd guest/bundle && make bundle
+sudo cp build/reims-graphics.bundle/Contents/MacOS/reims-graphics \
+  /System/Volumes/Data/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/ai.aneesiqbal.reims-graphics/reims-graphics.bundle/Contents/MacOS/reims-graphics
+```
+
+Drei Dinge zu merken: Bibliothek und QEMU müssen als Paar aus **demselben** `reims_vgpu.h` ersetzt werden (`struct_size` bewacht die Version, eine Größenabweichung wird beim Anlegen des Geräts abgelehnt); `codesign` meldet auf diesem Systempfad `Operation not permitted`, eine unsigned Version lädt trotzdem, also ignorieren; erst wenn der Gast nach einem Neustart den Schreibtisch zeigt und die Systeminformationen die GPU als `AMD - GeForce RTX 5060 Ti` mit `Metal Support: Metal 4` ausgeben, sind die drei Teile verbunden.
+
+**Starten und bedienen**
+
+Die Startparameter sind in `scripts/launch-qemu.cmd` festgeschrieben; beim Abschreiben nur drei Pfade ändern: das QEMU-Binary und sein `-L`-Share-Verzeichnis, OVMF / OpenCore / Disk unter `D:\ReimsVMs\mac` sowie das option ROM des Grafikgeräts. Die Schlüsselparameter sind `-accel whpx`, `-smp 6` (auf Ihre physische Kernzahl ändern, und dann neu messen), `-m 8192M`, `-device reims-graphics-pci,…,resolution=2560x1440`, `-display none`. Mit `-display none` gibt es kein Fenster zum Klicken, Tastatur und Maus gehen über `scripts/vmclick.ps1` / `vmtype.ps1` in den Gast, Bildschirmfotos über QMP `screendump` — siehe „Skripte auf der Host-Seite" unten. Zwischen Gast und Host gibt es kein gemeinsames Verzeichnis, Dateien holt man über ssh / scp des Gasts heraus.
+
+**Benutzen: einmal einen Benchmark laufen lassen**
+
+Geekbench im Gast installieren (`https://cdn.geekbench.com/Geekbench-6.5.0-Mac.zip`; die offizielle Downloadseite liefert in manchen Netzen 403), mit `defaults write com.primatelabs.Geekbench6 AgreedToEULA -bool true` die ersten beiden Dialoge überspringen, dann einmal mit `--compute Metal` laufen lassen — etwa 60 Sekunden. Wie man den Score liest und welche vier Dinge man pro Lauf festhält, steht in [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md).
+
+**Wenn es sich nicht installieren lässt**
+
+Beschreiben Sie nicht zuerst das Symptom, geben Sie zuerst die Logs: Host `qemu-launch.log` (vor dem Start `REIMS_VGPU_LOG='error,reims_vgpu::graphics=info'` setzen für feinere Zeilen), Gast `sudo log collect --last 10m`. Der vollständige Drei-Schritte-Ablauf steht in [docs/troubleshooting/README.md](docs/troubleshooting/README.md).
+
 ## Wie viele Punkte diese Maschine erreicht hat
 
 Umgebung: x86-64 macOS 26.7.3 (25G342), Modell `iMac20,1`, 6 vCPU, 8 GB RAM, die GPU im Gast wird als `AMD - GeForce RTX 5060 Ti` gemeldet, `Metal Support: Metal 4`, Host Windows 11 + WHPX. Getestet wird die **Metal**-Berechnung von Geekbench 7:

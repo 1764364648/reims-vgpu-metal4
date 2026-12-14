@@ -27,6 +27,44 @@ Languages: **中文** · [English](README.en.md) · [日本語](README.ja.md) ·
 
 **本项目是在上游 [reims-vgpu](https://github.com/steelbrain/reims-vgpu) 的基础上做的改动**：上游项目由 steelbrain 维护，先感谢上游作者把虚拟 GPU 做成可用的开源项目并公开分享——没有它，下面这些改动、实测和成品证据都不存在。我们自己的工作就是在这个基础上继续往前推：把 Metal 4 打通、把光追链路补到能出图，并把每一处改动、每一个实测数字都留在本仓库里。上游项目本身的安装与用法以它自己的文档为准。
 
+## 怎么安装、怎么用（照这个顺序做）
+
+这一节给最短路径：**只想跑起来的人不用编**，想自己从源码复现的按三步编。细节在 [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md)（装与跑）和 [docs/build.md](docs/build.md)（编与发布）。
+
+**先决条件**：一台 Windows 11 宿主，开着 WHPX；一个能起 macOS 的 QEMU 客户机（OVMF + OpenCore + qcow2 磁盘，这三样本仓库不提供，用你自己那份）；想自己编还要 Rust `nightly-2026-11-03`，并且 `C:\msys64\clang64\bin` 在 PATH 里（提供 `clang`、`lld`、`ninja`、`meson`）。
+
+**路线 A：不编，直接用 Release 里的东西（最快）**
+
+1. 下载 Release 里的 `qemu-system-x86_64.exe`（257,691,648 字节）和 `reims-graphics.bundle.zip`（880,081 字节）；
+2. 把 bundle 装进客户机（见下面「客户机装驱动」那段）；
+3. 拿 `scripts/launch-qemu.cmd` 当模板，把里面的路径改成你自己的，启动。
+
+**路线 B：自己编，三步**
+
+1. 宿主库：`pwsh -File scripts\build-lib.ps1 -SrcDir <你的 reims-vgpu 源码目录>`，产物在 `target\dist-vulkan\`（`lib\libreims_vgpu.a`、`lib\libreims_vgpu.dll`、`include\reims_vgpu.h`、`lib\pkgconfig\reims-vgpu.pc`）；
+2. QEMU：`/c/msys64/usr/bin/bash.exe scripts/build-qemu.sh`，源码零改动，只链接上面那个库；`--disable-werror` 必须带，否则 `util/rcu.c` 的一个告警会把它编死；
+3. 客户机装驱动：
+
+```bash
+cd guest/bundle && make bundle
+sudo cp build/reims-graphics.bundle/Contents/MacOS/reims-graphics \
+  /System/Volumes/Data/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/ai.aneesiqbal.reims-graphics/reims-graphics.bundle/Contents/MacOS/reims-graphics
+```
+
+三点要记住：库与 QEMU 必须用**同一份** `reims_vgpu.h` 成对替换（`struct_size` 做版本守卫，尺寸不一致会在创建设备时被拒）；这个系统路径上 `codesign` 会报 `Operation not permitted`，unsigned 也能加载，忽略就行；重启客户机后能出桌面、`系统信息` 里显卡是 `AMD - GeForce RTX 5060 Ti`、`Metal Support: Metal 4`，才算三块接上了。
+
+**启动与操作**
+
+启动参数固化在 `scripts/launch-qemu.cmd`，照抄时只改三处路径：QEMU 本体与 `-L` 的 share 目录、`D:\ReimsVMs\mac` 下的 OVMF / OpenCore / 磁盘、图形设备的 option ROM。关键参数是 `-accel whpx`、`-smp 6`（按你的物理核心改，改了就得重测）、`-m 8192M`、`-device reims-graphics-pci,…,resolution=2560x1440`、`-display none`。`-display none` 下没有窗口可直接点，往客户机投键鼠用 `scripts/vmclick.ps1` / `vmtype.ps1`，截图用 QMP 的 `screendump`——这几支脚本的用法见下面「宿主端脚本」。客户机与宿主之间没有共享目录，取文件走客户机的 ssh / scp。
+
+**用它：跑一次分**
+
+客户机里装 Geekbench（`https://cdn.geekbench.com/Geekbench-6.5.0-Mac.zip`，官方下载页在部分网络下会 403），先 `defaults write com.primatelabs.Geekbench6 AgreedToEULA -bool true` 绕开首次的两个框，再 `--compute Metal` 跑一次，约 60 秒。分数怎么读、一次要记哪四样，见 [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md)。
+
+**装不上怎么办**
+
+先别描述现象，先给日志：宿主 `qemu-launch.log`（启动前加 `REIMS_VGPU_LOG='error,reims_vgpu::graphics=info'` 能拿到更细的行）、客户机 `sudo log collect --last 10m`。三步全流程见 [docs/troubleshooting/README.md](docs/troubleshooting/README.md)。
+
 ## 这台机器测了多少分
 
 环境：x86-64 macOS 26.7.3（25G342），机型 `iMac20,1`，6 个 vCPU，8GB 内存，客户机里 GPU 报成 `AMD - GeForce RTX 5060 Ti`，`Metal Support: Metal 4`，宿主是 Windows 11 + WHPX。测试项为 Geekbench 7 的 **Metal** 计算：

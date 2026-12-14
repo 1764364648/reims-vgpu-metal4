@@ -27,6 +27,44 @@ Languages: [中文](README.md) · [English](README.en.md) · **日本語** · [�
 
 **本プロジェクトは上流 [reims-vgpu](https://github.com/steelbrain/reims-vgpu) の上に加えた変更である**：上流は steelbrain が保守しており、まず上流の作者に感謝する——仮想 GPU を使えるオープンソースプロジェクトに仕立てて公開してくれたからこそ、下の変更も実測も完成した証拠も存在する。こちらの仕事はその土台から先へ進めること：Metal 4 を通し、レイトレースの経路を出画まで持っていき、変更の一つ一つと実測値の一つ一つをこのリポジトリに残すことだ。上流プロジェクト自体のインストールと使い方は上流の文書に従う。
 
+## インストールと使い方（この順にやる）
+
+この節は最短経路を示す：**動かしたいだけならビルドは不要**、ソースから再現したい人は三手でビルドする。細部は [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md)（導入と実行）と [docs/build.md](docs/build.md)（ビルドと配布）にある。
+
+**前提**：WHPX を有効にした Windows 11 ホスト 1 台；macOS が起動できる QEMU ゲスト（OVMF + OpenCore + qcow2 ディスク。この三つは本リポジトリは提供しないので自分のものを使う）；自分でビルドするなら Rust `nightly-2026-11-03` と、PATH に `C:\msys64\clang64\bin`（`clang`、`lld`、`ninja`、`meson` を提供）。
+
+**経路 A：ビルドせず Release のものをそのまま使う（最短）**
+
+1. Release から `qemu-system-x86_64.exe`（257,691,648 バイト）と `reims-graphics.bundle.zip`（880,081 バイト）を落とす；
+2. bundle をゲストに入れる（下の「ゲストにドライバを入れる」を参照）；
+3. `scripts/launch-qemu.cmd` を雛形にして、中のパスを自分のものに書き換えて起動する。
+
+**経路 B：自分でビルドする、三手**
+
+1. ホスト側ライブラリ：`pwsh -File scripts\build-lib.ps1 -SrcDir <あなたの reims-vgpu ソースディレクトリ>`、成果物は `target\dist-vulkan\`（`lib\libreims_vgpu.a`、`lib\libreims_vgpu.dll`、`include\reims_vgpu.h`、`lib\pkgconfig\reims-vgpu.pc`）；
+2. QEMU：`/c/msys64/usr/bin/bash.exe scripts/build-qemu.sh`、ソースはゼロ変更で上のライブラリをリンクするだけ；`--disable-werror` は必須で、付けないと `util/rcu.c` の警告一つでビルドが死ぬ；
+3. ゲストにドライバを入れる：
+
+```bash
+cd guest/bundle && make bundle
+sudo cp build/reims-graphics.bundle/Contents/MacOS/reims-graphics \
+  /System/Volumes/Data/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/ai.aneesiqbal.reims-graphics/reims-graphics.bundle/Contents/MacOS/reims-graphics
+```
+
+覚えておくべき三点：ライブラリと QEMU は**同一の** `reims_vgpu.h` で組んだものを対で入れ替える（`struct_size` が版の見張りをしており、サイズが食い違えばデバイス作成時に拒否される）；このシステムパスでは `codesign` が `Operation not permitted` を出すが unsigned でも読み込まれるので無視してよい；ゲストを再起動してデスクトップが出て、`システム情報` の GPU が `AMD - GeForce RTX 5060 Ti`、`Metal Support: Metal 4` になっていれば三つの部品がつながっている。
+
+**起動と操作**
+
+起動パラメータは `scripts/launch-qemu.cmd` に固定されている。写すときに変えるのは三つのパスだけ：QEMU 本体と `-L` の share ディレクトリ、`D:\ReimsVMs\mac` 下の OVMF / OpenCore / ディスク、グラフィックスデバイスの option ROM。要点は `-accel whpx`、`-smp 6`（物理コア数に合わせて変え、変えたら測り直す）、`-m 8192M`、`-device reims-graphics-pci,…,resolution=2560x1440`、`-display none`。`-display none` ではクリックできるウィンドウが無いので、キーボードとマウスは `scripts/vmclick.ps1` / `vmtype.ps1` でゲストへ送り、画面は QMP の `screendump` で撮る——使い方は下の「ホスト側スクリプト」にある。ゲストとホストに共有ディレクトリは無いので、ファイルの取り出しはゲストの ssh / scp で行う。
+
+**使う：一度スコアを測る**
+
+ゲストに Geekbench を入れる（`https://cdn.geekbench.com/Geekbench-6.5.0-Mac.zip`、公式ダウンロード頁は一部の回線で 403 を返す）。まず `defaults write com.primatelabs.Geekbench6 AgreedToEULA -bool true` で最初の二つのダイアログを回避し、`--compute Metal` で一度走らせる。約 60 秒。スコアの読み方と、一度測るごとに記録すべき四項目は [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md) にある。
+
+**入らないとき**
+
+現象の説明から始めない。まずログを渡す：ホストの `qemu-launch.log`（起動前に `REIMS_VGPU_LOG='error,reims_vgpu::graphics=info'` を足すとより細かい行が出る）、ゲストの `sudo log collect --last 10m`。三手の全手順は [docs/troubleshooting/README.md](docs/troubleshooting/README.md)。
+
 ## このマシンは何点出したか
 
 環境：x86-64 macOS 26.7.3（25G342）、機種 `iMac20,1`、6 vCPU、8GB メモリ、ゲスト内の GPU は `AMD - GeForce RTX 5060 Ti`、`Metal Support: Metal 4`、ホストは Windows 11 + WHPX。項目は Geekbench 7 の **Metal** 計算：

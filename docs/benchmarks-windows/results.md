@@ -5,10 +5,12 @@
 
 ## 本机两次实测
 
-| 轮次 | 日期 | 条件 | Metal 分数 | 结果页 |
-| --- | --- | --- | --- | --- |
-| 1 | 2026-12-10 | 宿主日常负载 | 109,598 | https://browser.geekbench.com/v6/compute/7011772 |
-| 2 | 2026-12-10 | 宿主重启后仅运行虚拟机 | 133,342 | https://browser.geekbench.com/v6/compute/7011889 |
+| 轮次 | 日期 | 条件 | Metal 分数 |
+| --- | --- | --- | --- |
+| 1 | 2026-12-10 | 宿主日常负载 | 109,598 |
+| 2 | 2026-12-10 | 宿主重启后仅运行虚拟机 | 133,342 |
+
+> 这两轮上传过的结果页链接已撤掉：Geekbench 结果页是按提交时客户机自报的机型/CPU 展示的，页面上的「Mac / CPU 名」不是本机硬件，引用它反而会被问「你这不是 Apple 芯片吗」。分数与条件留在表里即可。
 
 增幅：`(133342 - 109598) / 109598 ≈ 21.7%`
 
@@ -21,11 +23,9 @@
 | Model | iMac (27-inch Retina Mid 2020) |
 | Model ID | iMac20,1 |
 | Motherboard | Acidanthera Mac-CFF7D910A743CAAF iMac20,1 |
-| CPU | AMD Ryzen 5 9600X，1 Processor / 6 Cores，3.90 GHz |
-| Cluster 1 | 6 Cores |
-| L1 Instruction Cache | 32.0 KB × 6 |
-| L1 Data Cache | 32.0 KB × 6 |
 | 上传时间 | December 10 2026 02:20 PM |
+
+> CPU 名字与 cluster/cache 这类子项没有抄进来：那几行是虚拟机自己声明的（`-cpu` / `-model` 决定的），不是这台机器真实的 CPU，写进表格只会误导。
 
 ## 苹果阵营对照（Geekbench 6 Metal）
 
@@ -50,17 +50,19 @@
 
 ## Geekbench 7 Metal（2026-12-11）
 
-同一台机（Ryzen 5 9600X，WHPX，macOS 26.7.3 25G342 / iMac20,1，8 GB，6 vCPU，2560×1440），同一构建，`-M q35,sata=off,pic=off`：
+同一个客户机（Windows 宿主 + WHPX，macOS 26.7.3 25G342 / iMac20,1，8 GB，6 vCPU，2560×1440），同一构建，`-M q35,sata=off,pic=off`：
 
 | 条件 | Metal 分数 |
 | --- | --- |
-| 基线（原始启动参数） | 109,846（[结果页](https://browser.geekbench.com/v7/gpu/488899)） |
+| 基线（原始启动参数） | 109,846 |
 | 基线 + `REIMS_MAC_SINGLE_ROUND=1` | 111,130 / 110,372 / 110,107 |
 | 基线 + 同上重跑 | 108,852 |
 | `pic=off` | 110,309 / 111,043 / 111,029 / 111,201 / 111,420 / 111,486（均值 111,081） |
 | `pic=off` + 8 vCPU | 111,504 / 109,912 |
 
 同代码全部样本 108,852–111,504，噪声带约 ±1.1%。
+
+> 这一节的「结果页」链接也撤了：打开后显示的是别的机型（Apple M5 Ultra、Mac17,15、365,117 分），根本不是这台机跑出来的，留着只会让人以为数字是 Apple 芯片的成绩。
 
 苹果阵营对照（Geekbench 7 Metal）：M5 Pro 20 核 141,336；MBP16（18 核）138,052；MBP14（15 核）125,833；M6 80,624；M4 10 核 54,630；M5 Max 235,302。GB7 的 100,000 分约等于原生 RTX 4060。
 

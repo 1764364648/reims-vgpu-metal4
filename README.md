@@ -8,13 +8,13 @@
 
 1. **这里每个数字都是同一台机器上实跑出来的**，不是估算、不是引用别人的结果；给数字的地方都同时给出跑法（命令原文 / 探针源码 / 日志），哈希或日志一并附上，可以逐项复核。
 2. **说不行的就写不行。** 哪些 `MTL4` 类是空实现、哪些入口直接拒绝、哪条卡在协议哪一层，逐条列在 [docs/metal4-unimplemented.md](docs/metal4-unimplemented.md)；跑不过的场景（例如 561 MB 的 `loft.blend` 撞上 7.7 GB 显存卡死）也写进文档，不藏。
-3. **所有结论只对这一套配置成立**：QEMU + reims-vgpu 的 x86-64 macOS 客户机（macOS 26.7.3 / 25G342），虚拟 GPU 报 `AMD - GeForce RTX 5060 Ti`、7.7 GB 显存、Metal 4，6 vCPU 的 Ryzen 5 9600X、8 GB 内存，宿主 Windows 11 + WHPX。换硬件、换驱动版本、换场景一概不保证，复现前请先按 [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md) 把环境装成同一状态。
+3. **所有结论只对这一套配置成立**：QEMU + reims-vgpu 的 x86-64 macOS 客户机（macOS 26.7.3 / 25G342），虚拟 GPU 报 `AMD - GeForce RTX 5060 Ti`、7.7 GB 显存、Metal 4，6 vCPU、8 GB 内存，宿主 Windows 11 + WHPX。换硬件、换驱动版本、换场景一概不保证，复现前请先按 [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md) 把环境装成同一状态（安装、启动、取文件都在那份文档里）。
 
 **本项目是在上游 [reims-vgpu](https://github.com/steelbrain/reims-vgpu) 的基础上做的改动**：上游项目由 steelbrain 维护，先感谢上游作者把虚拟 GPU 做成可用的开源项目并公开分享——没有它，下面这些改动、实测和成品证据都不存在。我们自己的工作就是在这个基础上继续往前推：把 Metal 4 打通、把光追链路补到能出图，并把每一处改动、每一个实测数字都留在本仓库里。上游项目本身的安装与用法以它自己的文档为准。
 
 ## 这台机器测了多少分
 
-环境：x86-64 macOS 26.7.3（25G342），机型 `iMac20,1`，AMD Ryzen 5 9600X 上分 6 个 vCPU，8GB 内存，客户机里 GPU 报成 `AMD - GeForce RTX 5060 Ti`，`Metal Support: Metal 4`，宿主是 Windows 11 + WHPX。测试项为 Geekbench 7 的 **Metal** 计算：
+环境：x86-64 macOS 26.7.3（25G342），机型 `iMac20,1`，6 个 vCPU，8GB 内存，客户机里 GPU 报成 `AMD - GeForce RTX 5060 Ti`，`Metal Support: Metal 4`，宿主是 Windows 11 + WHPX。测试项为 Geekbench 7 的 **Metal** 计算：
 
 | 轮次 | 分数 |
 | --- | --- |
@@ -23,11 +23,11 @@
 | 同一构建、同一天、不绑核 | **117,956——本机实测最高** |
 | 全进程绑在 0x555 上 | 101,215（低 14.2%，已还原） |
 
-最早的基线有一次公开结果页：<https://browser.geekbench.com/v7/gpu/488899>。
+分数只跟「同一次构建 + 同一套启动参数」有关：CPU 型号是启动参数给 macOS 看的，不是这台机的物理 CPU，改 `-smp` 就会改分数。所以这里只写 vCPU 数，不写 CPU 型号；上传到 Geekbench 的结果页也不引用（页面显示的是客户机自报的机型，不能当硬件证据）。
 
 **对外只报 Geekbench 7。** Geekbench 6.5.0 是前一天跑的，宿主带日常负载时 109,598，重启后 133,342——中间没有任何代码改动，差 21.7%。那是宿主当时的状态，不是别人能复现的成绩，所以这两个数只留在 `results.md` 里存证，不作为本仓库请你相信的数字。
 
-逐项分数、平台各字段原值、苹果阵营对照、以及哪些数据不能跨 Geekbench 版本比较，见 [docs/benchmarks-windows/results.md](docs/benchmarks-windows/results.md)。虚拟机怎么启动、Geekbench 怎么准备、界面上有哪些坑，见 [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md)。
+逐项分数、平台各字段原值、苹果阵营对照、以及哪些数据不能跨 Geekbench 版本比较，见 [docs/benchmarks-windows/results.md](docs/benchmarks-windows/results.md)。**怎么装、怎么启动、装完怎么用**（宿主库与 QEMU 的编法、客户机驱动装在哪、Geekbench 怎么准备、分数怎么取），见 [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md)。
 
 ## Metal 4 的开关在哪
 

@@ -6,6 +6,8 @@ Dieses Dokument beantwortet drei Fragen: welche `MTL4`-Klassen im Gast-Bundle ec
 
 Alle Aussagen sind am Code belegt: `overlay/guest/bundle/src/RgfxMetalDevice+Unsupported.mm`, Zeilennummern nach diesem Overlay.
 
+> **Geltungsbereich (wichtig)**: alles in diesem Dokument — Aussagen zum Implementierungsstand, Messausgaben, Leistungszahlen, Reproduktionsbefehle und Schlussfolgerungen — wurde **ausschließlich auf der einen selbst gebauten Konfiguration des Autors gemessen**: Windows-Host plus x86_64-macOS-Gast (QEMU + reims-vgpu), als GPU-Gegenstelle im Gast gemessen `AMD - GeForce RTX 5060 Ti`, mit den zu den genannten Daten gültigen Treiber- und Bundle-Versionen. **Auf anderen Rechnern, anderen GPUs, anderen Treiberversionen, anderen Host- oder Gastplattformen sind weder Funktion noch gleiche Ergebnisse zugesichert.** Nichts hier bürgt für fremde Umgebungen; maßgeblich sind die Messungen in der eigenen.
+
 ## 一、Die sechs wirklich implementierten Klassen
 
 Von den `MTL4`-Objekten, die Metal 4 verlangt, haben wir sechs implementiert. Alle laufen über dasselbe klassische Wire-Protokoll, es gibt also keinen eigenen Metal-4-Transport.

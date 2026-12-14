@@ -2,6 +2,8 @@
 
 This document answers three questions: which `MTL4` classes in the guest bundle are really implemented, which entry points refuse outright, and which "accept but do nothing" — and what each one is actually blocked on. Every conclusion maps to code: `overlay/guest/bundle/src/RgfxMetalDevice+Unsupported.mm` (line numbers refer to that overlay). English, Japanese, Korean, German, French and Spanish editions mirror this text one section for section; Chinese is the primary edition.
 
+> **Scope of applicability (important)**: everything in this document — implementation-state judgements, probe output, performance numbers, reproduction commands and conclusions — was **measured only on the author's own single self-built configuration**: Windows host plus an x86_64 macOS guest (QEMU + reims-vgpu), the guest-side GPU peer reported as `AMD - GeForce RTX 5060 Ti`, with the driver and bundle versions current at the dates given in the text. **On any other machine, GPU, driver version, host or guest platform, neither working behaviour nor identical results are guaranteed.** Nothing here vouches for a third party's environment; your own measurements are what count.
+
 ## 1. The six classes we really implement
 
 Of Metal 4's `MTL4` objects we implement these six; all of them work on top of the same classic wire protocol:

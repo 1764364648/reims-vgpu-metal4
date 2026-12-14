@@ -6,6 +6,8 @@ Este documento responde a tres cosas: qué clases `MTL4` del bundle invitado son
 
 Todas las afirmaciones van con evidencia de código: `overlay/guest/bundle/src/RgfxMetalDevice+Unsupported.mm`, números de línea según ese overlay.
 
+> **Ámbito de aplicación (importante)**: todo lo que sigue — juicios sobre el estado de implementación, salidas de sonda, cifras de rendimiento, comandos de reproducción y conclusiones — **solo se ha medido en la única configuración auto-construida del autor**: host Windows más invitado x86_64 macOS (QEMU + reims-vgpu), GPU del lado invitado medida como `AMD - GeForce RTX 5060 Ti`, con las versiones de driver y bundle vigentes en las fechas indicadas. **En otra máquina, otra GPU, otra versión de driver, otro host o otra plataforma invitada no se garantiza ni que funcione ni que los resultados coincidan.** Nada aquí respalda entornos ajenos; mandan tus propias medidas.
+
 ## 一、Las seis clases realmente implementadas
 
 De entre los objetos `MTL4` que exige Metal 4, seis están implementados. Todos pasan por el mismo protocolo clásico del cable: no existe transporte propio de Metal 4.

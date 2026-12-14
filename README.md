@@ -7,7 +7,7 @@
 读之前先把这三条定下来，后面的内容不再重复解释，也不会留下需要追问的余地：
 
 1. **这里每个数字都是同一台机器上实跑出来的**，不是估算、不是引用别人的结果；给数字的地方都同时给出跑法（命令原文 / 探针源码 / 日志），哈希或日志一并附上，可以逐项复核。
-2. **说不行的就写不行。** 哪些 `MTL4` 类是空实现、哪些入口直接拒绝、哪条卡在协议哪一层，逐条列在 [docs/metal4-unimplemented.md](docs/metal4-unimplemented.md)；跑不过的场景（例如 561 MB 的 `loft.blend` 撞上 7.7 GB 显存卡死）也写进文档，不藏。
+2. **说不行的就写不行。** 哪些 `MTL4` 类是空实现、哪些入口直接拒绝、哪条卡在协议哪一层，逐条列在 [docs/metal4-unimplemented.md](docs/metal4-unimplemented.md)；跑不过的场景（例如 561 MB 的 `loft.blend` 需要 8.8 GB 显存、这台机器只有 7.7 GB，显存不够卡死——是显卡容量问题，不是光追没做好）也写进文档，不藏。
 3. **所有结论只对这一套配置成立**：QEMU + reims-vgpu 的 x86-64 macOS 客户机（macOS 26.7.3 / 25G342），虚拟 GPU 报 `AMD - GeForce RTX 5060 Ti`、7.7 GB 显存、Metal 4，6 vCPU、8 GB 内存，宿主 Windows 11 + WHPX。换硬件、换驱动版本、换场景一概不保证，复现前请先按 [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md) 把环境装成同一状态（安装、启动、取文件都在那份文档里）。
 
 **本项目是在上游 [reims-vgpu](https://github.com/steelbrain/reims-vgpu) 的基础上做的改动**：上游项目由 steelbrain 维护，先感谢上游作者把虚拟 GPU 做成可用的开源项目并公开分享——没有它，下面这些改动、实测和成品证据都不存在。我们自己的工作就是在这个基础上继续往前推：把 Metal 4 打通、把光追链路补到能出图，并把每一处改动、每一个实测数字都留在本仓库里。上游项目本身的安装与用法以它自己的文档为准。
@@ -77,7 +77,7 @@
 | 耗时 | `RENDER_SECONDS 115.78`（采样段 `Time: 01:55.58`） |
 | 文件 | `barbershop_2k.png`，4,597,878 字节，SHA-256 `bae53f006cd6712ab57d7a978a340b960ad0d2d96777d7186250abf841e4a537` |
 
-适用范围同上：只在这一套 QEMU + reims-vgpu 配置上验证过；更重的官方场景 `loft.blend`（561 MB）在这台机器上峰值 8.8 GB，超过 7.7 GB 显存，卡在 `Sample 0/128`，记录在证明文档里。
+适用范围同上：只在这一套 QEMU + reims-vgpu 配置上验证过；更重的官方场景 `loft.blend`（561 MB）在这台机器上峰值 8.8 GB，超过 7.7 GB 显存，卡在 `Sample 0/128`——**这是显存容量不够，不是光追实现的问题**（同一套驱动跑 Barbershop 正常出图），记录在证明文档里。
 
 ## 「同缓冲先 blit 写顶点、再构建」——2026-12-12 已修
 

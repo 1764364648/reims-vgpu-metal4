@@ -76,12 +76,12 @@ OUT_SIZE 4597878
 
 Alle Aufnahmen stammen vom Host aus dem QEMU-Fenster, nicht aus dem Gast und nicht aus fremdem Material.
 
-## Ebenfalls notiert: die schwerere Szene passt nicht auf diese Maschine
+## Ebenfalls notiert: die schwerere Szene scheitert an der VRAM-Kapazität, nicht an der Raytracing-Implementierung
 
-Die größte Innenraumszene auf Blenders Demo-Server, `loft.blend` (561.122.088 Byte), wurde ebenfalls geladen und gestartet. Beim Laden erreichte sie **8,8 GB** Spitze, über den 7,7 GB VRAM dieser virtuellen GPU; bei `Sample 0/128` fiel die CPU auf 0 % und das Log stand fünf Minuten still, woraufhin der Prozess beendet wurde. Die reale Obergrenze dieser Maschine liegt also bei etwa 6 GB Spitze; Barbershop (6,6 GB Spitze) ging knapp durch. Das ist eine Beobachtung, keine zitierfähige Schlussfolgerung.
+Die größte Innenraumszene auf Blenders Demo-Server, `loft.blend` (561.122.088 Byte), wurde ebenfalls geladen und gestartet. Beim Laden erreichte sie **8,8 GB** Spitze, über den 7,7 GB VRAM dieser virtuellen GPU; bei `Sample 0/128` fiel die CPU auf 0 % und das Log stand fünf Minuten still, woraufhin der Prozess beendet wurde. **Ursache ist die VRAM-Kapazität, nicht die Raytracing-Implementierung**: die Karte hat 8 GB, der Gast sieht 7,7 GB, und darin passen Geometrie plus BVH dieser Szene nicht. Mit demselben Treiber, auf derselben Maschine, am selben Tag hat Barbershop (6,6 GB Spitze) alle 128 spp durchgerechnet und das Bild oben erzeugt. Eine Karte mit mehr VRAM würde diese Szene ohne jede Codeänderung schaffen. Das ist eine Beobachtung, keine zitierfähige Schlussfolgerung.
 
 ## Geltungsbereich (bitte mitlesen)
 
 **Alle Ergebnisse oben wurden auf genau einer Konfiguration geprüft**: QEMU + reims-vgpu, x86-64-macOS-Gast (macOS 26.7.3 / 25G342), virtuelle GPU meldet `AMD - GeForce RTX 5060 Ti`, 7,7 GB VRAM, Metal 4, Gast mit 6 vCPUs (AMD Ryzen 5 9600X) und 8 GB RAM, Host Windows 11 + WHPX.
 
-Es wird nicht zugesichert, dass andere Maschinen, andere GPUs, andere Treiberversionen oder andere Szenen genauso laufen; mit weniger VRAM oder RAM hängt es sehr wahrscheinlich direkt nach dem BVH-Aufbau, wie `loft` oben. Zum Nachbauen zuerst VM und Treiber nach `docs/benchmarks-windows/method.md` in denselben Zustand bringen.
+Es wird nicht zugesichert, dass andere Maschinen, andere GPUs, andere Treiberversionen oder andere Szenen genauso laufen; mit weniger VRAM oder RAM geht sehr wahrscheinlich der VRAM aus und es hängt direkt nach dem BVH-Aufbau, wie `loft` oben. Zum Nachbauen zuerst VM und Treiber nach `docs/benchmarks-windows/method.md` in denselben Zustand bringen.

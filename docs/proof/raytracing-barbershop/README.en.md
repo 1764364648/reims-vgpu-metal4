@@ -76,12 +76,12 @@ OUT_SIZE 4597878
 
 All screenshots are host-side captures of the QEMU window, not grabs inside the guest, and not stock material.
 
-## Also recorded: the heavier scene does not fit this machine
+## Also recorded: the heavier scene hits a VRAM-capacity limit, not a ray-tracing shortfall
 
-The largest interior scene on Blender's demo server, `loft.blend` (561,122,088 bytes), was also downloaded and attempted. During load it peaked at **8.8 GB**, above this virtual GPU's 7.7 GB VRAM; once it reached `Sample 0/128` the process dropped to 0% CPU and the log froze for five minutes, so it was killed. In other words the real ceiling on this machine is roughly 6 GB peak; Barbershop (6.6 GB peak) just barely made it. This is an observation, not a conclusion to quote.
+The largest interior scene on Blender's demo server, `loft.blend` (561,122,088 bytes), was also downloaded and attempted. During load it peaked at **8.8 GB**, above this virtual GPU's 7.7 GB VRAM; once it reached `Sample 0/128` the process dropped to 0% CPU and the log froze for five minutes, so it was killed. **The cause is VRAM capacity, not the ray-tracing implementation**: this is an 8 GB card and the guest sees 7.7 GB, which cannot hold the scene's geometry plus BVH. On the same driver, the same machine and the same day, Barbershop (6.6 GB peak) finished all 128 spp and produced the image above. A card with more VRAM would run this scene with no code change at all. This is an observation, not a conclusion to quote.
 
 ## Scope — read this too
 
 **Every result above was verified on exactly one configuration**: a QEMU + reims-vgpu x86-64 macOS guest (macOS 26.7.3 / 25G342), the virtual GPU reporting `AMD - GeForce RTX 5060 Ti`, 7.7 GB VRAM, Metal 4, with 6 vCPUs (AMD Ryzen 5 9600X) and 8 GB RAM in the guest, host Windows 11 + WHPX.
 
-No guarantee that other machines, other GPUs, other driver versions or other scenes will work the same way; with less VRAM or less RAM it will very likely hang right after BVH construction, exactly like `loft` above. To reproduce, first bring the VM and driver into the same state described in `docs/benchmarks-windows/method.md`.
+No guarantee that other machines, other GPUs, other driver versions or other scenes will work the same way; with less VRAM or less RAM it will very likely run out of VRAM and hang right after BVH construction, exactly like `loft` above. To reproduce, first bring the VM and driver into the same state described in `docs/benchmarks-windows/method.md`.

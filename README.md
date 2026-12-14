@@ -1,3 +1,5 @@
+Languages: **中文** · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Español](README.es.md) · [Français](README.fr.md)
+
 # reims-vgpu：在 Windows 上跑 Metal，以及我们改了哪些文件
 
 [reims-vgpu](https://github.com/steelbrain/reims-vgpu) 是一个虚拟 GPU：它借助宿主 GPU 的 Vulkan 驱动，加上一套自己的 macOS 驱动，让 QEMU 里的 x86-64 macOS 拿到硬件加速图形。

@@ -1,0 +1,30 @@
+diff --git a/crates/reims-vgpu-vulkan/src/os/compile_helper/windows.rs b/crates/reims-vgpu-vulkan/src/os/compile_helper/windows.rs
+index 2a70c55..7a6bda1 100644
+--- a/crates/reims-vgpu-vulkan/src/os/compile_helper/windows.rs
++++ b/crates/reims-vgpu-vulkan/src/os/compile_helper/windows.rs
+@@ -46,7 +46,7 @@ pub(super) fn free_memory() -> Option<u64> {
+         let charged = status
+             .ullTotalPageFile
+             .saturating_sub(status.ullAvailPageFile);
+-        (status.ullAvailPhys).min(status.ullTotalPhys.saturating_sub(charged))
++        (status.ullAvailPhys).min(status.ullTotalPageFile.saturating_sub(charged))
+     })
+ }
+ 
+diff --git a/crates/reims-vgpu-vulkan/src/os/compile_helper.rs b/crates/reims-vgpu-vulkan/src/os/compile_helper.rs
+index 2e76789..cdb6981 100644
+--- a/crates/reims-vgpu-vulkan/src/os/compile_helper.rs
++++ b/crates/reims-vgpu-vulkan/src/os/compile_helper.rs
+@@ -303,9 +303,9 @@ fn admits(held: usize, cap: u64, room: Option<u64>, ours: u64) -> bool {
+ /// [`admits`] fit in the room, and where the OS says no room, as nothing then says the host is
+ /// short.
+ fn seat_cap(ceiling: u64, beside: Beside) -> u64 {
+-    match (beside.held, beside.room) {
+-        (0, Some(room)) => ceiling.min(room),
+-        _ => ceiling,
++    match beside.room {
++        Some(room) => ceiling.min(room / 2),
++        None => ceiling,
+     }
+ }
+ 

@@ -66,6 +66,14 @@ OUT_SIZE 4597878
 - `terminal-result.jpg`：同一个窗口同一屏，上方命令原文、下方 `Sample 128/128 Finished`、`Saved`、`Time 01:55.58`、`DEVICES`、`SCENE_STATS`、`RENDER_SECONDS 115.78`、`OUT_SIZE 4597878`。
 - `preview.jpg`：客户机「预览」打开 `barbershop_2k.png`，标题栏可见文件名。
 
+![Barbershop 2K — Blender 4.2.23 LTS Cycles on the Metal virtual GPU](barbershop_2k.png)
+
+![Guest graphical terminal: the command as typed, start time 02:20:00 CST](terminal-command.jpg)
+
+![Same terminal window: Sample 128/128 Finished, Time 01:55.58, DEVICES, SCENE_STATS, RENDER_SECONDS 115.78, OUT_SIZE 4597878](terminal-result.jpg)
+
+![Guest Preview showing barbershop_2k.png, filename in the title bar](preview.jpg)
+
 截图是宿主侧对 QEMU 窗口的屏幕拍摄，不是客户机内部抓图，也不是外部素材。
 
 ## 顺带记录：更重的场景在这台机器上跑不动

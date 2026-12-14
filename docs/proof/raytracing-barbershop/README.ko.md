@@ -66,6 +66,14 @@ OUT_SIZE 4597878
 - `terminal-result.jpg`: 같은 창 같은 화면 — 위에는 명령 원문, 아래에는 `Sample 128/128 Finished`, `Saved`, `Time 01:55.58`, `DEVICES`, `SCENE_STATS`, `RENDER_SECONDS 115.78`, `OUT_SIZE 4597878`.
 - `preview.jpg`: 게스트의 "미리보기"로 `barbershop_2k.png`를 연 화면, 제목 표시줄에 파일명.
 
+![Barbershop 2K — Blender 4.2.23 LTS Cycles on the Metal virtual GPU](barbershop_2k.png)
+
+![Guest graphical terminal: the command as typed, start time 02:20:00 CST](terminal-command.jpg)
+
+![Same terminal window: Sample 128/128 Finished, Time 01:55.58, DEVICES, SCENE_STATS, RENDER_SECONDS 115.78, OUT_SIZE 4597878](terminal-result.jpg)
+
+![Guest Preview showing barbershop_2k.png, filename in the title bar](preview.jpg)
+
 모든 스크린샷은 호스트가 QEMU 창을 찍은 화면 사진이며, 게스트 내부 캡처도 외부 소재도 아닙니다.
 
 ## 함께 기록: 더 무거운 장면은 이 머신에 들어가지 않음

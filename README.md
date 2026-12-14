@@ -60,6 +60,14 @@
 
 画面里的镜面反射、玻璃折射、多次弹射的彩色溢光与软阴影，光栅化管线做不出来——这是"光追链路真的通到出图"的成品级证据，不是探针。命令原文、终端输出、宿主侧屏幕实拍、哈希与适用范围都在 [docs/proof/raytracing-barbershop/README.md](docs/proof/raytracing-barbershop/README.md)（[English](docs/proof/raytracing-barbershop/README.en.md) / [日本語](docs/proof/raytracing-barbershop/README.ja.md) / [Deutsch](docs/proof/raytracing-barbershop/README.de.md) / [Español](docs/proof/raytracing-barbershop/README.es.md) / [Français](docs/proof/raytracing-barbershop/README.fr.md) / [한국어](docs/proof/raytracing-barbershop/README.ko.md)）。
 
+![Barbershop 2K 渲染结果：2560×1440、128 spp、Blender 4.2.23 LTS Cycles、Metal 虚拟 GPU](docs/proof/raytracing-barbershop/barbershop_2k.png)
+
+![客户机图形终端：命令原文与起跑时间 02:20:00 CST](docs/proof/raytracing-barbershop/terminal-command.jpg)
+
+![同一个终端窗口：Sample 128/128 Finished、Saved、Time 01:55.58、DEVICES、SCENE_STATS、RENDER_SECONDS 115.78、OUT_SIZE 4597878](docs/proof/raytracing-barbershop/terminal-result.jpg)
+
+![客户机「预览」打开 barbershop_2k.png，标题栏可见文件名](docs/proof/raytracing-barbershop/preview.jpg)
+
 | 项目 | 值 |
 | --- | --- |
 | 渲染器 | Blender 4.2.23 LTS（`d0cbe84903e8`），Cycles 路径追踪 |

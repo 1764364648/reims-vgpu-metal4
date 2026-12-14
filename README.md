@@ -48,6 +48,12 @@
 
 同一天还修掉一处能力位假缺口：`MTLDevice.supportsRaytracing` 以前一直答 NO（`rt_platform/answers.rs` 写死 `Some(false)`，`graphics/device_info.rs` 的 `lane()` 又强制砸成 false），而结构其实早就能建、能命中。现在这个位跟着 `VK_KHR_acceleration_structure` 是否真启用走，客人探针 `SUPPORTS_RAYTRACING: 0 → 1`；`supportsRaytracingFromRender` 仍留 false（片元发射线还没实测）。App 普遍先问这个位，答 NO 就直接走光栅路径——所以这条比补桩更要紧。2026-12-12 又把相交函数表补齐了：管线状态上的创建入口（计算 1 条 + 渲染 5 条全 stage）、`RgfxIntersectionFunctionTable` 类、opaque triangle 入口、五个渲染 stage 与计算编码器的绑定全部实现，真机探针 `RESULT: PASS`（细节与实测输出见 `docs/metal4-unimplemented.md` 第八节）。同时补掉了渲染管线五个 stage 的 `xxxFunctionHandleWithFunction:` 空实现和五个 `newVisibleFunctionTableFromXxxStageWithDescriptor:` 误转 device 的桩。仍做不到的两条在翻译层：box/curve 的自定义 intersector，以及渲染着色器读可见表那个槽（`DrawInput { cause: Slot }`）。
 
+## 光追能出图：一张成品证据（2026-12-15）
+
+上面那些是探针和状态位，**下面这张是出片**：客户机图形终端里跑 Blender 4.2.23 LTS 的 Cycles，只启用虚拟 GPU（`AMD - GeForce RTX 5060 Ti`，Metal），渲 Bitterli 的 Barbershop 室内场景，2560×1440、128 spp、`max_bounces=12`，`RENDER_SECONDS 115.78`，产物 SHA-256 两端一致。
+
+画面里的镜面反射、玻璃折射、多次弹射的彩色溢光与软阴影，光栅化管线做不出来——这是"光追链路真的通到出图"的成品级证据，不是探针。命令原文、终端输出、宿主侧屏幕实拍、哈希与适用范围都在 [docs/proof/raytracing-barbershop/README.md](docs/proof/raytracing-barbershop/README.md)（[English](docs/proof/raytracing-barbershop/README.en.md) / [日本語](docs/proof/raytracing-barbershop/README.ja.md) / [Deutsch](docs/proof/raytracing-barbershop/README.de.md) / [Español](docs/proof/raytracing-barbershop/README.es.md) / [Français](docs/proof/raytracing-barbershop/README.fr.md) / [한국어](docs/proof/raytracing-barbershop/README.ko.md)）。
+
 ## 「同缓冲先 blit 写顶点、再构建」——2026-12-12 已修
 
 这条原来记作真缺口，根因实测是两件事叠在一起：**执行位置太早**（构建是控制环立即消息，收到就自建命令缓冲提交并等 fence，而 blit 要等客人 `commit` 才提交）＋**顶点读错地方**（客人缓冲的 CPU 映射从不被 GPU 写回，永远是初始全零；设备侧那份拷贝在构建足够晚时才是对的）。

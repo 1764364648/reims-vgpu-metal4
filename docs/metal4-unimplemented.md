@@ -11,7 +11,7 @@ Metal 4 的 `MTL4` 对象里，我们实现了这六个，它们都工作在同�
 | `RgfxMTL4Allocator` | `MTL4CommandAllocator` | 只是一个令牌：分配不占内存，`allocatedSize` 返回 0，`reset` 不做任何事 | 线上没有 per-allocator 的内存可回收，内存其实来自经典 command buffer |
 | `RgfxMTL4CommandBuffer` | `MTL4CommandBuffer` | 每次 `beginCommandBuffer…` 从设备唯一的经典队列取一个 `MTLCommandBuffer`；`renderCommandEncoderWithDescriptor:` 与 `computeCommandEncoder` 真建编码器；`endCommandBuffer` 记账；提交时 `rgfxSubmit` 把经典 buffer `commit`；debug group 透传 | 没有 Metal 4 的 GPU 侧依赖解析，录制顺序就是提交顺序 |
 | `RgfxMTL4Queue` | `MTL4CommandQueue` | `commit:count:` 逐个调 `rgfxSubmit`；`signalEvent:value:` / `waitForEvent:value:` 用一个只装这一条 op 的经典 buffer 实现，保证与编码顺序一致 | 没有 drawable，没有稀疏映射 |
-| `RgfxMTL4ArgumentTable` | `MTL4ArgumentTable` | 按槽位记四种名字：buffer 的 GPU 地址、buffer 的 resource ID、纹理 ID、采样器 ID | `setAddress:attributeStride:atIndex:` 的 stride 丢弃；表本身不产生绑定，绑定发生在 `setArgumentTable:` |
+| `RgfxMTL4ArgumentTable` | `MTL4ArgumentTable` | 按槽位记四种名字：buffer 的 GPU 地址、buffer 的 resource ID、纹理 ID、采样器 ID | `setAddress:attributeStride:atIndex:` 的 stride **也记**（`_bufferStrides`，渲染编码器真发 `setVertexBuffer:offset:attributeStride:atIndex:`）；表本身不产生绑定，绑定发生在 `setArgumentTable:` |
 | `RgfxMTL4ComputeEncoder` | `MTL4ComputeCommandEncoder` | 设管线、`setArgumentTable:` 按槽解析并绑定、线程组内存、`dispatchThreadgroups:…`、`dispatchThreads:…`（把线程换算成组，向上取整）、按 GPU 地址的间接 dispatch（先解析回 buffer + offset）、`endEncoding` | `setImageblockWidth:height:` 空操作；`dispatchThreadsWithIndirectBuffer:…` 不编码 |
 | `RgfxMTL4RenderEncoder` | `MTL4RenderCommandEncoder` | 把 `MTL4RenderPassDescriptor` 整份复制成经典 pass（附件、清除值、load/store、尺寸、`visibilityResultBuffer` 都在），`setArgumentTable:atStages:` 按 vertex/fragment/tile 三个阶段拆成经典逐槽调用，`endEncoding` 收尾 | 其余选择器靠 `forwardingTargetForSelector:` 转发给经典编码器，转发不到的没有独立实现 |
 
@@ -21,24 +21,27 @@ Metal 4 的 `MTL4` 对象里，我们实现了这六个，它们都工作在同�
 
 ## 二、直接拒绝的入口：返回 nil，带错误或一条 unsupported 日志
 
+> **2026-12-14 复核（以客户机 `~/r/guest/bundle/src`，223 文件、最新 12-14 为准）**：本节有 8 条已经不是"拒绝"了，线上包里有实现类与实现体，下面表内逐条用「**12-14 已实现**」标出并给出文件行号。仓库里的 `overlay/guest/bundle/src` 是 12-08 的 18 文件快照，仍停在拒绝版本 —— 这是本节此前写错的根因，不是实现退回去了。计数器类的实现是"对象与 storage 真存在、采样值填 `MTLCounterErrorValue`（0xFF…）/ 0"：入口不再 nil，数值仍不是真 GPU 计数，两者要分开说。
+
 ### 编译器与管线数据
 
 | 入口 | 返回 | 错误域 / 码 | 为什么 |
 | --- | --- | --- | --- |
-| `newCompilerWithDescriptor:error:` | nil | `MTLDeviceErrorDomain` 的那条通用拒绝 | Metal 4 的编译入口（`MTL4Compiler`）在 bundle 里没有实现类，线上也没有编译命令；本项目的编译仍走经典管线描述符 |
+| `newCompilerWithDescriptor:error:` | **12-14 已实现**：`RgfxMTL4Compiler`（返回非 nil） | 无（不再报错） | 原来写"没有实现类、线上也没有编译命令"是照 12-08 快照写的。线上 `Unsupported.mm:262` 返回 `[[RgfxMTL4Compiler alloc] initWithDevice:label:]`；`RgfxMTL4Compiler.mm`（同文件 `@implementation` 1589 行）把 `MTL4LibraryDescriptor` 转给设备的经典 `newLibraryWithSource:options:error:`，另有 `RgfxMTL4CompilerTask`（1904 行）承接 completionHandler 形式；`pipelineDataSetSerializer` 仍返回 nil（线上确无数据集序列化），`newDynamicLibrary:` 两条在编译器上明确报"Dynamic libraries have no creator on this device" |
 | `newArchiveWithURL:error:` | nil | `MTLDeviceErrorDomain` 1（`MTLDeviceErrorNotSupported`），"Device does not support Metal 4." | 没有归档/反归档链路，任何 URL（包括 nil）都拒绝 |
 | `newPipelineDataSetSerializerWithDescriptor:` | nil | 日志 | 管线集合的序列化没有线上命令 |
 | `newPipelineLibraryWithFilePath:error:` | nil | 日志 | 管线库文件格式是 Apple 私有的 |
-| `newBinaryLibraryWithOptions:url:error:` | nil | options=0 时 `MTLBinaryArchiveDomain` 2 "At least one option must be set."；options≠0 时走 unsupported | 二进制库需要编译产物序列化，线上没有 |
+| `newBinaryLibraryWithOptions:url:error:` | nil | options=0 时 `MTLBinaryArchiveDomain` 2 "At least one option must be set."；options≠0 时走 unsupported | Metal 4 的 binary library 入口仍拒；**但经典 `MTLBinaryArchive` 这条链是活的**：`newBinaryArchiveWithDescriptor:` 真建（`RgfxMetalDevice+Pipelines.mm:1218`），`RgfxBinaryArchive` 有完整的 add（compute / render / tile / mesh 四种 pipeline functions、function、library）+ `serializeToURL:error:`（真校验父目录、`rgfxWriteArchiveFile` 组包、`RgfxWriteFileWhole` 原子写，`RgfxBinaryArchive.mm:666` 起 + `RgfxBinaryArchiveFile.cpp`）。原来"二进制库需要编译产物序列化，线上没有"只对 Metal 4 成立 |
 
 ### 计数器与时间戳
 
 | 入口 | 返回 | 为什么 |
 | --- | --- | --- |
-| `newCounterHeapWithDescriptor:error:` | nil | 线上没有 Metal 4 counter heap 命令 |
-| `newCounterSampleBufferWithDescriptor:error:` | nil + `MTLCounterErrorDomain` / `Invalid` | 经典计数器采样在宿主侧也没有接 |
-| `resolveCounters:withRange:` | nil | 同上 |
-| `MTL4CommandBuffer` 的 `writeTimestampIntoHeap:atIndex:` / `resolveCounterHeap:withRange:intoBuffer:waitFence:updateFence:` | 记 unsupported | 同上；这两个是"静默不做事"的反面，会记一条日志 |
+| `newCounterHeapWithDescriptor:error:` | **12-14 已实现**：`RgfxCounterHeap`，非 nil（只有 descriptor nil 或 `count==0` 才 nil） | 线上包有 `RgfxCounterHeap.mm`：driver-owned 的 `count * 8B` 共享 buffer，条目初值 0（"没人写过就等于 invalidated 的 resolve 值 0"），`resolveCounterRange:` / `invalidateCounterRange:` 都真做。原来写"线上没有 Metal 4 counter heap 命令"指的是没有 GPU 侧写条目的命令，入口本身不拒 |
+| `newCounterSampleBufferWithDescriptor:error:` | **12-14 已实现**：`RgfxCounterSampleBuffer`，非 nil | `RgfxMetalDevice+Resources.mm:640` 真建对象；`RgfxCounterSampleBuffer.mm` 按 `counterSet.counters`（空集也按 1）算 stride、建 Shared `MTLBuffer`，再 `memset(0xFF)` —— 每个采样读出来都是 `MTLCounterErrorValue`（不是真计数）。只有 descriptor 为 nil 或 `sampleCount==0` 才报 `MTLCounterErrorDomain`/`Invalid` |
+| `resolveCounters:withRange:` | **真 resolve**：转 `resolveCounterRange:`（Shared 才给数，Private 或越界给 nil） | 原写"nil"与源码不符：`Resources.mm:663` 直接 `return [buffer resolveCounterRange:range]` |
+| `writeTimestampIntoHeap:atIndex:` | **静默不写**，且**不记日志** | `Unsupported.mm:674` 方法体为空，注释写明"本 lane 不携带时间戳查询，条目保持 0" |
+| `resolveCounterHeap:withRange:intoBuffer:waitFence:updateFence:` | **真实现**：把 `MTL4BufferRange` 的 GPU 地址经 `RgfxAddressIndex` 解析回 buffer，用经典 buffer 发 copy | 原写"记 unsupported"与源码不符：`Unsupported.mm:682` 是真实现 |
 
 ### 光线追踪：创建、绑定、构建、实例、堆、压缩尺寸、同缓冲 blit→build 都通了
 
@@ -140,8 +143,8 @@ ASC_ENCODER: NIL
 | --- | --- | --- |
 | `newTensorWithDescriptor:error:`（两个重载） | nil + `MTLTensorDomain` / `InternalError` | 线上没有 tensor 命令，宿主也没有后端 |
 | `newBufferWithLength:options:placementSparsePageSize:` | nil | 设备不建稀疏堆，placement sparse 没有落点 |
-| `newSharedTextureWithHandle:withResourceIndex:` | nil | 资源 ID 由设备自己分配，不容调用方指定 |
-| `newTextureViewPoolWithDescriptor:error:` | nil | 视图池是 Metal 4 的对象，线上没有 |
+| `newSharedTextureWithHandle:withResourceIndex:` | **12-14 已实现**：转调 `newSharedTextureWithHandle:`，返回真共享纹理 | 原写"nil、不容调用方指定 ID"与源码不符：`RgfxMetalDevice+Resources.mm:354/378`，注释说明"共享 handle 按制造进程给的 id 命名，打开的那个保留该 id，调用方要的 resourceIndex 不强加" |
+| `newTextureViewPoolWithDescriptor:error:` | **12-14 已实现**：`RgfxTextureViewPool`（非 nil） | 原写"视图池线上没有"与源码不符：入口 `Unsupported.mm:299`、类 `@implementation` 1440 行；内部是 `resourceViewCount` 个槽的数组，`setTextureView:atIndex:` 真建视图（`newTextureViewWithPixelFormat:` 等）、`rgfxStore:atIndex:` 把视图注册进参数表解析用的名字表并回 `gpuResourceID` |
 | `newLateEvalEvent` / `newPerformanceStateAssertion:error:` / `newProfileWithExecutionSize:` | nil | 线上没有对应概念 |
 | `newRenderPipelineStateWithTileDescriptor:…`（同步与异步两个） | 带错误回调 | 线上没有 tile 管线创建，tile 渲染只在 render pass 上部分可用 |
 | `newLogStateWithDescriptor:error:` | 错误 `MTLLogStateErrorDomain` / `Invalid` | 着色器日志状态线上与宿主运行时都没有 |
@@ -155,13 +158,13 @@ ASC_ENCODER: NIL
 
 | 入口 | 实际 |
 | --- | --- |
-| `setAddress:attributeStride:atIndex:` | 记下地址、`stride` 丢弃（`RgfxMTL4ArgumentTable` 只存地址字典，`RgfxMetalDevice+Unsupported.mm:838–844`） |
+| `setAddress:attributeStride:atIndex:` | **12-14 起不再丢 stride**：既记地址也把 stride 记进 `_bufferStrides` 字典，渲染编码器消费槽位时真发 `setVertexBuffer:offset:attributeStride:atIndex:`（`RgfxMetalDevice+Unsupported.mm:987–995` 记、`:1364` 用）。原写"stride 丢弃"是 12-08 快照的行为 |
 | `renderCommandEncoderWithDescriptor:options:` | 编码器真建（转给无 options 的那个），options 丢弃：Metal 4 的并行/挂起分割在经典线上不存在（`Unsupported.mm:550`） |
 | `MTL4CommandBuffer.useResidencySet:` / `useResidencySets:count:`、`MTL4Queue` 的 add/remove residency | 客人侧**真跟踪**：`RgfxResidencySet` 类实现了（`RgfxResidencySet.mm:57`），`RGFX_RESIDENCY_SETS_ON_X86 = 1`（`RgfxResidencySet.h:62`），按 NSCountedSet 记使用次数、按提交顺序记 allocations、提交时命名 IOSurface；线上不发驻留命令，是因为宿主本来就让这些分配从创建到释放一直常驻，语义已经成立 |
 
 **两处原稿写错、已纠正的实现（不是 no-op）：**
 
-- `RgfxMTL4ComputeEncoder.setImageblockWidth:height:`：原稿写"空实现：经典 compute 编码器没有 imageblock 概念"。实际编码成 `RGFX_OP_COMPUTE_SET_IMAGEBLOCK_WIDTH`（`RgfxEncoder.cpp` 的 `computeSetImageblockWidth`），宿主解码成 `ComputeCmd::SetImageblockWidth`，Vulkan 后端真的调 `e.set_imageblock_size(width, height)`（`rt_platform/compute.rs:363`）。
+- `setImageblockWidth:height:` 三个类里行为不同（12-14 复核后重写，此前这段把三个混成一个）：**经典 `RgfxComputeCommandEncoder` 真编码**（`RgfxCommandObjects.mm:6144` → `_enc->computeSetImageblockWidth(width, height)` → `RGFX_OP_COMPUTE_SET_IMAGEBLOCK_WIDTH` → 宿主 `ComputeCmd::SetImageblockWidth` → Vulkan `e.set_imageblock_size(width, height)`，`rt_platform/compute.rs:363`）；**ICB 的 `RgfxIndirectComputeCommand` 也真编码**（`RgfxIndirectCommandBuffer.mm:1120`）；**`RgfxMTL4ComputeEncoder` 仍是空实现**（`RgfxMetalDevice+Unsupported.mm:1152` 是 `(void)width; (void)height;`）。所以第一节表格里那句"MTL4 编码器空操作"是对的，原稿把它当成错的是原稿自己判断错了。
 - `MTL4CommandBuffer` 的 `pushDebugGroup:` / `popDebugGroup`：透传给经典 buffer，本来就是真生效（原稿也这么写，保留）。
 
 如果哪天发现某个 App 在 Metal 4 下行为怪异，先查这张表：它可能就是走了"接受但降级"的路径。
@@ -312,7 +315,7 @@ xcrun clang -fobjc-arc -O0 -framework Foundation -framework Metal -o mtas_heap m
 | 类别 | 例子 | 判断 |
 | --- | --- | --- |
 | ① 真没有 | tensor、Metal 4 counter heap、ML 编码器、sparse/placement sparse、GPU 侧 loop/conditional、tile 管线、管线集合、动态库的四条、depth bounds 与 color attachment mapping（线上连 op 都没有） | 线上确实零命令，宿主也无后端。桩是对的 |
-| ② 已经通了，只是客人侧某个入口仍拒 | 可见函数表：宿主 `RGFX_FEATURE_FUNCTION_POINTERS` 置位（真机 `SUPPORTS_FNPTR: 1`），`FUNCTION_HANDLE_CREATE`(0x236) / `FUNCTION_TABLE_CREATE`(0x237) / `FUNCTION_TABLE_SET`(0x238) 三条命令 + 宿主 `decode::function_table` + Vulkan `RtFunctionTable` 全在；客人侧计算管线的 `+tableOfPipeline:`（`RgfxFunctionTable.mm`）也能建表 | 不是"宿主没有"。只有 device 级 `newVisibleFunctionTableWithDescriptor:` 与渲染阶段那批 setter 还拒（渲染阶段按 5300M 实测就该回答 NO） |
+| ② 已经通了，只是客人侧某个入口仍拒 | 可见函数表：宿主 `RGFX_FEATURE_FUNCTION_POINTERS` 置位（真机 `SUPPORTS_FNPTR: 1`），`FUNCTION_HANDLE_CREATE`(0x236) / `FUNCTION_TABLE_CREATE`(0x237) / `FUNCTION_TABLE_SET`(0x238) 三条命令 + 宿主 `decode::function_table` + Vulkan `RtFunctionTable` 全在；客人侧计算管线的 `+tableOfPipeline:`（`RgfxFunctionTable.mm`）也能建表 | 不是"宿主没有"。**渲染阶段那批 setter 现在也不拒了**：`RgfxRenderPipelineState.mm:1219/1242/1264/1286/1308` 五条全部转调 `newVisibleFunctionTableWithDescriptor:stage:`（1559 行），真按本管线 + stage 建表（8.1 落地）。这一行原来写"渲染阶段那批 setter 还拒"是 12-08 的旧话 |
 | ③ 快照落后于线上包 | 实例构建、堆上创建、自有 buffer 创建、压缩尺寸回写、相交函数表以外的 AS 入口 | 线上包实测全通（见「二次真机实测」）；仓库快照里还是桩 |
 | ④ 条件桩，不是缺口 | `residency sets` 10 处全在 `#if RgfxMakesResidencySets` 里、`kNoMeshes` 27 处是"这条编码器没有 mesh 管线"的守卫、`function pointers, where the host makes none` 由 `supportsFunctionPointers` 决定 | 平台分支/前置检查，别当成未实现去补 |
 
@@ -411,7 +414,7 @@ COMMIT: COMPLETED
 RESULT: PASS (0 failures)
 ```
 
-### 8.3 两条仍然做不到的，及其证据
+### 8.3 当时仍然做不到的两条，及其证据（第 2 条已在 8.15 修掉）
 
 1. **自定义 intersector（box/curve）**。相交表的词能写、能绑，但翻译层对 box/curve 的相交仍是 `Unsupported::not_implemented(Feature::IntersectionFunctionTable)`（`vendor/metal2vulkan/.../lower/raytracing/mod.rs` 的 `intersection_candidates` 与 `select_table`）：只有「每个读者都是 intersect 调用、且只读这一张表」这一种形状被接受。所以现在能表达的是 Metal 契约里「三角形候选按原样接受」这一半，box/curve 的自定义 intersector 要等后端把该 feature 做出来。
 2. **渲染着色器读可见表那个槽**。建表、句柄、绑定、提交都通了（上一节 PASS），但把表真当输入读的片元着色器，管线会被翻译层拒：
@@ -423,6 +426,8 @@ newRenderPipelineStateWithDescriptor:error:: metal2vulkan-runtime refused it
 ```
 
 同一条探针把着色器里的表参数去掉、只保留绑定，则 `RENDER_PIPELINE: OK`、`COMMIT: COMPLETED`。所以边界很明确：**渲染阶段的表对象与绑定已经实现，读表还卡在翻译层的渲染输入槽**。
+
+*（2026-12-14 复核：这条**已经修了**，见 8.15 —— 运行时建渲染输入时不再只接受 `kind == BufferKind::Buffer` 的普通 buffer，三种 BufferKind 都按只读 buffer 进描述符。上面这一段和报错原文保留作历史，别再照它判断"渲染读表做不到"。）*
 
 相交函数参数（`setBuffer:offset:atIndex:`）客人侧只记一次日志、不外传：宿主没有相交函数参数这条通道，传过去也会被拒，写清楚比假装支持好。
 

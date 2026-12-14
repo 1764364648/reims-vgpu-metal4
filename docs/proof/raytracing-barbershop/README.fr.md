@@ -1,6 +1,6 @@
 # Preuve de tracé de rayons : Blender Cycles rend Barbershop en 2K sur le GPU virtuel
 
-C'est la preuve que **le tracé de rayons sur cette machine produit réellement une image** : ni un score de benchmark, ni une sortie de sonde, mais un rendu de qualité professionnelle en 2560×1440, avec la trace complète de son exécution dans le terminal graphique de l'invité.
+C'est la preuve que **le tracé de rayons sur cette machine produit réellement une image**: un rendu de qualité professionnelle en 2560×1440, avec la trace complète de son exécution dans le terminal graphique de l'invité.
 
 ## Quel logiciel a généré cette image
 
@@ -30,7 +30,7 @@ cd $HOME/r/bb && date && BL_FILE=$HOME/r/bb/barbershop_interior.blend \
   2>&1 | tee $HOME/r/bb/barbershop_2k_run2.log | grep --line-buffered -E 'Sample (8|32|64|128)/|Saved:|^Time:|RENDER_SECONDS|OUT_SIZE|DEVICES|SCENE_STATS|Finished'
 ```
 
-À noter : la commande a été exécutée **dans la fenêtre de terminal graphique de la machine virtuelle**, qui affiche le texte de la commande et la sortie en direct — pas tapée en SSH depuis l'hôte en ne lisant que le journal.
+À noter : la commande a été exécutée **dans la fenêtre de terminal graphique de la machine virtuelle**, qui affiche le texte de la commande et la sortie en direct, pas tapée en SSH depuis l'hôte en ne lisant que le journal.
 
 ## Valeurs brutes imprimées par le terminal
 
@@ -63,10 +63,10 @@ OUT_SIZE 4597878
 ## Captures (photos d'écran de la fenêtre QEMU, prises sur l'hôte)
 
 - `terminal-command.jpg` : haut de la fenêtre, la commande et l'heure de départ 02:20:00 CST.
-- `terminal-result.jpg` : la même fenêtre au même écran — la commande en haut, `Sample 128/128 Finished`, `Saved`, `Time 01:55.58`, `DEVICES`, `SCENE_STATS`, `RENDER_SECONDS 115.78`, `OUT_SIZE 4597878` en bas.
+- `terminal-result.jpg` : la même fenêtre au même écran, la commande en haut, `Sample 128/128 Finished`, `Saved`, `Time 01:55.58`, `DEVICES`, `SCENE_STATS`, `RENDER_SECONDS 115.78`, `OUT_SIZE 4597878` en bas.
 - `preview.jpg` : l'app « Aperçu » de l'invité montrant `barbershop_2k.png`, nom de fichier visible dans la barre de titre.
 
-![Barbershop 2K — Blender 4.2.23 LTS Cycles on the Metal virtual GPU](barbershop_2k.png)
+![Barbershop 2K: Blender 4.2.23 LTS Cycles on the Metal virtual GPU](barbershop_2k.png)
 
 ![Guest graphical terminal: the command as typed, start time 02:20:00 CST](terminal-command.jpg)
 

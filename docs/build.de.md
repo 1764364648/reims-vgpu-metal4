@@ -65,8 +65,8 @@ Danach mit `cmp -s` prüfen. Auch unsigniert lädt es (auf diesem Systempfad mel
 
 Die beiden Abschnitte oben sind als Skripte eingefroren, beide auf diesem Rechner tatsächlich ausgeführt und verifiziert:
 
-- `scripts/build-lib.ps1` — setzt `PATH`, ruft `xtask dist` auf, prüft die vier Artefakte, kontrolliert die drei neuen API-Flächen im Header
-- `scripts/build-qemu.sh` — prüft die ABI, führt configure aus (mit `--disable-werror`), baut nur das exe-Ziel
+- `scripts/build-lib.ps1`: setzt `PATH`, ruft `xtask dist` auf, prüft die vier Artefakte, kontrolliert die drei neuen API-Flächen im Header
+- `scripts/build-qemu.sh`: prüft die ABI, führt configure aus (mit `--disable-werror`), baut nur das exe-Ziel
 
 ```powershell
 pwsh -File scripts\build-lib.ps1 -SrcDir D:\ReimsGo\rv-src\reims-vgpu-master
@@ -87,7 +87,7 @@ Im Upstream gab es zwei Dinge, von denen wir nur die Deklaration kopiert hatten,
 
 Zwei Stellen, an denen die Übernahme weh tat:
 
-1. In `reims-vgpu-window/src/lib.rs` stand `mod icon;` ohne Datei dahinter — das Icon-Modul kam im Upstream erst am Abend des 12-08 dazu, also wurden `src/icon.rs` und `icon/*.png` mit übernommen.
+1. In `reims-vgpu-window/src/lib.rs` stand `mod icon;` ohne Datei dahinter. Das Icon-Modul kam im Upstream erst am Abend des 12-08 dazu, also wurden `src/icon.rs` und `icon/*.png` mit übernommen.
 2. Nimmt man `crates/reims-vgpu/src/graphics.rs` direkt in der Fassung `de3b20bd`, referenziert es `refused::Cause`, `limit_host_memory` und `Pool::new(guest_ram)`, die unser Baum noch nicht hatte (das sind die Speicheränderungen nach 12-08 22:31), und kompiliert nicht. Übernommen wurde schließlich die Fassung `8b6ad7bb` (12-07 17:13): `copy_counts` existiert dort schon, die Speicheränderungen sind noch nicht da, es kompiliert. `graphics/tests.rs` stammt aus derselben Fassung.
 
 Verifikation (nach Austausch des exe im Laufverzeichnis, neu gebaut und auf demselben macOS-Gast ausgeführt):
@@ -106,7 +106,7 @@ Bibliotheksartefakte: `libreims_vgpu.a` 295.267.008 B, `libreims_vgpu.dll` 179.6
 
 Upstream `a6db15eb` (12-08 22:31, `:bug: Bound the guest''s Shared pool by the guest''s RAM`, 16 Dateien / +312 −97) löst ein sehr konkretes Problem: Die Reichweite des Pools war vorher „alle Speicher-Heaps der GPU zusammengezählt", auf dieser Maschine **23.843 MiB**; der Treiber lehnte nicht ab, also konnte ein Gast mit 8 GiB den Host-Speicher durchfressen (Upstream hat auf einer RTX 2080 gemessen, dass ein Gast mit 8 GiB 23,7 GiB host-visible bekam und der OOM-Killer schließlich die VM tötete). Nach der Änderung ist die Reichweite `min(Summe der Heaps, Gast-RAM)`, Anfragen darüber werden als „kein Platz in der Reichweite" abgelehnt, und das Gast-Bundle fällt auf nil zurück.
 
-Art der Übernahme: sechs Dateien — `pool.rs`, `pool/takes.rs`, `pool/tests.rs`, `graphics/tests.rs`, `decode/managed.rs`, `decode/fuzz.rs` — komplett aus dem Upstream; `graphics.rs` lässt sich nicht komplett überschreiben (unsere Fassung ist `8b6ad7bb`, 12-07 17:13), dort wurden vier Stellen von Hand gemergt:
+Art der Übernahme: sechs Dateien, `pool.rs`, `pool/takes.rs`, `pool/tests.rs`, `graphics/tests.rs`, `decode/managed.rs` und `decode/fuzz.rs`, komplett aus dem Upstream; `graphics.rs` lässt sich nicht komplett überschreiben (unsere Fassung ist `8b6ad7bb`, 12-07 17:13), dort wurden vier Stellen von Hand gemergt:
 
 1. `pool_range` bekommt einen Parameter `guest_ram: Option<u64>`, `room.sized(heaps, guest_ram)`, der Warntext wird zu „the pool may take";
 2. die Berechnung von `guest_ram` wandert von vor `device_info` nach `memory_heaps` (weil der Pool sie braucht);
@@ -123,7 +123,7 @@ pool: 8192 MiB of guest addresses at 0xac0000000, of 742400 MiB the host can giv
       its blocks are the GPU's own memory
 ```
 
-Der Pool schrumpfte von 23.843 MiB auf 8.192 MiB. `mtas_query` auf demselben Gast neu gebaut und erneut ausgeführt: `HIT_DISTANCE: 1.000`, `HIT_PRIMITIVE: 0`, `BUILD_PROVEN: hit the triangle at distance ~1` — Raytracing hat nicht regressiert. Bibliothek `libreims_vgpu.a` 295.269.924 B, `.dll` 179.615.744 B; QEMU neu gelinkt mit 255.929.856 B.
+Der Pool schrumpfte von 23.843 MiB auf 8.192 MiB. `mtas_query` auf demselben Gast neu gebaut und erneut ausgeführt: `HIT_DISTANCE: 1.000`, `HIT_PRIMITIVE: 0`, `BUILD_PROVEN: hit the triangle at distance ~1`; Raytracing hat nicht regressiert. Bibliothek `libreims_vgpu.a` 295.269.924 B, `.dll` 179.615.744 B; QEMU neu gelinkt mit 255.929.856 B.
 
 Upstream-Commits aus demselben Paket, die **nicht** übernommen wurden, stehen hier mit Begründung, damit die Diskussion nicht später wiederholt wird:
 

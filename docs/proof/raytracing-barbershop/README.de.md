@@ -1,11 +1,11 @@
 # Raytracing-Beweis: Blender Cycles rendert Barbershop in 2K auf der virtuellen GPU
 
-Dies ist der Beleg dafür, dass **Raytracing auf dieser Maschine tatsächlich ein Bild erzeugt** – kein Benchmark-Wert, kein Probenausdruck, sondern ein Render in kommerzieller Qualität mit 2560×1440, zusammen mit der vollständigen Spur seines Laufs im grafischen Terminal des Gasts.
+Dies ist der Beleg dafür, dass **Raytracing auf dieser Maschine tatsächlich ein Bild erzeugt**: ein Render in kommerzieller Qualität mit 2560×1440, zusammen mit der vollständigen Spur seines Laufs im grafischen Terminal des Gasts.
 
 ## Welche Software dieses Bild erzeugt hat
 
 - **Renderer**: Blender 4.2.23 LTS (Build `d0cbe84903e8`, 2026-07-21), **Cycles**-Pfadverfolgung.
-- **Gerät**: im Gast aktiviert Cycles genau ein Rechengerät, die virtuelle GPU. Das Terminal meldet `DEVICES AMD Ryzen 5 9600X 6-Core Processor:CPU | AMD - GeForce RTX 5060 Ti:METAL` – gerechnet wird über **Metal**, die GPU wird als `AMD - GeForce RTX 5060 Ti` gemeldet, 7,7 GB VRAM, `Metal Support: Metal 4`.
+- **Gerät**: im Gast aktiviert Cycles genau ein Rechengerät, die virtuelle GPU. Das Terminal meldet `DEVICES AMD Ryzen 5 9600X 6-Core Processor:CPU | AMD - GeForce RTX 5060 Ti:METAL`. Gerechnet wird über **Metal**, die GPU wird als `AMD - GeForce RTX 5060 Ti` gemeldet, 7,7 GB VRAM, `Metal Support: Metal 4`.
 - **Szene**: Bitterlis **Barbershop**-Interieur, `barbershop_interior.blend`, 287.574.804 Byte. Es ist die klassische schwere Szene, mit der die Rendering-Community Pfadverfolger belastet: 1819 Objekte, 559.267 Dreiecke.
 - **Einstellungen**: 2K (2560×1440), 128 spp, Cycles GPU, `max_bounces=12`, Denoising an, PNG-Ausgabe.
 
@@ -19,7 +19,7 @@ Eine Rasterisierungspipeline kann nicht erzeugen, was in diesem Bild steckt; nur
 - **weiche und Kontaktschatten** zwischen den dicht gepackten Objekten;
 - die Fotoreihen an der Wand, vom indirekten Licht eingefärbt, sowie natürlicher Tiefenschärfe-Abfall im Hintergrund.
 
-Mit einem Rasterpfad fehlen diese Dinge nicht „ein wenig“, sondern vollständig – per Definition verlangen sie, einen Strahl bis zum Schnittpunkt zu verfolgen und ihn dann materialabhängig zu streuen.
+Mit einem Rasterpfad fehlen diese Dinge vollständig. Per Definition verlangen sie, einen Strahl bis zum Schnittpunkt zu verfolgen und ihn dann materialabhängig zu streuen.
 
 ## Der eingegebene Befehl (im Terminal-Fenster des Gasts)
 
@@ -30,7 +30,7 @@ cd $HOME/r/bb && date && BL_FILE=$HOME/r/bb/barbershop_interior.blend \
   2>&1 | tee $HOME/r/bb/barbershop_2k_run2.log | grep --line-buffered -E 'Sample (8|32|64|128)/|Saved:|^Time:|RENDER_SECONDS|OUT_SIZE|DEVICES|SCENE_STATS|Finished'
 ```
 
-Hinweis: Der Befehl lief **im grafischen Terminalfenster der VM**, das Befehlstext und Live-Ausgabe zeigt – nicht per SSH vom Host mit reiner Log-Einsicht.
+Hinweis: Der Befehl lief **im grafischen Terminalfenster der VM**, das Befehlstext und Live-Ausgabe zeigt, nicht per SSH vom Host mit reiner Log-Einsicht.
 
 ## Rohwerte aus dem Terminal
 
@@ -63,10 +63,10 @@ OUT_SIZE 4597878
 ## Screenshots (Bildschirmaufnahmen des QEMU-Fensters, auf dem Host erstellt)
 
 - `terminal-command.jpg`: Fensteroben, Befehlstext plus Startzeit 02:20:00 CST.
-- `terminal-result.jpg`: dasselbe Fenster, derselbe Bildschirm – oben der Befehl, unten `Sample 128/128 Finished`, `Saved`, `Time 01:55.58`, `DEVICES`, `SCENE_STATS`, `RENDER_SECONDS 115.78`, `OUT_SIZE 4597878`.
+- `terminal-result.jpg`: dasselbe Fenster, derselbe Bildschirm: oben der Befehl, unten `Sample 128/128 Finished`, `Saved`, `Time 01:55.58`, `DEVICES`, `SCENE_STATS`, `RENDER_SECONDS 115.78`, `OUT_SIZE 4597878`.
 - `preview.jpg`: „Vorschau“ im Gast mit `barbershop_2k.png`, Dateiname in der Titelleiste sichtbar.
 
-![Barbershop 2K — Blender 4.2.23 LTS Cycles on the Metal virtual GPU](barbershop_2k.png)
+![Barbershop 2K: Blender 4.2.23 LTS Cycles on the Metal virtual GPU](barbershop_2k.png)
 
 ![Guest graphical terminal: the command as typed, start time 02:20:00 CST](terminal-command.jpg)
 

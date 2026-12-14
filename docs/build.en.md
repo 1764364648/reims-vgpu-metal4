@@ -8,7 +8,7 @@ This repository holds source patches and documentation only. Binaries are not co
 
 - Rust `nightly-2026-11-03`, Windows ship target `x86_64-pc-windows-gnullvm` (see `rust-toolchain.toml`)
 - `C:\msys64\clang64\bin` must be on `PATH`; it provides `clang`, `lld`, `ninja`, `meson`
-- The default msvc toolchain does not work — it fails with `linker link.exe not found`
+- The default msvc toolchain does not work. It fails with `linker link.exe not found`
 
 ## 1. Build the host library
 
@@ -65,8 +65,8 @@ Verify with `cmp -s` afterwards. An unsigned build still loads (`codesign` repor
 
 The two sections above are frozen into scripts, both verified by an actual run on this machine:
 
-- `scripts/build-lib.ps1` — sets `PATH`, runs `xtask dist`, verifies the four artifacts, checks the three new API surfaces in the header
-- `scripts/build-qemu.sh` — checks the ABI, runs configure (with `--disable-werror`), builds the exe target only
+- `scripts/build-lib.ps1`: sets `PATH`, runs `xtask dist`, verifies the four artifacts, checks the three new API surfaces in the header
+- `scripts/build-qemu.sh`: checks the ABI, runs configure (with `--disable-werror`), builds the exe target only
 
 ```powershell
 pwsh -File scripts\build-lib.ps1 -SrcDir D:\ReimsGo\rv-src\reims-vgpu-master
@@ -87,7 +87,7 @@ Upstream had two things we had only taken the declarations for, never the implem
 
 Two things that bit us during the take-in:
 
-1. `reims-vgpu-window/src/lib.rs` had `mod icon;` with no file behind it — the icon module was added upstream only on the evening of 12-08, so `src/icon.rs` and `icon/*.png` were taken along.
+1. `reims-vgpu-window/src/lib.rs` had `mod icon;` with no file behind it. The icon module was added upstream only on the evening of 12-08, so `src/icon.rs` and `icon/*.png` were taken along.
 2. Taking the `de3b20bd` version of `crates/reims-vgpu/src/graphics.rs` directly would reference `refused::Cause`, `limit_host_memory` and `Pool::new(guest_ram)`, which our tree did not have yet (those are the memory changes after 12-08 22:31), and it would not compile. The version finally taken is `8b6ad7bb` (12-07 17:13): `copy_counts` already exists there, the memory changes have not landed yet, so it compiles. `graphics/tests.rs` comes from the same version.
 
 Verification (after swapping the exe in the run directory, rebuilt and run on the same macOS guest):
@@ -106,7 +106,7 @@ Library artifacts: `libreims_vgpu.a` 295,267,008 B, `libreims_vgpu.dll` 179,622,
 
 Upstream `a6db15eb` (12-08 22:31, `:bug: Bound the guest''s Shared pool by the guest''s RAM`, 16 files / +312 −97) solves a very concrete problem: the pool's range used to be "all of the GPU's memory heaps added up", which on this machine is **23,843 MiB**; the driver did not refuse, so an 8 GiB guest could eat through host memory (upstream measured on an RTX 2080 that an 8 GiB guest got 23.7 GiB of host-visible memory and the OOM killer eventually killed the VM). After the change the range is `min(sum of heaps, guest RAM)`, requests beyond it are refused as "no room in the range", and the guest bundle falls back to nil.
 
-How it was taken in: six files — `pool.rs`, `pool/takes.rs`, `pool/tests.rs`, `graphics/tests.rs`, `decode/managed.rs`, `decode/fuzz.rs` — taken wholesale from upstream; `graphics.rs` cannot be overwritten wholesale (our version is `8b6ad7bb`, 12-07 17:13), so four spots were merged by hand:
+How it was taken in: six files, `pool.rs`, `pool/takes.rs`, `pool/tests.rs`, `graphics/tests.rs`, `decode/managed.rs` and `decode/fuzz.rs`, taken wholesale from upstream; `graphics.rs` cannot be overwritten wholesale (our version is `8b6ad7bb`, 12-07 17:13), so four spots were merged by hand:
 
 1. `pool_range` gains a `guest_ram: Option<u64>` parameter, `room.sized(heaps, guest_ram)`, and the warning text becomes "the pool may take";
 2. the computation of `guest_ram` moves from before `device_info` to after `memory_heaps` (because the pool needs it);
@@ -123,7 +123,7 @@ pool: 8192 MiB of guest addresses at 0xac0000000, of 742400 MiB the host can giv
       its blocks are the GPU's own memory
 ```
 
-The pool went from 23,843 MiB down to 8,192 MiB. Rebuilding `mtas_query` and re-running it on the same guest: `HIT_DISTANCE: 1.000`, `HIT_PRIMITIVE: 0`, `BUILD_PROVEN: hit the triangle at distance ~1` — ray tracing did not regress. Library `libreims_vgpu.a` 295,269,924 B, `.dll` 179,615,744 B; QEMU relinked at 255,929,856 B.
+The pool went from 23,843 MiB down to 8,192 MiB. Rebuilding `mtas_query` and re-running it on the same guest: `HIT_DISTANCE: 1.000`, `HIT_PRIMITIVE: 0`, `BUILD_PROVEN: hit the triangle at distance ~1`; ray tracing did not regress. Library `libreims_vgpu.a` 295,269,924 B, `.dll` 179,615,744 B; QEMU relinked at 255,929,856 B.
 
 Upstream commits from the same batch that were **not** taken are recorded here with the reason, so this is not re-litigated later:
 

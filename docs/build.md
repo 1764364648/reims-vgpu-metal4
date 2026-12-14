@@ -64,8 +64,8 @@ printf '%s\n' a252775517 | sudo -S cp build/reims-graphics.bundle/Contents/MacOS
 
 上面两节固化成脚本，已在本机实跑验证：
 
-- `scripts/build-lib.ps1` —— 设 PATH、`xtask dist`、校验四个产物、检查头里三个新增 API 面
-- `scripts/build-qemu.sh` —— 检查 ABI、配 configure（带 `--disable-werror`）、只编 exe 目标
+- `scripts/build-lib.ps1`：设 PATH、`xtask dist`、校验四个产物、检查头里三个新增 API 面
+- `scripts/build-qemu.sh`：检查 ABI、配 configure（带 `--disable-werror`）、只编 exe 目标
 
 ```powershell
 pwsh -File scripts\build-lib.ps1 -SrcDir D:\ReimsGo\rv-src\reims-vgpu-master
@@ -86,7 +86,7 @@ pwsh -File scripts\build-lib.ps1 -SrcDir D:\ReimsGo\rv-src\reims-vgpu-master
 
 取入时踩到的两处：
 
-1. `reims-vgpu-window/src/lib.rs` 里 `mod icon;` 找不到文件——图标模块是上游 12-08 晚上才加的，配套取了 `src/icon.rs` 与 `icon/*.png`。
+1. `reims-vgpu-window/src/lib.rs` 里 `mod icon;` 找不到文件：图标模块是上游 12-08 晚上才加的，配套取了 `src/icon.rs` 与 `icon/*.png`。
 2. `crates/reims-vgpu/src/graphics.rs` 若直接取 `de3b20bd` 版，会引用我们树里还没有的 `refused::Cause`、`limit_host_memory`、`Pool::new(guest_ram)`（那是 12-08 22:31 之后的内存改动），编不过。最终取 `8b6ad7bb`（12-07 17:13）那一版：`copy_counts` 已有、内存改动还没来，编得过。`graphics/tests.rs` 同版。
 
 验证（换掉运行目录的 exe 后，在同一台 macOS 客户机重编并跑）：

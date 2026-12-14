@@ -39,11 +39,11 @@ if (static_cast<int64_t>(gpuFamily) == 5002) {
 | `RgfxMTL4Allocator` | 命令分配器，架在经典 command buffer 的内存之上 |
 | `RgfxMTL4CommandBuffer` | 录制进一个经典 `MTLCommandBuffer`（`-rgfxClassicBuffer`），再由它提交（`-rgfxSubmit`） |
 | `RgfxMTL4Queue` | 驱动这些 buffer 的队列 |
-| `RgfxMTL4ArgumentTable` | 把 Metal 4 的绑定按"名字"保存——一个 GPU 地址、一个资源 ID——编码器再把名字解析回线协议实际绑定的对象 |
+| `RgfxMTL4ArgumentTable` | 把 Metal 4 的绑定按"名字"保存（一个 GPU 地址、一个资源 ID），编码器再把名字解析回线协议实际绑定的对象 |
 | `RgfxMTL4ComputeEncoder` | 驱动经典 compute 编码器（`RgfxEncoder` 的 op 流） |
 | `RgfxMTL4RenderEncoder` | 按 Metal 4 pass 描述符的附件搭一个 pass，交给经典 render 编码器执行 |
 
-包（bundle）里仍然拒绝的部分，走 `metal4Refusal()`——`MTLDeviceErrorDomain`、code 1（`MTLDeviceErrorNotSupported`），文案 "Device does not support Metal 4."：
+包（bundle）里仍然拒绝的部分，走 `metal4Refusal()`：`MTLDeviceErrorDomain`、code 1（`MTLDeviceErrorNotSupported`），文案 "Device does not support Metal 4."
 
 - 光线追踪的构建编码器（`accelerationStructureCommandEncoder`；创建入口与 `MTLAccelerationStructure` 对象类已实现）
 - 函数指针
@@ -65,7 +65,7 @@ system_profiler SPDisplaysDataType | grep -i "metal"
 
 ## 怎么撤回
 
-把上面两处编辑撤掉——`Some(true)` 改回 `Some(false)`，删掉判断 `5002` 的那段——设备就回到上游的回答：Metal 3，Metal 4 的那几个类也恢复成原来的拒绝。对于从没申请过 Metal 4 的客户端，`RgfxMetalDevice+Unsupported.mm` 里的适配层等于闲置。
+把上面两处编辑撤掉（`Some(true)` 改回 `Some(false)`，删掉判断 `5002` 的那段），设备就回到上游的回答：Metal 3，Metal 4 的那几个类也恢复成原来的拒绝。对于从没申请过 Metal 4 的客户端，`RgfxMetalDevice+Unsupported.mm` 里的适配层等于闲置。
 
 ## 这不是什么
 

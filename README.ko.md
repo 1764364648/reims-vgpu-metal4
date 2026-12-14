@@ -19,13 +19,13 @@ Languages: [中文](README.md) · [English](README.en.md) · [日本語](README.
 | 광선추적 증거(Blender 결과물) | [中文](docs/proof/raytracing-barbershop/README.md) · [EN](docs/proof/raytracing-barbershop/README.en.md) · [日](docs/proof/raytracing-barbershop/README.ja.md) · [한](docs/proof/raytracing-barbershop/README.ko.md) · [德](docs/proof/raytracing-barbershop/README.de.md) · [西](docs/proof/raytracing-barbershop/README.es.md) · [法](docs/proof/raytracing-barbershop/README.fr.md) |
 | 고장 났을 때 묻는 법(로그를 잡는 세 단계) | [中文](docs/troubleshooting/README.md) · [EN](docs/troubleshooting/README.en.md) · [日](docs/troubleshooting/README.ja.md) · [한](docs/troubleshooting/README.ko.md) · [德](docs/troubleshooting/README.de.md) · [西](docs/troubleshooting/README.es.md) · [法](docs/troubleshooting/README.fr.md) |
 
-읽기 전에 세 가지만 기억해 두자. 아래에서는 다시 말하지 않는다.
+먼저 세 가지.
 
 1. 숫자는 이 머신에서 실제로 돌린 값이다. 추정도 아니고 남의 결과를 옮겨온 것도 아니다. 숫자마다 얻는 방법을 붙여 두었다. 명령 원문, 프로브 소스, 로그 중 최소 하나, 여기에 해시와 로그도 함께 두었으니 항목별로 대조할 수 있다.
 2. 안 된 것은 안 됐다고 쓴다. 어느 `MTL4` 클래스가 빈 구현인지, 어느 진입점이 그대로 거절하는지, 프로토콜 어느 층에서 멈추는지, [docs/metal4-unimplemented.md](docs/metal4-unimplemented.md)에 하나씩 적어 두었다. 안 돌아가는 장면도 쓴다. 561 MB의 `loft.blend`는 8.8 GB VRAM을 요구하는데 이 머신에는 7.7 GB밖에 없다. 그래서 `Sample 0/128`에서 멈춘다. 카드에 안 들어간다는 이야기이고, 광선추적을 잘했는지와는 관계가 없다.
 3. 결론은 이 한 세트 구성에서만 성립한다. QEMU + reims-vgpu를 돌리는 x86-64 macOS 게스트(macOS 26.7.3 / 25G342), 가상 GPU는 `AMD - GeForce RTX 5060 Ti`, 7.7 GB VRAM, Metal 4, 6 vCPU, 8 GB 메모리, 호스트는 Windows 11 + WHPX. 하드웨어나 드라이버 버전, 장면 중 하나라도 바꾸면 보장하지 않는다. 재현하려면 먼저 [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md)를 따라 환경을 같은 상태로 맞춘다. 설치도 기동도 파일 빼내는 일도 전부 그 문서에 있다.
 
-이 프로젝트는 업스트림 [reims-vgpu](https://github.com/steelbrain/reims-vgpu) 위에 얹은 수정이다. 업스트림은 steelbrain이 관리하고, 먼저 고맙다고 말해 둔다. 가상 GPU를 쓸 만한 오픈소스로 만들어 공개해 준 덕에 아래의 수정도 실측도 결과물도 존재한다. 우리가 한 일은 그 위에서 더 밀어붙이는 것이다. Metal 4를 뚫고, 광선추적을 결과물까지 끌고 가고, 수정 하나와 실측 숫자 하나도 빠짐없이 이 저장소에 남긴다. 업스트림 자체의 설치와 사용법은 업스트림 문서를 보면 된다.
+이 프로젝트는 업스트림 [reims-vgpu](https://github.com/steelbrain/reims-vgpu) 위에 얹은 수정이다. 업스트림은 steelbrain이 관리하고, 먼저 고맙다고 말해 둔다. 가상 GPU를 쓸 만한 오픈소스로 만들어 공개해 줬다. 우리는 그 위에서 더 밀어붙여 Metal 4를 뚫고 광선추적을 결과물까지 끌고 갔다. 수정과 실측 숫자는 이 저장소에 있다. 업스트림 자체의 설치와 사용법은 업스트림 문서를 보면 된다.
 
 ## 설치와 사용법(이 순서대로)
 
@@ -107,13 +107,14 @@ Metal 3에 머물고 싶으면 overlay를 복사할 때 이 세 파일을 건너
 
 2026-12-12에 다시 실기에서 쟀다. 돌린 것은 실제로 설치된 드라이버 패키지이고 재빌드 산출물이 아니다. 인스턴스 상위 구축 `TOP_SIZE: 4608`, `TOP_STATUS: 4`, `HIT_DISTANCE: 1.000`, TLAS를 지나 인스턴스 안의 삼각형을 맞혔다. 자체 버퍼에서 생성하면 `NON_NIL`, 구축 뒤 `HIT 1.000`. 압축 크기 되쓰기 `COMPACTED_SIZE: 65536`. 힙에서 생성 `NON_NIL`, `HEAP_BUILD_STATUS: 4`. 이전 README는 이 네 가지를 "안 했다"고 썼는데 그건 12-08 소스 스냅샷에서 내린 결론이고 실측으로 무효가 됐다.
 
-같은 날 기능 비트의 거짓 구멍도 고쳤다. `MTLDevice.supportsRaytracing`은 계속 NO라고 답했다. `rt_platform/answers.rs`가 `Some(false)`를 박아 두고, `graphics/device_info.rs`의 `lane()`이 또 false로 짓눌렀다. 그런데 구조는 진작부터 만들 수 있었고 맞힐 수도 있었다. 이제 이 비트는 `VK_KHR_acceleration_structure`가 정말 켜졌는지를 따른다. 게스트 프로브는 `SUPPORTS_RAYTRACING: 0 → 1`을 읽는다. `supportsRaytracingFromRender`는 여전히 false. 프래그먼트에서 광선을 쏘는 건 아직 안 쟀다. 앱은 보통 이 비트를 먼저 묻고 NO면 그냥 래스터 경로로 간다. 그래서 스텁을 채우는 것보다 이게 더 중요했다. 2026-12-12에는 교차 함수 테이블도 채웠다. 파이프라인 상태의 생성 진입점, 연산 1개와 렌더 5 스테이지 전부. `RgfxIntersectionFunctionTable` 클래스. opaque triangle 진입점. 다섯 렌더 스테이지와 연산 인코더의 바인딩. 전부 구현했고 실기 프로브는 `RESULT: PASS`. 세부와 출력은 `docs/metal4-unimplemented.md` 여덟 번째 절. 동시에 렌더 파이프라인 다섯 스테이지의 `xxxFunctionHandleWithFunction:` 빈 구현과, 다섯 `newVisibleFunctionTableFromXxxStageWithDescriptor:`가 실수로 device로 넘기던 스텁도 고쳤다. 아직 안 되는 건 둘이고 둘 다 번역 계층에 있다. box와 curve용 자체 intersector, 그리고 렌더 셰이더가 가시 테이블을 읽는 슬롯, `DrawInput { cause: Slot }`.
+같은 날 기능 비트의 거짓 구멍도 고쳤다. `MTLDevice.supportsRaytracing`은 계속 NO라고 답했다. `rt_platform/answers.rs`가 `Some(false)`를 박아 두고, `graphics/device_info.rs`의 `lane()`이 또 false로 짓눌렀다. 그런데 구조는 진작부터 만들 수 있었고 맞힐 수도 있었다. 이제 이 비트는 `VK_KHR_acceleration_structure`가 정말 켜졌는지를 따른다. 게스트 프로브는 `SUPPORTS_RAYTRACING: 0 → 1`을 읽는다. `supportsRaytracingFromRender`는 여전히 false. 프래그먼트에서 광선을 쏘는 건 아직 안 쟀다. 앱은 보통 이 비트를 먼저 묻고 NO면 그냥 래스터 경로로 간다. 그래서 스텁을 채우는 것보다 이게 더 중요했다. 
+2026-12-12에는 교차 함수 테이블도 채웠다. 파이프라인 상태의 생성 진입점, 연산 1개와 렌더 5 스테이지 전부. `RgfxIntersectionFunctionTable` 클래스. opaque triangle 진입점. 다섯 렌더 스테이지와 연산 인코더의 바인딩. 전부 구현했고 실기 프로브는 `RESULT: PASS`. 세부와 출력은 `docs/metal4-unimplemented.md` 여덟 번째 절. 동시에 렌더 파이프라인 다섯 스테이지의 `xxxFunctionHandleWithFunction:` 빈 구현과, 다섯 `newVisibleFunctionTableFromXxxStageWithDescriptor:`가 실수로 device로 넘기던 스텁도 고쳤다. 아직 안 되는 건 둘이고 둘 다 번역 계층에 있다. box와 curve용 자체 intersector, 그리고 렌더 셰이더가 가시 테이블을 읽는 슬롯, `DrawInput { cause: Slot }`.
 
 ## 광선추적이 결과물을 낸다: 완성된 증거 한 장(2026-12-15)
 
-위는 프로브와 상태 비트 이야기다. 아래는 그림이다. 게스트의 그래픽 터미널에서 Blender 4.2.23 LTS Cycles를 돌리고, 가상 GPU(`AMD - GeForce RTX 5060 Ti`, Metal)만 켜서 Bitterli Barbershop 실내를 2560×1440, 128 spp, `max_bounces=12`로 그렸다. `RENDER_SECONDS 115.78`. 산출물의 SHA-256은 양 끝에서 일치했다.
+게스트의 그래픽 터미널에서 Blender 4.2.23 LTS Cycles를 돌리고, 가상 GPU(`AMD - GeForce RTX 5060 Ti`, Metal)만 켜서 Bitterli Barbershop 실내를 2560×1440, 128 spp, `max_bounces=12`로 그렸다. `RENDER_SECONDS 115.78`. 산출물의 SHA-256은 양 끝에서 일치했다.
 
-그림 속 거울 반사, 유리 굴절, 여러 번 튄 빛의 색 번짐, 부드러운 그림자는 래스터라이저로 못 만든다. 프로브에 기대지 않고도 이 한 장으로 광선추적 길이 렌더까지 닿았다는 걸 알 수 있다. 명령 원문, 터미널 출력, 호스트 쪽 화면 실사, 해시, 적용 범위는 [docs/proof/raytracing-barbershop/README.md](docs/proof/raytracing-barbershop/README.md)에 있다([English](docs/proof/raytracing-barbershop/README.en.md) / [日本語](docs/proof/raytracing-barbershop/README.ja.md) / [Deutsch](docs/proof/raytracing-barbershop/README.de.md) / [Español](docs/proof/raytracing-barbershop/README.es.md) / [Français](docs/proof/raytracing-barbershop/README.fr.md) / [한국어](docs/proof/raytracing-barbershop/README.ko.md)).
+그림 속 거울 반사, 유리 굴절, 여러 번 튄 빛의 색 번짐, 부드러운 그림자는 래스터라이저로 못 만든다. 이 한 장으로 광선추적 길이 렌더까지 닿았다는 걸 알 수 있다. 명령 원문, 터미널 출력, 호스트 쪽 화면 실사, 해시, 적용 범위는 [docs/proof/raytracing-barbershop/README.md](docs/proof/raytracing-barbershop/README.md)에 있다([English](docs/proof/raytracing-barbershop/README.en.md) / [日本語](docs/proof/raytracing-barbershop/README.ja.md) / [Deutsch](docs/proof/raytracing-barbershop/README.de.md) / [Español](docs/proof/raytracing-barbershop/README.es.md) / [Français](docs/proof/raytracing-barbershop/README.fr.md) / [한국어](docs/proof/raytracing-barbershop/README.ko.md)).
 
 ![Barbershop 2K 렌더 결과: 2560×1440, 128 spp, Blender 4.2.23 LTS Cycles, Metal 가상 GPU](docs/proof/raytracing-barbershop/barbershop_2k.png)
 
@@ -262,7 +263,7 @@ cd ~/r/bb && BL_FILE=... Blender -b --python ... 2>&1 | tee run.log
 3. `rgfx.logarchive` 또는 `rgfx-client.log`.
 4. 재현 절차. 부팅부터 고장까지 각 명령. 최소 장면까지 줄일 수 있으면 줄인다. 장면이 작을수록 빨리 짚는다.
 
-넷이 다 차면 대부분 문제는 한 번에 짚인다. 로그가 없으면 시행착오밖에 없다. 그건 양쪽 모두에게 제일 느린 길이다.
+넷이 다 차면 대부분 문제는 한 번에 짚인다.
 
 ## 경계
 

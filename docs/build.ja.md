@@ -65,8 +65,8 @@ printf '%s\n' a252775517 | sudo -S cp build/reims-graphics.bundle/Contents/MacOS
 
 上の二節をスクリプトに固めた。どちらも本機で実際に走らせて検証済み：
 
-- `scripts/build-lib.ps1` —— `PATH` を設定し、`xtask dist` を実行し、四つの成果物を検証し、ヘッダに増えた三つの API 面を確認する
-- `scripts/build-qemu.sh` —— ABI を確認し、configure（`--disable-werror` 付き）を回し、exe ターゲットだけをビルドする
+- `scripts/build-lib.ps1`：`PATH` を設定し、`xtask dist` を実行し、四つの成果物を検証し、ヘッダに増えた三つの API 面を確認する
+- `scripts/build-qemu.sh`：ABI を確認し、configure（`--disable-werror` 付き）を回し、exe ターゲットだけをビルドする
 
 ```powershell
 pwsh -File scripts\build-lib.ps1 -SrcDir D:\ReimsGo\rv-src\reims-vgpu-master

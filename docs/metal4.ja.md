@@ -39,11 +39,11 @@ if (static_cast<int64_t>(gpuFamily) == 5002) {
 | `RgfxMTL4Allocator` | コマンドアロケータ。クラシック command buffer のメモリの上に載る |
 | `RgfxMTL4CommandBuffer` | クラシック `MTLCommandBuffer`（`-rgfxClassicBuffer`）に記録し、それが送信する（`-rgfxSubmit`） |
 | `RgfxMTL4Queue` | それらの buffer を駆動するキュー |
-| `RgfxMTL4ArgumentTable` | Metal 4 のバインディングを「名前」で保存する——GPU アドレス一つ、リソース ID 一つ——エンコーダが名前を wire 上で実際にバインドされたオブジェクトへ戻す |
+| `RgfxMTL4ArgumentTable` | Metal 4 のバインディングを「名前」で保存する（GPU アドレス一つ、リソース ID 一つ）。エンコーダが名前を wire 上で実際にバインドされたオブジェクトへ戻す |
 | `RgfxMTL4ComputeEncoder` | クラシック compute エンコーダ（`RgfxEncoder` の op ストリーム）を駆動する |
 | `RgfxMTL4RenderEncoder` | Metal 4 の pass 記述子のアタッチメントから pass を組み、クラシック render エンコーダに渡して実行する |
 
-バンドルがなお拒否する部分は `metal4Refusal()` を通す——`MTLDeviceErrorDomain`、コード 1（`MTLDeviceErrorNotSupported`）、文言は "Device does not support Metal 4."：
+バンドルがなお拒否する部分は `metal4Refusal()` を通す。`MTLDeviceErrorDomain`、コード 1（`MTLDeviceErrorNotSupported`）、文言は "Device does not support Metal 4."
 
 - レイトレースの構築エンコーダ（`accelerationStructureCommandEncoder`。生成の入口と `MTLAccelerationStructure` オブジェクトクラスは実装済み）
 - 関数ポインタ
@@ -65,7 +65,7 @@ system_profiler SPDisplaysDataType | grep -i "metal"
 
 ## 撤回のしかた
 
-上の二か所の編集を戻す——`Some(true)` を `Some(false)` に、`5002` を判定する箇所を削除する——と、デバイスは上流の答えに戻る：Metal 3、Metal 4 のクラスも元の拒否に戻る。Metal 4 を一度も要求しないクライアントにとっては、`RgfxMetalDevice+Unsupported.mm` の適応層は遊んでいるだけになる。
+上の二か所の編集を戻すと（`Some(true)` を `Some(false)` に、`5002` を判定する箇所を削除）、デバイスは上流の答えに戻る：Metal 3、Metal 4 のクラスも元の拒否に戻る。Metal 4 を一度も要求しないクライアントにとっては、`RgfxMetalDevice+Unsupported.mm` の適応層は遊んでいるだけになる。
 
 ## これは何ではないか
 

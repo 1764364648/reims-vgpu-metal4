@@ -65,8 +65,8 @@ Después compruebe con `cmp -s`. También carga sin firma (`codesign` devuelve `
 
 Los dos apartados anteriores están fijados como scripts, ambos ejecutados de verdad en esta máquina:
 
-- `scripts/build-lib.ps1` — fija el `PATH`, ejecuta `xtask dist`, verifica los cuatro artefactos y comprueba las tres superficies de API nuevas en la cabecera
-- `scripts/build-qemu.sh` — comprueba el ABI, ejecuta configure (con `--disable-werror`) y compila solo el objetivo exe
+- `scripts/build-lib.ps1`: fija el `PATH`, ejecuta `xtask dist`, verifica los cuatro artefactos y comprueba las tres superficies de API nuevas en la cabecera
+- `scripts/build-qemu.sh`: comprueba el ABI, ejecuta configure (con `--disable-werror`) y compila solo el objetivo exe
 
 ```powershell
 pwsh -File scripts\build-lib.ps1 -SrcDir D:\ReimsGo\rv-src\reims-vgpu-master
@@ -106,7 +106,7 @@ Artefactos de la biblioteca: `libreims_vgpu.a` 295.267.008 B, `libreims_vgpu.dll
 
 Upstream `a6db15eb` (12-08 22:31, `:bug: Bound the guest''s Shared pool by the guest''s RAM`, 16 archivos / +312 −97) resuelve un problema muy concreto: el rango del pool era antes «todos los heaps de memoria de la GPU sumados», que en esta máquina son **23.843 MiB**; el driver no rechazaba, así que un invitado de 8 GiB podía comerse la memoria del host (el upstream midió en una RTX 2080 que un invitado de 8 GiB obtenía 23,7 GiB de host-visible y al final el OOM killer mataba la VM). Tras el cambio el rango es `min(suma de heaps, RAM del invitado)`, las peticiones por encima se rechazan como «no hay sitio en el rango» y el bundle del invitado cae a nil.
 
-Cómo se trajo: seis archivos — `pool.rs`, `pool/takes.rs`, `pool/tests.rs`, `graphics/tests.rs`, `decode/managed.rs`, `decode/fuzz.rs` — se toman enteros del upstream; `graphics.rs` no se puede sobrescribir entero (nuestra versión es `8b6ad7bb`, 12-07 17:13), así que se fusionaron cuatro puntos a mano:
+Cómo se trajo: seis archivos, `pool.rs`, `pool/takes.rs`, `pool/tests.rs`, `graphics/tests.rs`, `decode/managed.rs` y `decode/fuzz.rs`, se toman enteros del upstream; `graphics.rs` no se puede sobrescribir entero (nuestra versión es `8b6ad7bb`, 12-07 17:13), así que se fusionaron cuatro puntos a mano:
 
 1. `pool_range` gana un parámetro `guest_ram: Option<u64>`, `room.sized(heaps, guest_ram)`, y el texto de aviso pasa a «the pool may take»;
 2. el cálculo de `guest_ram` se mueve de antes de `device_info` a después de `memory_heaps` (porque el pool lo necesita);
@@ -123,7 +123,7 @@ pool: 8192 MiB of guest addresses at 0xac0000000, of 742400 MiB the host can giv
       its blocks are the GPU's own memory
 ```
 
-El pool bajó de 23.843 MiB a 8.192 MiB. Recompilado `mtas_query` y ejecutado otra vez en el mismo invitado: `HIT_DISTANCE: 1.000`, `HIT_PRIMITIVE: 0`, `BUILD_PROVEN: hit the triangle at distance ~1` — el ray tracing no retrocedió. Biblioteca `libreims_vgpu.a` 295.269.924 B, `.dll` 179.615.744 B; QEMU reenlazado en 255.929.856 B.
+El pool bajó de 23.843 MiB a 8.192 MiB. Recompilado `mtas_query` y ejecutado otra vez en el mismo invitado: `HIT_DISTANCE: 1.000`, `HIT_PRIMITIVE: 0`, `BUILD_PROVEN: hit the triangle at distance ~1`; el ray tracing no retrocedió. Biblioteca `libreims_vgpu.a` 295.269.924 B, `.dll` 179.615.744 B; QEMU reenlazado en 255.929.856 B.
 
 Los commits del upstream del mismo lote que **no** se trajeron quedan aquí con su razón, para no repetir la discusión más adelante:
 

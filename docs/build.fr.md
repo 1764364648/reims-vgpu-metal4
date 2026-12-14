@@ -65,8 +65,8 @@ Vérifiez ensuite avec `cmp -s`. Non signé, il se charge quand même (`codesign
 
 Les deux sections ci-dessus sont figées en scripts, tous deux réellement exécutés et vérifiés sur cette machine :
 
-- `scripts/build-lib.ps1` — fixe le `PATH`, lance `xtask dist`, vérifie les quatre artefacts, contrôle les trois nouvelles surfaces d'API dans l'en-tête
-- `scripts/build-qemu.sh` — vérifie l'ABI, lance configure (avec `--disable-werror`), ne compile que la cible exe
+- `scripts/build-lib.ps1` : fixe le `PATH`, lance `xtask dist`, vérifie les quatre artefacts, contrôle les trois nouvelles surfaces d'API dans l'en-tête
+- `scripts/build-qemu.sh` : vérifie l'ABI, lance configure (avec `--disable-werror`), ne compile que la cible exe
 
 ```powershell
 pwsh -File scripts\build-lib.ps1 -SrcDir D:\ReimsGo\rv-src\reims-vgpu-master
@@ -87,7 +87,7 @@ L'amont avait deux choses dont nous n'avions copié que la déclaration, sans l'
 
 Deux points qui ont fait mal lors de la reprise :
 
-1. `reims-vgpu-window/src/lib.rs` avait `mod icon;` sans fichier derrière — le module d'icônes n'a été ajouté en amont que le soir du 12-08, donc `src/icon.rs` et `icon/*.png` ont été repris avec.
+1. `reims-vgpu-window/src/lib.rs` avait `mod icon;` sans fichier derrière. Le module d'icônes n'a été ajouté en amont que le soir du 12-08, donc `src/icon.rs` et `icon/*.png` ont été repris avec.
 2. Reprendre `crates/reims-vgpu/src/graphics.rs` directement dans la version `de3b20bd` référencerait `refused::Cause`, `limit_host_memory` et `Pool::new(guest_ram)`, que notre arbre n'avait pas encore (ce sont les changements mémoire d'après le 12-08 22:31), et ne compilerait pas. La version finalement reprise est `8b6ad7bb` (12-07 17:13) : `copy_counts` y existe déjà, les changements mémoire ne sont pas encore arrivés, ça compile. `graphics/tests.rs` vient de la même version.
 
 Vérification (après remplacement de l'exe du répertoire d'exécution, recompilé et lancé sur le même invité macOS) :
@@ -106,7 +106,7 @@ Artefacts de la bibliothèque : `libreims_vgpu.a` 295 267 008 o, `libreims_vgpu.
 
 L'amont `a6db15eb` (12-08 22:31, `:bug: Bound the guest''s Shared pool by the guest''s RAM`, 16 fichiers / +312 −97) résout un problème très concret : l'étendue du pool était auparavant « tous les heaps mémoire du GPU additionnés », soit **23 843 MiB** sur cette machine ; le pilote ne refusait pas, donc un invité de 8 GiB pouvait manger la mémoire de l'hôte (l'amont a mesuré sur une RTX 2080 qu'un invité de 8 GiB obtenait 23,7 GiB de host-visible et que le OOM killer finissait par tuer la VM). Après le changement, l'étendue est `min(somme des heaps, RAM de l'invité)`, les demandes au-delà sont refusées comme « pas de place dans l'étendue », et le bundle de l'invité retombe à nil.
 
-Mode de reprise : six fichiers — `pool.rs`, `pool/takes.rs`, `pool/tests.rs`, `graphics/tests.rs`, `decode/managed.rs`, `decode/fuzz.rs` — repris en entier de l'amont ; `graphics.rs` ne peut pas être écrasé en entier (notre version est `8b6ad7bb`, 12-07 17:13), quatre endroits ont donc été fusionnés à la main :
+Mode de reprise : six fichiers, `pool.rs`, `pool/takes.rs`, `pool/tests.rs`, `graphics/tests.rs`, `decode/managed.rs` et `decode/fuzz.rs`, repris en entier de l'amont ; `graphics.rs` ne peut pas être écrasé en entier (notre version est `8b6ad7bb`, 12-07 17:13), quatre endroits ont donc été fusionnés à la main :
 
 1. `pool_range` gagne un paramètre `guest_ram: Option<u64>`, `room.sized(heaps, guest_ram)`, et le texte d'avertissement devient « the pool may take » ;
 2. le calcul de `guest_ram` passe d'avant `device_info` à après `memory_heaps` (parce que le pool en a besoin) ;
@@ -123,7 +123,7 @@ pool: 8192 MiB of guest addresses at 0xac0000000, of 742400 MiB the host can giv
       its blocks are the GPU's own memory
 ```
 
-Le pool est passé de 23 843 MiB à 8 192 MiB. `mtas_query` recompilé et relancé sur le même invité : `HIT_DISTANCE: 1.000`, `HIT_PRIMITIVE: 0`, `BUILD_PROVEN: hit the triangle at distance ~1` — le ray tracing n'a pas régressé. Bibliothèque `libreims_vgpu.a` 295 269 924 o, `.dll` 179 615 744 o ; QEMU réédité à 255 929 856 o.
+Le pool est passé de 23 843 MiB à 8 192 MiB. `mtas_query` recompilé et relancé sur le même invité : `HIT_DISTANCE: 1.000`, `HIT_PRIMITIVE: 0`, `BUILD_PROVEN: hit the triangle at distance ~1` ; le ray tracing n'a pas régressé. Bibliothèque `libreims_vgpu.a` 295 269 924 o, `.dll` 179 615 744 o ; QEMU réédité à 255 929 856 o.
 
 Les commits amont du même lot qui n'ont **pas** été repris figurent ici avec leur raison, pour ne pas refaire le débat plus tard :
 

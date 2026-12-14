@@ -39,11 +39,11 @@ Alle anderen Familien reichen die Antwort des Hosts durch.
 | `RgfxMTL4Allocator` | ein Command-Allocator auf dem Speicher eines klassischen Command-Buffers |
 | `RgfxMTL4CommandBuffer` | zeichnet in einen klassischen `MTLCommandBuffer` (`-rgfxClassicBuffer`) auf, der dann submittet (`-rgfxSubmit`) |
 | `RgfxMTL4Queue` | die Queue, die diese Buffer antreibt |
-| `RgfxMTL4ArgumentTable` | speichert Metal-4-Bindungen „nach Namen" — eine GPU-Adresse, eine Ressourcen-ID — und die Encoder lösen den Namen wieder auf das Objekt auf, das auf dem Wire tatsächlich gebunden ist |
+| `RgfxMTL4ArgumentTable` | speichert Metal-4-Bindungen „nach Namen" (eine GPU-Adresse, eine Ressourcen-ID), und die Encoder lösen den Namen wieder auf das Objekt auf, das auf dem Wire tatsächlich gebunden ist |
 | `RgfxMTL4ComputeEncoder` | treibt den klassischen Compute-Encoder (den Op-Stream von `RgfxEncoder`) |
 | `RgfxMTL4RenderEncoder` | baut aus den Attachments des Metal-4-Pass-Descriptors einen Pass und übergibt ihn dem klassischen Render-Encoder |
 
-Was das Bundle weiterhin ablehnt, geht durch `metal4Refusal()` — `MTLDeviceErrorDomain`, Code 1 (`MTLDeviceErrorNotSupported`), Text „Device does not support Metal 4.":
+Was das Bundle weiterhin ablehnt, geht durch `metal4Refusal()`: `MTLDeviceErrorDomain`, Code 1 (`MTLDeviceErrorNotSupported`), Text „Device does not support Metal 4."
 
 - der Raytracing-Build-Encoder (`accelerationStructureCommandEncoder`; die Erzeugungs-Einstiegspunkte und die Objektklasse `MTLAccelerationStructure` sind implementiert)
 - Funktionszeiger
@@ -51,7 +51,7 @@ Was das Bundle weiterhin ablehnt, geht durch `metal4Refusal()` — `MTLDeviceErr
 
 **Beim Lesen der Kommentare beachten.** Der Kommentarblock in `RgfxMetalDevice.mm` sagt noch, die Metal-4-Member „seien weiterhin Stubs im Bundle (nil oder ein NSError, einmal geloggt)"; die Datei direkt daneben implementiert aber bereits eine echte Anpassungsschicht auf den klassischen Encodern. **Der Code gilt; jener Kommentar wurde früher geschrieben.** Wenn Metal 4 Ärger macht, ist das zu prüfen, was oben steht, nicht ein Stub, der nil zurückgibt.
 
-Welche Klassen echte Implementierungen sind, welche Einstiegspunkte direkt nil zurückgeben, welche akzeptieren aber nichts tun, und warum jede nicht geht (kein Kommando auf dem Wire, kein Backend im Host oder Semantik, die nur Apples private Objekte haben) — siehe [metal4-unimplemented.md](metal4-unimplemented.md).
+Welche Klassen echte Implementierungen sind, welche Einstiegspunkte direkt nil zurückgeben, welche akzeptieren aber nichts tun, und warum jede nicht geht (kein Kommando auf dem Wire, kein Backend im Host oder Semantik, die nur Apples private Objekte haben). Siehe [metal4-unimplemented.md](metal4-unimplemented.md).
 
 ## So prüft man, ob es greift
 
@@ -65,7 +65,7 @@ system_profiler SPDisplaysDataType | grep -i "metal"
 
 ## So nimmt man es zurück
 
-Die beiden Änderungen oben rückgängig machen — `Some(true)` wieder auf `Some(false)`, den Block, der `5002` prüft, löschen — und das Gerät antwortet wieder wie im Upstream: Metal 3, und die Metal-4-Klassen fallen auf ihre ursprünglichen Ablehnungen zurück. Für Clients, die Metal 4 nie angefordert haben, liegt die Anpassungsschicht in `RgfxMetalDevice+Unsupported.mm` einfach brach.
+Die beiden Änderungen oben rückgängig machen (`Some(true)` wieder auf `Some(false)`, den Block, der `5002` prüft, löschen), und das Gerät antwortet wieder wie im Upstream: Metal 3, und die Metal-4-Klassen fallen auf ihre ursprünglichen Ablehnungen zurück. Für Clients, die Metal 4 nie angefordert haben, liegt die Anpassungsschicht in `RgfxMetalDevice+Unsupported.mm` einfach brach.
 
 ## Was das nicht ist
 

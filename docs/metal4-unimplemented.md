@@ -2,7 +2,7 @@
 
 这份文件回答三件事：客户机 bundle 里哪几个 `MTL4` 类是真实现、哪些入口直接拒绝、哪些"接受但不做事"，以及每条到底卡在哪。所有结论都对应代码：`overlay/guest/bundle/src/RgfxMetalDevice+Unsupported.mm`。**行号口径（2026-12-15 复核后统一）**：标 `overlay` 的是仓库 `overlay/` 里的 12-08 快照（18 个文件）；标「线上包」「12-14」的是客户机 `~/r/guest/bundle/src` 里实际装着的 12-14 包（221 个文件）。两份不是一回事，数出来的数字也不同，所以下文都写明是哪一份。
 
-> **适用范围（重要）**：本文件上下所有内容——实现状态判断、探针输出、性能数字、复现命令与结论——**只在本作者这一台自建机器配置上实测过**：Windows 宿主 + x86_64 macOS 客户机（QEMU + reims-vgpu），客户机显卡对端实测报告为 `AMD - GeForce RTX 5060 Ti`，驱动与 bundle 均为文中各条目日期所示的版本。**换到其他机器、其他 GPU、其他驱动版本、其他宿主或客户机平台，不保证能用，也不保证结果一致**；本文不为任何他方环境背书，请以你自己环境里的实测结果为准。
+> **适用范围（重要）**：本文件上下所有内容（实现状态判断、探针输出、性能数字、复现命令与结论）**只在本作者这一台自建机器配置上实测过**：Windows 宿主 + x86_64 macOS 客户机（QEMU + reims-vgpu），客户机显卡对端实测报告为 `AMD - GeForce RTX 5060 Ti`，驱动与 bundle 均为文中各条目日期所示的版本。**换到其他机器、其他 GPU、其他驱动版本、其他宿主或客户机平台，不保证能用，也不保证结果一致**；本文不为任何他方环境背书，请以你自己环境里的实测结果为准。
 
 ## 一、真实现的 MTL4 类：六个经典对象 + 编译器两件（2026-12-15 复核）
 
@@ -17,13 +17,13 @@ Metal 4 的 `MTL4` 对象里，最早实现的是下面这六个，它们都工�
 | `RgfxMTL4ComputeEncoder` | `MTL4ComputeCommandEncoder` | 设管线、`setArgumentTable:` 按槽解析并绑定、线程组内存、`dispatchThreadgroups:…`、`dispatchThreads:…`（把线程换算成组，向上取整）、按 GPU 地址的间接 dispatch（先解析回 buffer + offset）、`endEncoding` | `setImageblockWidth:height:` 空操作；`dispatchThreadsWithIndirectBuffer:…` 不编码 |
 | `RgfxMTL4RenderEncoder` | `MTL4RenderCommandEncoder` | 把 `MTL4RenderPassDescriptor` 整份复制成经典 pass（附件、清除值、load/store、尺寸、`visibilityResultBuffer` 都在），`setArgumentTable:atStages:` 按 vertex/fragment/tile 三个阶段拆成经典逐槽调用，`endEncoding` 收尾 | 其余选择器靠 `forwardingTargetForSelector:` 转发给经典编码器，转发不到的没有独立实现 |
 
-还有一个容易看错的地方：文件开头那段注释（约 471–485 行）写着"Metal 4 的编码器还不在这里，`renderCommandEncoderWithDescriptor:` 和 `computeCommandEncoder` 仍返回 nil"——**那段是更早写的，已经过时**。这两个入口现在都返回真编码器。
+还有一个容易看错的地方：文件开头那段注释（约 471 到 485 行）写着"Metal 4 的编码器还不在这里，`renderCommandEncoderWithDescriptor:` 和 `computeCommandEncoder` 仍返回 nil"：**那段是更早写的，已经过时**。这两个入口现在都返回真编码器。
 
 另外两个私有选择器也接了：`newCommandQueue4` 返回普通 `MTL4CommandQueue`，`newDevicePoolAliasedCommandAllocator` 返回普通分配器（因为这个分配器本来就不占内存，别名等于不别名）。
 
 ## 二、直接拒绝的入口：返回 nil，带错误或一条 unsupported 日志
 
-> **2026-12-14 复核（以客户机 `~/r/guest/bundle/src`，223 文件、最新 12-14 为准）**：本节有 8 条已经不是"拒绝"了，线上包里有实现类与实现体，下面表内逐条用「**12-14 已实现**」标出并给出文件行号。仓库里的 `overlay/guest/bundle/src` 是 12-08 的 18 文件快照，仍停在拒绝版本 —— 这是本节此前写错的根因，不是实现退回去了。计数器类的实现是"对象与 storage 真存在、采样值填 `MTLCounterErrorValue`（0xFF…）/ 0"：入口不再 nil，数值仍不是真 GPU 计数，两者要分开说。
+> **2026-12-14 复核（以客户机 `~/r/guest/bundle/src`，223 文件、最新 12-14 为准）**：本节有 8 条已经不是"拒绝"了，线上包里有实现类与实现体，下面表内逐条用「**12-14 已实现**」标出并给出文件行号。仓库里的 `overlay/guest/bundle/src` 是 12-08 的 18 文件快照，仍停在拒绝版本，这是本节此前写错的根因，不是实现退回去了。计数器类的实现是"对象与 storage 真存在、采样值填 `MTLCounterErrorValue`（0xFF…）/ 0"：入口不再 nil，数值仍不是真 GPU 计数，两者要分开说。
 
 ### 编译器与管线数据
 
@@ -40,7 +40,7 @@ Metal 4 的 `MTL4` 对象里，最早实现的是下面这六个，它们都工�
 | 入口 | 返回 | 为什么 |
 | --- | --- | --- |
 | `newCounterHeapWithDescriptor:error:` | **12-14 已实现**：`RgfxCounterHeap`，非 nil（只有 descriptor nil 或 `count==0` 才 nil） | 线上包有 `RgfxCounterHeap.mm`：driver-owned 的 `count * 8B` 共享 buffer，条目初值 0（"没人写过就等于 invalidated 的 resolve 值 0"），`resolveCounterRange:` / `invalidateCounterRange:` 都真做。原来写"线上没有 Metal 4 counter heap 命令"指的是没有 GPU 侧写条目的命令，入口本身不拒 |
-| `newCounterSampleBufferWithDescriptor:error:` | **12-14 已实现**：`RgfxCounterSampleBuffer`，非 nil | `RgfxMetalDevice+Resources.mm:640` 真建对象；`RgfxCounterSampleBuffer.mm` 按 `counterSet.counters`（空集也按 1）算 stride、建 Shared `MTLBuffer`，再 `memset(0xFF)` —— 每个采样读出来都是 `MTLCounterErrorValue`（不是真计数）。只有 descriptor 为 nil 或 `sampleCount==0` 才报 `MTLCounterErrorDomain`/`Invalid` |
+| `newCounterSampleBufferWithDescriptor:error:` | **12-14 已实现**：`RgfxCounterSampleBuffer`，非 nil | `RgfxMetalDevice+Resources.mm:640` 真建对象；`RgfxCounterSampleBuffer.mm` 按 `counterSet.counters`（空集也按 1）算 stride、建 Shared `MTLBuffer`，再 `memset(0xFF)`，每个采样读出来都是 `MTLCounterErrorValue`（不是真计数）。只有 descriptor 为 nil 或 `sampleCount==0` 才报 `MTLCounterErrorDomain`/`Invalid` |
 | `resolveCounters:withRange:` | **真 resolve**：转 `resolveCounterRange:`（Shared 才给数，Private 或越界给 nil） | 原写"nil"与源码不符：`Resources.mm:663` 直接 `return [buffer resolveCounterRange:range]` |
 | `writeTimestampIntoHeap:atIndex:` | **静默不写**，且**不记日志** | `Unsupported.mm:674` 方法体为空，注释写明"本 lane 不携带时间戳查询，条目保持 0" |
 | `resolveCounterHeap:withRange:intoBuffer:waitFence:updateFence:` | **真实现**：把 `MTL4BufferRange` 的 GPU 地址经 `RgfxAddressIndex` 解析回 buffer，用经典 buffer 发 copy | 原写"记 unsupported"与源码不符：`Unsupported.mm:682` 是真实现 |
@@ -99,8 +99,8 @@ ASC_ENCODER: NIL
 
 这轮真机跑暴露并修掉的问题（都算实现的一部分）：
 
-1. 尺寸估计原先只读描述符自己的 `triangleCount`，读 `MTLPrimitiveAccelerationStructureDescriptor`（几何放在 `geometryDescriptors` 数组里）时拿到 0，于是 1000 个三角形只报 4096 字节——会欠分配。现在按 `geometryDescriptors` 求和，实例描述符按 `instanceCount` 计（每个实例按一个单位估，偏大）。
-2. `accelerationStructureCommandEncoder` / `…WithDescriptor:` 当时在驱动里根本没有实现，App 一调就是 `unrecognized selector` 崩溃。先补了这两个 selector（返回 nil），**随后把它们实现成真编码器**：`RgfxAccelerationStructureCommandEncoder`（`RgfxCommandObjects.mm` 1869–2118 行，250 行），实现 `buildAccelerationStructure:descriptor:scratchBuffer:scratchBufferOffset:`、`copyAccelerationStructure:toAccelerationStructure:`、两个 `refitAccelerationStructure:` 重载（按整次构建实现）、`copyAndCompactAccelerationStructure:toAccelerationStructure:`（按 copy 实现）、`endEncoding`；真机跑出 `ASC_ENCODER: NON_NIL`、`BUILD_STATUS: 4`、`HIT_DISTANCE: 1.000`。**这两条 selector 现在不返回 nil 了，这里原来写「仍 RGFX_UNSUPPORTED」是旧话。**
+1. 尺寸估计原先只读描述符自己的 `triangleCount`，读 `MTLPrimitiveAccelerationStructureDescriptor`（几何放在 `geometryDescriptors` 数组里）时拿到 0，于是 1000 个三角形只报 4096 字节，会欠分配。现在按 `geometryDescriptors` 求和，实例描述符按 `instanceCount` 计（每个实例按一个单位估，偏大）。
+2. `accelerationStructureCommandEncoder` / `…WithDescriptor:` 当时在驱动里根本没有实现，App 一调就是 `unrecognized selector` 崩溃。先补了这两个 selector（返回 nil），**随后把它们实现成真编码器**：`RgfxAccelerationStructureCommandEncoder`（`RgfxCommandObjects.mm` 1869 到 2118 行，250 行），实现 `buildAccelerationStructure:descriptor:scratchBuffer:scratchBufferOffset:`、`copyAccelerationStructure:toAccelerationStructure:`、两个 `refitAccelerationStructure:` 重载（按整次构建实现）、`copyAndCompactAccelerationStructure:toAccelerationStructure:`（按 copy 实现）、`endEncoding`；真机跑出 `ASC_ENCODER: NON_NIL`、`BUILD_STATUS: 4`、`HIT_DISTANCE: 1.000`。**这两条 selector 现在不返回 nil 了，这里原来写「仍 RGFX_UNSUPPORTED」是旧话。**
 
 **还没做的部分：**
 
@@ -117,7 +117,7 @@ ASC_ENCODER: NIL
 
 宿主对 CREATE / BUILD / COPY / BUILD_INSTANCES 的处理是**控制环上的立即消息**（`RGFX_CMD_ACCELERATION_STRUCTURE_BUILD` = 0x220，`decode/mod.rs` 5462 行收到即执行），而经典命令缓冲里的 blit / compute 是按 GPU 顺序执行的 op。这条错位 2026-12-12 已经在宿主侧补上了：构建在收到时先挂起（`PendingBuild` / `deferred_builds`），等它后面那条命令缓冲 `finish_command_buffer` 之后才冲刷执行，顶点优先取设备侧拷贝（客人映射被 GPU 写过后不会回写，只有 CPU 自己填的才有非零数据）。同缓冲 blit→build 的 `STREAM_HIT_DISTANCE` 因此从 `-1.000` 变 `1.000`，`stream2` / `stream3` 同步变正，`query` / `inst` 不回退。要严格对齐 Metal 的编码顺序仍需把 BUILD 做成命令流 op（客户机 `RgfxEncoder` append → 宿主 `decode` op 分支），但那已经是优化项而不是缺口。
 
-一句话现状：**创建、绑定、三角形构建、射线查询、实例构建、堆上创建、自有 buffer 创建、压缩尺寸回写、同缓冲 blit→build，在线上驱动包里都通了，真机 `HIT_DISTANCE: 1.000`（含经 TLAS 的实例命中）；相交函数表也在管线态打通（条目、绑定、渲染可见表槽全过，`RESULT: PASS`）；仍然不通的只剩 8.16 那一条架构边界——一次 dispatch 多张表各一套 intersector 参数——外加 device 级 `newIntersectionFunctionTableWithDescriptor:` 仍返回 nil。**（2026-12-15 复核）
+一句话现状：**创建、绑定、三角形构建、射线查询、实例构建、堆上创建、自有 buffer 创建、压缩尺寸回写、同缓冲 blit→build，在线上驱动包里都通了，真机 `HIT_DISTANCE: 1.000`（含经 TLAS 的实例命中）；相交函数表也在管线态打通（条目、绑定、渲染可见表槽全过，`RESULT: PASS`）；仍然不通的只剩 8.16 那一条架构边界（一次 dispatch 多张表各一套 intersector 参数），外加 device 级 `newIntersectionFunctionTableWithDescriptor:` 仍返回 nil。**（2026-12-15 复核）
 
 ### 函数指针与二进制函数
 
@@ -173,11 +173,11 @@ ASC_ENCODER: NIL
 
 ## 四、为什么这些做不了：五条根因
 
-1. **线上没有对应的包。** 计数器、ML、drawable、tensor、管线集合、视图池——在 `wire.rs` 里搜命令名，一个都搜不到。加一条 op 不是写一行代码，要同时改客户机编码器、宿主解码、Vulkan 后端、以及那份 C 头文件。
+1. **线上没有对应的包。** 计数器、ML、drawable、tensor、管线集合、视图池，在 `wire.rs` 里搜命令名，一个都搜不到。加一条 op 不是写一行代码，要同时改客户机编码器、宿主解码、Vulkan 后端、以及那份 C 头文件。
 2. **宿主侧没有对应后端。** 就算把包编出来，宿主也得有东西执行：tile 管线、稀疏堆、ML 推理都没有现成实现。
-3. **Metal 4 的部分语义长在 Apple 的私有对象上。** `MTL4Compiler`、`MTL4Archive`、`MTL4BinaryFunction`、layout 对象——这些对象的行为定义在 Apple 的驱动里，bundle 只能造等价物；而等价物要么需要新的线上命令，要么根本不知道 Apple 的二进制格式。
+3. **Metal 4 的部分语义长在 Apple 的私有对象上。** `MTL4Compiler`、`MTL4Archive`、`MTL4BinaryFunction`、layout 对象，这些对象的行为定义在 Apple 的驱动里，bundle 只能造等价物；而等价物要么需要新的线上命令，要么根本不知道 Apple 的二进制格式。
 4. **和经典线协议结构性冲突。** Metal 4 是"按表绑定、按线程调度、按队列提交"，经典线是"逐槽绑定、按组调度、单个队列"。能对上的我们已经都对上了（表→逐槽、线程→组、commit→经典 commit）；对不上的（间接 threads-per-grid、并行 render 编码器选项）只能不编码，而不是假装实现。
-5. **有的只差最后一环。** 光线追踪属于这一类，而且 2026-12-12 连推进两环：宿主 Vulkan 后端（`rt_platform/acceleration.rs`，67,447 字节）、四条线命令、宿主解码、客户机绑定、客户机 `MTLAccelerationStructure` 对象类与 4 个创建入口、**以及构建编码器（`RgfxAccelerationStructureCommandEncoder`，真发 BUILD/COPY，真机 `HIT_DISTANCE: 1.000`）都已完成**；连实例构建、堆上创建、压缩尺寸回写也在线上包里通了（见下「二次真机实测」）。剩下的环只有一条——相交函数表——外加把 BUILD 从控制环立即消息改成命令流 op 这个优化项。
+5. **有的只差最后一环。** 光线追踪属于这一类，而且 2026-12-12 连推进两环：宿主 Vulkan 后端（`rt_platform/acceleration.rs`，67,447 字节）、四条线命令、宿主解码、客户机绑定、客户机 `MTLAccelerationStructure` 对象类与 4 个创建入口、**以及构建编码器（`RgfxAccelerationStructureCommandEncoder`，真发 BUILD/COPY，真机 `HIT_DISTANCE: 1.000`）都已完成**；连实例构建、堆上创建、压缩尺寸回写也在线上包里通了（见下「二次真机实测」）。剩下的环只有一条（相交函数表），外加把 BUILD 从控制环立即消息改成命令流 op 这个优化项。
 
 ## 五、要继续往下做，各自缺什么
 
@@ -322,7 +322,7 @@ xcrun clang -fobjc-arc -O0 -framework Foundation -framework Metal -o mtas_heap m
 | ③ 快照落后于线上包 | 实例构建、堆上创建、自有 buffer 创建、压缩尺寸回写、相交函数表以外的 AS 入口 | 线上包实测全通（见「二次真机实测」）；仓库快照里还是桩 |
 | ④ 条件桩，不是缺口 | `residency sets` 10 处全在 `#if RgfxMakesResidencySets` 里、`kNoMeshes` 27 处是"这条编码器没有 mesh 管线"的守卫、`function pointers, where the host makes none` 由 `supportsFunctionPointers` 决定 | 平台分支/前置检查，别当成未实现去补 |
 
-审计里发现并已修掉的一处**假缺口**：客人 `supportsRaytracing` 一直回答 NO——宿主 `rt_platform/answers.rs` 里把它写死成 `Some(false)`，而加速结构早就通了。真机实测（修前）：
+审计里发现并已修掉的一处**假缺口**：客人 `supportsRaytracing` 一直回答 NO：宿主 `rt_platform/answers.rs` 里把它写死成 `Some(false)`，而加速结构早就通了。真机实测（修前）：
 
 ```
 DEVICE: AMD - GeForce RTX 5060 Ti
@@ -336,7 +336,7 @@ device 级的 `newIntersectionFunctionTableWithDescriptor:` 保持 nil：它没�
 改法是两处，少改一处都不生效：
 
 1. `rt_platform/answers.rs`：`Facts` 加 `raytracing`，取值是 rt 的 device 创建后 `VK_KHR_acceleration_structure` 是否真启用（`device.extensions()` 里有它才算），`identity` 的 `supports_raytracing` 从写死的 `Some(false)` 改成跟着它走，并补单测。
-2. `graphics/device_info.rs` 的 `lane()`：那里原来把 `supports_raytracing`（连同 `supportsRaytracingFromRender`、`primitiveMotionBlur` 等）**再强制改回 `Some(false)`**，是旧实验阶段的保守写法。第一位改完仍不生效就是因为这里——修前宿主日志能打出一真一假两条：
+2. `graphics/device_info.rs` 的 `lane()`：那里原来把 `supports_raytracing`（连同 `supportsRaytracingFromRender`、`primitiveMotionBlur` 等）**再强制改回 `Some(false)`**，是旧实验阶段的保守写法。第一位改完仍不生效就是因为这里。修前宿主日志能打出一真一假两条：
 
 ```
 REIMS_RT: acceleration_structure_enabled true        <- 平台算对了
@@ -359,7 +359,7 @@ REIMS_IDENTITY: flags […, 0, 1, 1, 0, 0, 0, 0]        <- 第 13 位 1、第 14
 
 ## 八、相交函数表与渲染可见表：补齐后的实测（2026-12-12）
 
-前面各节把「相交函数表」记成剩下的真缺口，这一节是补齐之后的实况。结论先说：**相交函数表的对象、词表、opaque triangle 入口、五个渲染 stage 与计算编码器的绑定全部打通，真机探针 PASS**；渲染阶段的可见表也能建、能填句柄、能绑、能提交。**本节开头原先写的「仍然做不到的只有两条：自定义 intersector（box/curve）和渲染着色器读可见表槽」也已作废**——box intersector 在 8.9、曲线 intersector 在 8.13、渲染着色器读可见表槽在 8.15 各自收口并跑了真机探针；现在真正剩下的只有 8.16 那一条（一次 dispatch 多张表各一套 intersector 参数），外加 device 级 `newIntersectionFunctionTableWithDescriptor:` 仍返回 nil（App 需走管线状态的创建入口）。
+前面各节把「相交函数表」记成剩下的真缺口，这一节是补齐之后的实况。结论先说：**相交函数表的对象、词表、opaque triangle 入口、五个渲染 stage 与计算编码器的绑定全部打通，真机探针 PASS**；渲染阶段的可见表也能建、能填句柄、能绑、能提交。**本节开头原先写的「仍然做不到的只有两条：自定义 intersector（box/curve）和渲染着色器读可见表槽」也已作废**。box intersector 在 8.9、曲线 intersector 在 8.13、渲染着色器读可见表槽在 8.15 各自收口并跑了真机探针；现在真正剩下的只有 8.16 那一条（一次 dispatch 多张表各一套 intersector 参数），外加 device 级 `newIntersectionFunctionTableWithDescriptor:` 仍返回 nil（App 需走管线状态的创建入口）。
 
 ### 8.1 改了什么
 
@@ -430,7 +430,7 @@ newRenderPipelineStateWithDescriptor:error:: metal2vulkan-runtime refused it
 
 同一条探针把着色器里的表参数去掉、只保留绑定，则 `RENDER_PIPELINE: OK`、`COMMIT: COMPLETED`。所以边界很明确：**渲染阶段的表对象与绑定已经实现，读表还卡在翻译层的渲染输入槽**。
 
-*（2026-12-14 复核：这条**已经修了**，见 8.15 —— 运行时建渲染输入时不再只接受 `kind == BufferKind::Buffer` 的普通 buffer，三种 BufferKind 都按只读 buffer 进描述符。上面这一段和报错原文保留作历史，别再照它判断"渲染读表做不到"。）*
+*（2026-12-14 复核：这条**已经修了**，见 8.15：运行时建渲染输入时不再只接受 `kind == BufferKind::Buffer` 的普通 buffer，三种 BufferKind 都按只读 buffer 进描述符。上面这一段和报错原文保留作历史，别再照它判断"渲染读表做不到"。）*
 
 相交函数参数（`setBuffer:offset:atIndex:`）客人侧只记一次日志、不外传：宿主没有相交函数参数这条通道，传过去也会被拒，写清楚比假装支持好。
 
@@ -456,10 +456,10 @@ k_noop.air     -> DECODE OK: entries=1
 **这条只到「能解码、能注册」，还不会命中。** 运行时派发一行未写，行为与 8.3 完全一致，所以文档口径不变。要真跑通还得三件事：
 
 1. `lower/raytracing/emit.rs` 的 `traverse()` 里 AABB 候选（类型 1）现在直接跳过，要改成取候选盒、调相交函数、接受则发 `OpRayQueryGenerateIntersectionKHR(t)`；
-2. 相交函数的调用得在 canon 层合成——`intersect()` 是 intrinsic，AIR 里没有对表项的那次间接调用，`devirt` 那条「改写间接调用」的路子对它是空的；`link.rs` 的 `Candidate { word, def }` 与 `LinkedName.handle` 已经备好了「表项字 → 已导入函数」，缺的是造块、造调用、造返回值选择；
+2. 相交函数的调用得在 canon 层合成：`intersect()` 是 intrinsic，AIR 里没有对表项的那次间接调用，`devirt` 那条「改写间接调用」的路子对它是空的；`link.rs` 的 `Candidate { word, def }` 与 `LinkedName.handle` 已经备好了「表项字 → 已导入函数」，缺的是造块、造调用、造返回值选择；
 3. 相交函数读额外缓冲（`setBuffer:offset:atIndex:`）客人侧还没外传，宿主也没有这条通道。
 
-这就是现在这条缺口的准确形状：**不是「AIR 前端完全没有相交函数」，而是「前端有了，派发没有」**。AIR 的来源也记一笔：客户机没有 `metal` 命令行编译器，`MTLBinaryArchive` 序列化只出 102 B 空档，能用的是同层私有 SPI `-bitcodeData`（探针两行：声明 protocol，然后 `[(id<SPIProbe>)fn bitcodeData]`）。
+这就是现在这条缺口的准确形状：**AIR 前端已经有相交函数，缺的是派发**。AIR 的来源也记一笔：客户机没有 `metal` 命令行编译器，`MTLBinaryArchive` 序列化只出 102 B 空档，能用的是同层私有 SPI `-bitcodeData`（探针两行：声明 protocol，然后 `[(id<SPIProbe>)fn bitcodeData]`）。
 
 ### 8.5 相交函数签名已解码、派发剩余范围收窄（2026-12-12 深夜，已提交 `6ebc59b`）
 
@@ -471,7 +471,7 @@ k_noop.air     -> DECODE OK: entries=1
 
 ### 8.6 签名改成从 AIR 真读、`Stage::Intersection` 打通（2026-12-12）
 
-8.5 那句「`layout()` 按 kind 与参数个数给出五项」是**推断**：参数个数对、kind 对、顺序按 Apple 文档假定。现在改成**真读**：五个参数 id 与结果字段都在 `!air.intersection` 节点的子列表里（结果那一列表在前：`air.accept_intersection`、`air.distance`；参数那一列表在后：`air.origin`、`air.direction`、`air.min_distance`、`air.max_distance`、`air.primitive_id`，每项还带 `air.arg_type_name`、`air.arg_name`、`air.arg_unused`）。它们**不在**函数参数属性上——先按参数属性读，实测 `attrs=[]`，所以上一版的假定其实没有数据撑着。
+8.5 那句「`layout()` 按 kind 与参数个数给出五项」是**推断**：参数个数对、kind 对、顺序按 Apple 文档假定。现在改成**真读**：五个参数 id 与结果字段都在 `!air.intersection` 节点的子列表里（结果那一列表在前：`air.accept_intersection`、`air.distance`；参数那一列表在后：`air.origin`、`air.direction`、`air.min_distance`、`air.max_distance`、`air.primitive_id`，每项还带 `air.arg_type_name`、`air.arg_name`、`air.arg_unused`）。它们**不在**函数参数属性上。先按参数属性读，实测 `attrs=[]`，所以上一版的假定其实没有数据撑着。
 
 改法：`abi/module.rs` 的 `intersection_signature()` 走这个节点，把 `params_roles` 与 `result` 记进 `IntersectionFunction`；`layout()` 只在「前五个 id 恰好是 Apple 的五个、且顺序一致」时返回 `Some`，重排、缺项、无标签一律 `None`（继续拒绝，不拿错参数调）。实测 `box_isect.air` 打出 `layout=Some(... Origin, Direction, MinDistance, MaxDistance, PrimitiveId ...)`，新增 3 个单测（重排拒绝、无标签拒绝、四参拒绝）逐条覆盖。
 
@@ -485,7 +485,7 @@ k_noop.air     -> DECODE OK: entries=1
 
 8.5/8.6 留下的那句话是「`emit_module` 只编入口那一个 body」。现在这条拆掉了，分三步：
 
-1. **canon 侧**：`Entry::function_entry(func, ep)`（`canon/mod.rs:337` 附近）用同一个模块、同一份 structs/samplers/facts，只为 `func` 自己的 body 重算 `cfg`/`dom`，返回一份可作为独立单元 lower 的 `Entry` 视图。它**不碰**「一个模块恰好一个定义函数」的旧不变式——那是对 `Entry` 构造的约束，不是对视图的约束。
+1. **canon 侧**：`Entry::function_entry(func, ep)`（`canon/mod.rs:337` 附近）用同一个模块、同一份 structs/samplers/facts，只为 `func` 自己的 body 重算 `cfg`/`dom`，返回一份可作为独立单元 lower 的 `Entry` 视图。它**不碰**「一个模块恰好一个定义函数」的旧不变式，那是对 `Entry` 构造的约束，不是对视图的约束。
 2. **select 侧**：`Plan` 多一个 `intersector: Option<Intersector>`（`intersector = def + 相交 EntryPoint + 自己那份 Plan`）。`select()` 在入口计划算完后，对 `e.intersector` 指向的函数递归跑一次 `select`，把第二份 `Plan` 装进 `Box`。递归不会自打转：`function_entry` 把视图的 `intersector` 清成 `None`。
 3. **emit 侧**：`emit_module` 在 `declare()` 之后、入口函数之前，用 `emit_intersection_function()` 把第二份 body 结构化成 SPIR-V 函数并 `finish()`，拿到的 `FuncId` 存进 `EmitCx::intersector`，入口的 `traverse` 以后就从这里取被调函数。顺序是先编被调者再编调用者，绕开 builder 的 `UnfinishedFunction` 限制；`declare()` 是模块级声明（类型、全局、共享例程），两份函数共用一份，不重复声明。
 
@@ -497,7 +497,7 @@ k_noop.air     -> DECODE OK: entries=1
 2. **候选处的调用**。`traverse()` 的 AABB 分支要取 `OpRayQueryGetIntersectionPrimitiveIndexKHR(query, Candidate)` 当 `primitive_id`，用查询自己的 `origin/direction/tmin/tmax` 调 `EmitCx::intersector`，`accept` 为真时发 `OpRayQueryGenerateIntersectionKHR(distance)`，再 `Proceed`。
 3. **撤拒绝**。`lower/raytracing/mod.rs:1265` 那处 `refuse(Feature::IntersectionFunctionTable)` 改成「有 `plan.intersector` 就放行」。
 
-补一条查证结论，免得再走回头路：**AABB 候选的 primitive id 是能拿的**。`SPV_KHR_ray_query` 对 `OpRayQueryGetIntersectionPrimitiveIndexKHR` 的规定只有一条限制——`ProceedKHR` 没返回 true 时未定义；不像 `GetIntersectionBarycentricsKHR` / `FrontFaceKHR` 那样额外要求候选类型必须是 Triangle。所以「包围盒 intersector 的 `primitive_id` 从 `Candidate` 取」在 Vulkan 侧是合法的，这条路可行，不用改成「只能内联进自家遍历」。
+补一条查证结论，免得再走回头路：**AABB 候选的 primitive id 是能拿的**。`SPV_KHR_ray_query` 对 `OpRayQueryGetIntersectionPrimitiveIndexKHR` 的规定只有一条限制：`ProceedKHR` 没返回 true 时未定义；不像 `GetIntersectionBarycentricsKHR` / `FrontFaceKHR` 那样额外要求候选类型必须是 Triangle。所以「包围盒 intersector 的 `primitive_id` 从 `Candidate` 取」在 Vulkan 侧是合法的，这条路可行，不用改成「只能内联进自家遍历」。
 
 ### 8.8 剩下三件全做完：签名、候选处调用、撤拒绝（2026-12-12）
 
@@ -517,7 +517,7 @@ k_noop.air     -> DECODE OK: entries=1
 - 全量 air 测试 619 个：617 passed / 1 failed / 1 ignored。唯一失败仍是缺 `metal2vulkan-validation/fixtures` 的老用例 `container::tests::committed_air_fixtures_parse_and_link`，与本次改动无关。
 - `metal2vulkan` 的 `engine_intersector` 三条全过，但本机没有 profiles，是**可见地 skip**，不当证据。
 
-**还差什么才算「真被调用」**：这回通的是发射侧与表项门。要让运行时有字可读，还得「表里真的写进这个 `word`」——客人侧 `MTLIntersectionFunctionTable setFunction:atIndex:` 现在走的是可见表那套 `FUNCTION_TABLE_CREATE` + `function_table_set`，写进去的是 `FunctionHandle` 的字；宿主侧 `RtFunctionTable` 包的就是 `rt::VisibleFunctionTable`，两条链的字表口径一致（`pipeline::table::FunctionHandle`）。所以下一步是真机探针：客人侧编一个带 `[[intersection(bounding_box)]]` 的 kernel，用 `functionHandleWithFunction:` 拿到该相交函数的 handle，`setFunction:atIndex:0` 绑进相交表，`intersect()` 打一条只有包围盒的加速结构，看宿主日志与回读结果是否真的走到 `OpRayQueryGenerateIntersectionKHR`。探针没跑通之前，这一项不写「已通」。
+**还差什么才算「真被调用」**：这回通的是发射侧与表项门。要让运行时有字可读，还得「表里真的写进这个 `word`」。客人侧 `MTLIntersectionFunctionTable setFunction:atIndex:` 现在走的是可见表那套 `FUNCTION_TABLE_CREATE` + `function_table_set`，写进去的是 `FunctionHandle` 的字；宿主侧 `RtFunctionTable` 包的就是 `rt::VisibleFunctionTable`，两条链的字表口径一致（`pipeline::table::FunctionHandle`）。所以下一步是真机探针：客人侧编一个带 `[[intersection(bounding_box)]]` 的 kernel，用 `functionHandleWithFunction:` 拿到该相交函数的 handle，`setFunction:atIndex:0` 绑进相交表，`intersect()` 打一条只有包围盒的加速结构，看宿主日志与回读结果是否真的走到 `OpRayQueryGenerateIntersectionKHR`。探针没跑通之前，这一项不写「已通」。
 
 ### 8.9 第一项收口：盒子 intersector 走真 AABB 图元（2026-12-13）
 
@@ -578,14 +578,14 @@ RESULT: PASS (0 failures)
 这一项只讲一件事：**`[[intersection(triangle, triangle_data)]]` 的相交函数，从签名建模、管线选中、发射、到每个三角形候选处被真正调用，整条链在真机跑通**。
 
 **1）先查官方口径（用户要求「先查再写」）。**
-- 三角形 intersector 的签名是 `bool f(uint primitive_id [[primitive_id]], uint geometry_id [[geometry_id]], float2 barycentric [[barycentric_coord]], device X *bufs [[buffer(0)]])`，返回 `bool`（接受/拒绝），**没有 distance 输出**——距离由查询自己拥有。box 才是 `BoundingBoxResult { bool accept [[accept_intersection]]; float distance [[distance]] }`。
+- 三角形 intersector 的签名是 `bool f(uint primitive_id [[primitive_id]], uint geometry_id [[geometry_id]], float2 barycentric [[barycentric_coord]], device X *bufs [[buffer(0)]])`，返回 `bool`（接受/拒绝），**没有 distance 输出**，距离由查询自己拥有。box 才是 `BoundingBoxResult { bool accept [[accept_intersection]]; float distance [[distance]] }`。
 - `[[geometry_id]]` 可以省略（实测 AIR 元数据就是 `params=3, roles=[PrimitiveId, Barycentric]`）。
 - 另外确认：`opaque=YES` 的几何，Metal **跳过相交函数**、直接当命中（`MTLAccelerationStructureGeometryDescriptor.opaque` 官方文档原文）。来源：WWDC20 10012、WWDC21 10149、Apple 文档 `opaque`、`MTLAccelerationStructureGeometryDescriptor`。
 
 **2）ABI 建模（`metal2vulkan-air/src/abi`）。**
 `IntersectionParam` 增加 `GeometryId`、`Barycentric`；`IntersectionFunction::layout()` 按 kind 分派：BoundingBox 保持原逻辑；Triangle 要求 **stated roles 是 `[PrimitiveId, GeometryId, Barycentric]` 的严格递增子序列**（允许跳过 `geometry_id`）、`params >= stated.len()`、结果必须 `accept=true && distance=false`，否则 `None`。`abi/module.rs::intersection_signature` 补解析 `air.geometry_id`、`air.barycentric_coord`。
 
-中途踩过一次真实的错：第一版要求「严格前缀」，真机跑出来 `layout=false`，plan 不选 intersector，三角形候选走 `table_accepts` 直接 confirm——就是兜底形态（`INTERSECTOR_RAN: FAIL` / `OUT_ISECT_COUNT: 0`，但 `TRIANGLE_HIT: OK`）。加了 `RT isect plan:` 诊断才看到真实 roles 是 `[PrimitiveId, Barycentric]`，改成子序列模型后 `layout=true`、`chosen=true`。
+中途踩过一次真实的错：第一版要求「严格前缀」，真机跑出来 `layout=false`，plan 不选 intersector，三角形候选走 `table_accepts` 直接 confirm，就是兜底形态（`INTERSECTOR_RAN: FAIL` / `OUT_ISECT_COUNT: 0`，但 `TRIANGLE_HIT: OK`）。加了 `RT isect plan:` 诊断才看到真实 roles 是 `[PrimitiveId, Barycentric]`，改成子序列模型后 `layout=true`、`chosen=true`。
 
 **3）发射与调用。**
 - `lower/emit.rs::emit_intersection_function` 不再硬编码「5 参 + 1 fat pointer」，改为遍历 `i.ep.params`：`IntersectionArgument` 按角色取类型（Origin/Direction→`vec3<f32>`、Min/MaxDistance→`f32`、PrimitiveId/GeometryId→`u32`、Barycentric→`vec2<f32>`），`IntersectorArgument` 计自有参数个数（各为 `vec2<u32>` fat pointer），返回类型按 `i.result.distance` 取 `{bool,f32}` 或 `bool`。
@@ -618,7 +618,7 @@ RESULT: PASS (0 failures)
 
 ### 8.12 第四项收口：渲染管线里的射线（`supportsRaytracingFromRender` 真为 true）（2026-12-13）
 
-这一项讲的是：**片元着色器在 render pass 里自己发射线并读到命中**，且 `supportsRaytracingFromRender` 从 0 变成 1——不是「把标志打开假装支持」，是先有探针证据才改的答复。
+这一项讲的是：**片元着色器在 render pass 里自己发射线并读到命中**，且 `supportsRaytracingFromRender` 从 0 变成 1。这个答复是等探针证据出来才改的，不是先把标志打开。
 
 **1）先证明能力，再改标志。** 片元探针 `fragrt.m`：一个全屏三角画 1×1 像素，片元函数 `fragment float4 f_ray(primitive_acceleration_structure accel [[buffer(0)]])` 用 `intersector<triangle_data>` 对一片三角 BLAS 打一条从 `(0.25,0.25,-2)` 朝 `+z` 的射线，命中距离写进颜色附件，再 blit 回读。在**标志还开着 0 的旧 exe** 上就已经跑通：
 
@@ -665,14 +665,14 @@ Metal 3.1 的曲线有两个独立缺口：**几何**（`MTLAccelerationStructur
 
 **1）官方口径先读准。** 描述符字段是 `controlPointBuffer(+Offset)`、`controlPointCount`、`controlPointFormat`（Float3=30、Float=28、Float4=31）、`controlPointStride`（0 为紧凑）、`radiusBuffer(+Offset)`、`radiusFormat`、`radiusStride`（0 为 4）、`indexBuffer(+Offset)`、`indexType`、`segmentCount`、`segmentControlPointCount`（2/3/4）、`curveType`（Round=0/Flat=1）、`curveBasis`（BSpline=0/CatmullRom=1/Linear=2/Bezier=3）、`curveEndCaps`（None=0/Disk=1/Sphere=2）。曲线 intersector 的签名只有 `accept_intersection`（**没有 distance**），输入多一个 `curve_parameter`（float，由 Metal 算好交给函数），`intersection_type::curve` 的值是 **3**（none 0 / triangle 1 / box 2）。
 
-**2）客人侧：SDK 太老，按名字取类。** 客人头文件里 `MTLCurveBasis`、`MTLCurveGeometryDescriptor` 零命中，所以描述符必须 `NSClassFromString(@"MTLAccelerationStructureCurveGeometryDescriptor")` + KVC 填字段；编码器按 `respondsToSelector:@selector(controlPointBuffer)` 认出曲线 geometry。新增 `RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_CURVES 0x224`（7 个 u64 + 11 个 u32 + 一个显式 `reserved`，共 112 字节，否则 `IntoBytes` 因尾部 44 字节的 8 字节对齐填充报 E0277）。`RgfxMetalDevice+Queries.mm::rgfxASTriangles` 里补了 `segmentCount * 256` 计账——不补的话曲线描述符按 0 三角形只给一页 4096 字节，宿主细分放不下（表现为 `CURVE sizes=4198400` 的兜底值）。
+**2）客人侧：SDK 太老，按名字取类。** 客人头文件里 `MTLCurveBasis`、`MTLCurveGeometryDescriptor` 零命中，所以描述符必须 `NSClassFromString(@"MTLAccelerationStructureCurveGeometryDescriptor")` + KVC 填字段；编码器按 `respondsToSelector:@selector(controlPointBuffer)` 认出曲线 geometry。新增 `RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_CURVES 0x224`（7 个 u64 + 11 个 u32 + 一个显式 `reserved`，共 112 字节，否则 `IntoBytes` 因尾部 44 字节的 8 字节对齐填充报 E0277）。`RgfxMetalDevice+Queries.mm::rgfxASTriangles` 里补了 `segmentCount * 256` 计账。不补的话曲线描述符按 0 三角形只给一页 4096 字节，宿主细分放不下（表现为 `CURVE sizes=4198400` 的兜底值）。
 
 **3）宿主侧：曲线镶嵌成管状三角网格。** 新增 `rt_platform/curve.rs`：`SAMPLES=9`、`SIDES=6`，每段 96 个三角形，Linear/Bezier(3,4)/CatmullRom(4)/uniform BSpline(3,4) 权重，半径用同一组基函数插值，数值微分求切线后取正交框，输出**三角形逐顶点展开**（triangle soup，顶点数 = 3×三角形数）。这里踩过一个真 bug：最初只输出每环 54 个顶点却声明 96×3=288 个顶点，未索引的 Vulkan 三角形几何只覆盖前 54 个、其余为零，射线直接打空（`OUT_HIT=0`）；改 triangle soup 后 `OUT_DIST=1.7500`。
 
 **4）曲线 intersector：ABI 建模 + 候选处调用 + 三处上游拒绝要放开。**
 - `abi/mod.rs`：`IntersectionParam::CurveParameter`；`layout()` 新增 `CURVE = [PrimitiveId, GeometryId, CurveParameter]`，规则同三角形（按严格递增子序列建模，结果 `accept && !distance`）；`abi/module.rs::intersection_signature` 认 `air.curve_parameter`。
 - `lower/emit.rs::emit_intersection_function`：`CurveParameter => f32t`。
-- `lower/raytracing/emit.rs`：`curve_candidate()` 把候选三角换成 `(segment, t)`——`seg = prim/96`、`rem = prim%96`、`quad = rem>>1`、`ring = quad/6`、`half = rem&1`、`f = half==0 ? bary.y : bary.x+bary.y`、`t = (ring+f)/8`；`traverse` 新增 curve 分支（只在三角形候选上调用，按签名顺序传 seg/geom/t，按 `intersector_own` 补 fat pointer，`bool` 接受则 `ray_query_confirm`）。
+- `lower/raytracing/emit.rs`：`curve_candidate()` 把候选三角换成 `(segment, t)`：`seg = prim/96`、`rem = prim%96`、`quad = rem>>1`、`ring = quad/6`、`half = rem&1`、`f = half==0 ? bary.y : bary.x+bary.y`、`t = (ring+f)/8`；`traverse` 新增 curve 分支（只在三角形候选上调用，按签名顺序传 seg/geom/t，按 `intersector_own` 补 fat pointer，`bool` 接受则 `ray_query_confirm`）。
 - 上游有两处**明确写着「曲线不支持」**，都必须改成支持，否则编不过：`lower/raytracing/mod.rs` 里 `if t.curve_data { return Err(...) }` 的整段拒绝；`canon/intersector.rs::plan` 里 `matches!(kind, BoundingBox | Triangle)` 的过滤（曲线 intersector 因此不会被选中，`chosen=false`）。这两处不改，报错分别是 `curve tags refused` 和 `Internal(Invariant)`。
 
 **5）两个真 bug（都靠探针才抓出来）。**
@@ -702,7 +702,7 @@ INTERSECTOR_REFUSAL_HONOURED 全 OK        RESULT: PASS (0 failures)
 
 ### 8.14 第六项收口：对象级表语义（表索引两半、空表项不调用）（2026-12-13）
 
-第六项的缺口不是"能不能调 intersector"，而是**在哪一项上调**。两侧官方口径必须同时读准：
+第六项的缺口是**在哪一项上调**，能不能调已经不是问题。两侧官方口径必须同时读准：
 
 - **Metal（Apple 文档 `intersectionFunctionTableOffset`）**：表索引 = 实例的 offset + 几何的 offset，原文 "Metal adds this offset to the instance offset … The sum of these offsets provides an index"。
 - **Vulkan（GLSL `gl_RayQueryCandidateIntersection` / SPIR-V ray query 的 `InstanceShaderBindingTableRecordOffset`）**：ray query 只回实例那一半，原文明写 "for ray queries this member has no functional effect, but is provided for completeness"。几何那一半**必须由转译层自己加**。
@@ -714,7 +714,7 @@ INTERSECTOR_REFUSAL_HONOURED 全 OK        RESULT: PASS (0 failures)
 - 客人：`RgfxSerializer.cpp/.hpp` 三个编码函数加参并写入，`RgfxAccelerationStructureEncoder.mm` 三处传 `intersectionFunctionTableOffset`（曲线走 `respondsToSelector` 保护，老 SDK 没有该属性），`RgfxCurveGeometryDescriptor` 协议补属性属主（不补 `-Werror` 过不去）。
 
 **2）对象级语义：表项决定调不调用。**
-- 缺口：`lower/raytracing/emit.rs::traverse()` 的三角形 intersector 分支（`else` 分支）只要候选是三角形就**无条件** `fb.call`。`intersector_bound()`（476–505 行）这个"该 entry 是否真的持有本 intersector"的判定函数**写好了但全文件零调用点**。后果：表里 entry 0 从未设置任何函数，也照样被调用——这正是 Metal 里不该发生的事（未设置的 entry 该让这个相交被忽略、候选不提交）。
+- 缺口：`lower/raytracing/emit.rs::traverse()` 的三角形 intersector 分支（`else` 分支）只要候选是三角形就**无条件** `fb.call`。`intersector_bound()`（476 到 505 行）这个"该 entry 是否真的持有本 intersector"的判定函数**写好了但全文件零调用点**。后果：表里 entry 0 从未设置任何函数，也照样被调用，这正是 Metal 里不该发生的事（未设置的 entry 该让这个相交被忽略、候选不提交）。
 - 修法：`reached = triangle && intersector_bound(fb, query, table, c.word)`；无表时（`table.is_none()`）保留"每个三角形候选都到达 intersector"的旧行为（没有表就没有"表项"可判）。`intersector_bound` 内部读 `InstanceShaderBindingTableRecordOffset` 作 index，按 `SIZE_WORD`/`FIRST_ENTRY_WORD` 在界内取 entry，越界读 0，最后与 intersector 自己的 `FunctionHandle` word 比较（`NULL_WORD`/`RESERVED_WORD` 天然不等）。
 
 **3）真机证据。** 探针 `insttable.m` 重构成**每个结构各一次单站点 dispatch**（`k_b` 三连发，A/B/C 各一例），每条 trace 单独 dispatch，避免多站点互相干扰：
@@ -744,9 +744,9 @@ TWO_SITES: first 2.00/0.0 second 2.00/2.0        （两张表：两次调用都�
 TWO_SITES_SWAPPED: 计数随绑定顺序转到新的末位表
 ```
 
-结论：**后续站点不会被抑制**，多站点的调用是发生的；真正的问题在 argument buffer 的槽位——一张 dispatch 只有一个 intersector argument buffer 合成槽（`INTERSECTOR_ARGUMENT_SLOT_BASE = 30`，且须 `< BUFFER_SLOTS = 31`），所以同时绑定多张相交函数表时，后绑定的那张覆盖前面的，intersector 拿到的是末位那张表的 `[[buffer(n)]]`。这是**单一合成槽的设计限制**，不是"不调用"。
+结论：**后续站点不会被抑制**，多站点的调用是发生的；真正的问题在 argument buffer 的槽位：一张 dispatch 只有一个 intersector argument buffer 合成槽（`INTERSECTOR_ARGUMENT_SLOT_BASE = 30`，且须 `< BUFFER_SLOTS = 31`），所以同时绑定多张相交函数表时，后绑定的那张覆盖前面的，intersector 拿到的是末位那张表的 `[[buffer(n)]]`。这是**单一合成槽的设计限制**，不是"不调用"。
 
-要支持"一次 dispatch 多张表各自一套参数"，需要把合成槽从"单一 30"扩成"30 + k"并按表 id 分派，同时把 `BUFFER_SLOTS` 抬高、客人侧 `setBuffer:offset:atIndex:` 带上表 id —— 这会动 wire 与槽位预算，属独立一项，未在本轮擅自改动。
+要支持"一次 dispatch 多张表各自一套参数"，需要把合成槽从"单一 30"扩成"30 + k"并按表 id 分派，同时把 `BUFFER_SLOTS` 抬高、客人侧 `setBuffer:offset:atIndex:` 带上表 id。这会动 wire 与槽位预算，属独立一项，未在本轮擅自改动。
 
 
 
@@ -771,7 +771,7 @@ PIXEL R=255 G=0 B=0 A=255
 TABLE_READ: OK
 ```
 
-关键点：`is_null_visible_function_table` 在绑定了一张真实表时返回 false，片元因此走「非空」分支输出红色 —— 这正是「读到了表」。修改前同一条探针在 `RENDER_PIPELINE` 就被拒。
+关键点：`is_null_visible_function_table` 在绑定了一张真实表时返回 false，片元因此走「非空」分支输出红色，说明它读到了表。修改前同一条探针在 `RENDER_PIPELINE` 就被拒。
 
 同一启动内紧接着跑 `insttable`，六项回归不受影响：`A_INSTANCE_OFFSET` 2.0/1 OK、`B_GEOMETRY_OFFSET` 2.0/1 OK、`C_NO_OFFSET` -1/0 OK，只剩双表参数那两条（第八项，另述）。
 
@@ -786,9 +786,9 @@ Metal 的语义是「参数绑在相交函数表的对象上」：每张 `MTLInt
 
 **试法三｜插桩**：宿主打印 `RT isectroot: table_slot=Some(3) slot=27`，但 `RT table bind` 一次没打印；证明「槽号必须在布局/计划里真的存在」。
 
-**试法四｜偏移判别**：把调用点胖指针偏移从 0 改 16 字节，A/B 的 `calls` 从 1→0、C 本为 0 —— 证明 intersector 用的是调用点传进来的 base+offset（偏移被认），不是写死根号。
+**试法四｜偏移判别**：把调用点胖指针偏移从 0 改 16 字节，A/B 的 `calls` 从 1→0、C 本为 0，证明 intersector 用的是调用点传进来的 base+offset（偏移被认），没有写死根号。
 
-**试法五｜打包缓冲**：根号保持 30、按 `表槽 × 4096` 偏移、宿主把各表参数拷进一块宿主侧 scratch 缓冲统一绑 30。编译过，真机 A/B/C 全 `calls 0`。原因是参数缓冲是客人内存，intersector 写进宿主侧打包缓冲，客人自己的 `ctl` 永远看不到回写 —— 方向性错误。
+**试法五｜打包缓冲**：根号保持 30、按 `表槽 × 4096` 偏移、宿主把各表参数拷进一块宿主侧 scratch 缓冲统一绑 30。编译过，真机 A/B/C 全 `calls 0`。原因是参数缓冲是客人内存，intersector 写进宿主侧打包缓冲，客人自己的 `ctl` 永远看不到回写，方向性错误。
 
 **试法六｜8 个合成参数槽**：ABI 里为 intersector 追加 7 个 `ParamBinding`（伪造 AIR 参数号），调用点根取 `slot_root(slot_root(30 - table_slot))`，宿主按 `30 - (s+index)` 绑。管线能建（`COMPUTE_PIPELINE: OK`、`FUNCTION_HANDLE: OK`、`INTERSECTION_TABLE: OK`），但 `BLAS_BUILD_0/1` 全 `FAILED`，宿主 `device … was lost at vkWaitSemaphores`。原因：`memory/plan.rs` 只为「真正被引用」的参数建槽（`if !u.referenced { continue; }`），伪造参数号既不被引用、又与函数签名对不上，槽根本不存在。
 
@@ -810,10 +810,10 @@ location: Function { func: "tri_isect", block: 0, inst: 0 }
 | 原文档写的 | 源码实际 | 核对命令 |
 | --- | --- | --- |
 | 第一条「真实现的六个类」 | 六个经典 MTL4 对象 + 12-14 补的编译器两件，线上包 8 个 `@implementation RgfxMTL4`，overlay 快照仍是 6 个 | `grep -c '@implementation RgfxMTL4' ~/r/guest/bundle/src/RgfxMetalDevice+Unsupported.mm` |
-| 线协议「四条命令 0x21f–0x222」 | **六条**，另加 `_BUILD_BOXES=0x223`、`_BUILD_CURVES=0x224` | `grep -n 'ACCELERATION_STRUCTURE' overlay/crates/reims-vgpu-graphics/src/wire.rs`（1687–1707 行） |
+| 线协议「四条命令 0x21f 到 0x222」 | **六条**，另加 `_BUILD_BOXES=0x223`、`_BUILD_CURVES=0x224` | `grep -n 'ACCELERATION_STRUCTURE' overlay/crates/reims-vgpu-graphics/src/wire.rs`（1687 到 1707 行） |
 | 宿主解码「四个分支 5445/5462/5521/5539」 | **六个分支** 5494 / 5513 / 5635 / 5653 / 5725 / 5787 | `grep -n 'RGFX_CMD_ACCELERATION_STRUCTURE' overlay/crates/reims-vgpu/src/graphics/decode/mod.rs` |
 | `acceleration.rs`「67,447 字节 / 1,342 行」 | overlay 快照 **105,071 字节 / 2,041 行**；工作树 `rv-src` 105,710 字节 / 2,054 行 | `wc -c overlay/crates/reims-vgpu-vulkan/src/rt_platform/acceleration.rs` |
 | 「真正剩下的缺口只有一条：相交函数表」 | 表已通（管线态创建、条目、五 stage + compute 绑定、渲染读可见表槽）；仍不通的只有 8.16 一条，另加 device 级 `newIntersectionFunctionTableWithDescriptor:` 返回 nil | `grep -n 'newIntersectionFunctionTableWithDescriptor' ~/r/guest/bundle/src/RgfxMetalDevice+Unsupported.mm`（314 行） |
 | 第八节导语「仍做不到的只有两条：box/curve intersector 和渲染读可见表槽」 | 两条均已在本节 8.9 / 8.13 / 8.15 收口并跑过真机探针，导语作废 | 见 8.9、8.13、8.15 各节探针输出 |
 | 第六节复核命令拿 `overlay/.../RgfxHeap.mm` 去 grep | overlay 只有 18 个文件，**没有** `RgfxHeap.mm`，这条命令在 overlay 上是空跑 | `ls overlay/guest/bundle/src | wc -l`（18）；`ls ~/r/guest/bundle/src | wc -l`（221） |
-| C 头文件「同步了这四条 op」 | 六条（0x21f–0x224） | `grep -n 'ACCELERATION_STRUCTURE' overlay/crates/reims-vgpu-graphics/include/reims_graphics_wire.h` |
+| C 头文件「同步了这四条 op」 | 六条（0x21f 到 0x224） | `grep -n 'ACCELERATION_STRUCTURE' overlay/crates/reims-vgpu-graphics/include/reims_graphics_wire.h` |

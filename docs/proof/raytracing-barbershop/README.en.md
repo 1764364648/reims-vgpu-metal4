@@ -1,11 +1,11 @@
 # Ray-tracing proof: Blender Cycles renders Barbershop at 2K on the virtual GPU
 
-This is evidence that **ray tracing on this machine actually produces an image** — not a benchmark score, not a probe dump, but a 2560×1440 commercial-grade scene render together with the full trace of it running to completion inside the guest's graphical terminal.
+This is evidence that **ray tracing on this machine actually produces an image**: a 2560×1440 commercial-grade scene render, together with the full trace of it running to completion inside the guest's graphical terminal.
 
 ## What software generated this image
 
 - **Renderer**: Blender 4.2.23 LTS (build `d0cbe84903e8`, 2026-07-21), **Cycles** path tracer.
-- **Device**: inside the guest Cycles enables exactly one compute device, the virtual GPU. The terminal reports `DEVICES AMD Ryzen 5 9600X 6-Core Processor:CPU | AMD - GeForce RTX 5060 Ti:METAL` — compute goes through **Metal**, the GPU is reported as `AMD - GeForce RTX 5060 Ti`, 7.7 GB VRAM, `Metal Support: Metal 4`.
+- **Device**: inside the guest Cycles enables exactly one compute device, the virtual GPU. The terminal reports `DEVICES AMD Ryzen 5 9600X 6-Core Processor:CPU | AMD - GeForce RTX 5060 Ti:METAL`; compute goes through **Metal**, the GPU is reported as `AMD - GeForce RTX 5060 Ti`, 7.7 GB VRAM, `Metal Support: Metal 4`.
 - **Scene**: Bitterli's **Barbershop** interior, `barbershop_interior.blend`, 287,574,804 bytes. It is the classic heavy scene the rendering community uses to stress-test path tracers: 1819 objects, 559,267 triangles.
 - **Settings**: 2K (2560×1440), 128 spp, Cycles GPU, `max_bounces=12`, denoising on, PNG output.
 
@@ -19,7 +19,7 @@ A rasterisation pipeline cannot produce what is in this frame; only path tracing
 - **soft and contact shadows** between the densely packed objects;
 - rows of photographs on the wall tinted by indirect light, plus natural depth-of-field falloff in the background.
 
-With any raster path these are not "slightly wrong" but simply absent — by definition they require tracing a ray to an intersection and then scattering it according to the material.
+With any raster path these are simply absent: by definition they require tracing a ray to an intersection and then scattering it according to the material.
 
 ## The command as typed (inside the guest's Terminal window)
 
@@ -63,10 +63,10 @@ OUT_SIZE 4597878
 ## Screenshots (screen captures of the QEMU window, taken on the host)
 
 - `terminal-command.jpg`: top of the window, the command line plus start time 02:20:00 CST.
-- `terminal-result.jpg`: same window, same screen — command line above, `Sample 128/128 Finished`, `Saved`, `Time 01:55.58`, `DEVICES`, `SCENE_STATS`, `RENDER_SECONDS 115.78`, `OUT_SIZE 4597878` below.
+- `terminal-result.jpg`: same window, same screen, command line above, `Sample 128/128 Finished`, `Saved`, `Time 01:55.58`, `DEVICES`, `SCENE_STATS`, `RENDER_SECONDS 115.78`, `OUT_SIZE 4597878` below.
 - `preview.jpg`: the guest's Preview app showing `barbershop_2k.png`, filename visible in the title bar.
 
-![Barbershop 2K — Blender 4.2.23 LTS Cycles on the Metal virtual GPU](barbershop_2k.png)
+![Barbershop 2K: Blender 4.2.23 LTS Cycles on the Metal virtual GPU](barbershop_2k.png)
 
 ![Guest graphical terminal: the command as typed, start time 02:20:00 CST](terminal-command.jpg)
 
@@ -80,7 +80,7 @@ All screenshots are host-side captures of the QEMU window, not grabs inside the 
 
 The largest interior scene on Blender's demo server, `loft.blend` (561,122,088 bytes), was also downloaded and attempted. During load it peaked at **8.8 GB**, above this virtual GPU's 7.7 GB VRAM; once it reached `Sample 0/128` the process dropped to 0% CPU and the log froze for five minutes, so it was killed. **The cause is VRAM capacity, not the ray-tracing implementation**: this is an 8 GB card and the guest sees 7.7 GB, which cannot hold the scene's geometry plus BVH. On the same driver, the same machine and the same day, Barbershop (6.6 GB peak) finished all 128 spp and produced the image above. A card with more VRAM would run this scene with no code change at all. This is an observation, not a conclusion to quote.
 
-## Scope — read this too
+## Scope, read this too
 
 **Every result above was verified on exactly one configuration**: a QEMU + reims-vgpu x86-64 macOS guest (macOS 26.7.3 / 25G342), the virtual GPU reporting `AMD - GeForce RTX 5060 Ti`, 7.7 GB VRAM, Metal 4, with 6 vCPUs (AMD Ryzen 5 9600X) and 8 GB RAM in the guest, host Windows 11 + WHPX.
 

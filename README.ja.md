@@ -19,13 +19,13 @@ Languages: [中文](README.md) · [English](README.en.md) · **日本語** · [�
 | 光追の証拠（Blender の出画） | [中文](docs/proof/raytracing-barbershop/README.md) · [EN](docs/proof/raytracing-barbershop/README.en.md) · [日](docs/proof/raytracing-barbershop/README.ja.md) · [한](docs/proof/raytracing-barbershop/README.ko.md) · [德](docs/proof/raytracing-barbershop/README.de.md) · [西](docs/proof/raytracing-barbershop/README.es.md) · [法](docs/proof/raytracing-barbershop/README.fr.md) |
 | 壊れたときの聞き方（ログを取る三手） | [中文](docs/troubleshooting/README.md) · [EN](docs/troubleshooting/README.en.md) · [日](docs/troubleshooting/README.ja.md) · [한](docs/troubleshooting/README.ko.md) · [德](docs/troubleshooting/README.de.md) · [西](docs/troubleshooting/README.es.md) · [法](docs/troubleshooting/README.fr.md) |
 
-読む前に三つだけ覚えておいてほしい。以下では繰り返さない。
+先に三つ。
 
 1. 数字はこのマシンで実際に走らせたものだ。見積もりでも他人の結果の引用でもない。どの数字にも出し方が添えてある。コマンド原文、プローブのソース、ログのどれか一つ以上、それにハッシュやログそのものも置いてあるので、項目ごとに確かめられる。
 2. できていない所はできていないと書く。どの `MTL4` クラスが空実装か、どの入口がそのまま拒否するか、プロトコルのどこで止まるか、[docs/metal4-unimplemented.md](docs/metal4-unimplemented.md) に一本ずつ並べてある。走らない場面も書く。561 MB の `loft.blend` は 8.8 GB の VRAM を要るが、このマシンは 7.7 GB しか積んでいない。だから `Sample 0/128` で止まる。カードに載らないという話で、光追の出来不出来とは関係がない。
 3. 結論はこの一套の構成にしか当てはまらない。QEMU + reims-vgpu 上の x86-64 macOS ゲスト（macOS 26.7.3 / 25G342）、仮想 GPU は `AMD - GeForce RTX 5060 Ti`、7.7 GB VRAM、Metal 4、6 vCPU、8 GB メモリ、ホストは Windows 11 + WHPX。ハード、ドライバの版、場面のどれかを変えたら一切保証しない。再現するなら、まず [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md) に従って環境を同じ状態にする。導入も起動もファイルの取り出しも、全部その文書にある。
 
-このプロジェクトは上流 [reims-vgpu](https://github.com/steelbrain/reims-vgpu) に手を入れたものだ。上流は steelbrain が面倒を見ていて、まずは感謝を。仮想 GPU を使えるオープンソースに仕立てて公開してくれたから、下の変更も実測も出画も存在する。こちらがやったのはその上から押し進めること。Metal 4 を通し、光追を出画まで持っていき、変更も実測値も残らずこのリポジトリに置く。上流そのものの導入と使い方は上流の文書を見てほしい。
+このプロジェクトは上流 [reims-vgpu](https://github.com/steelbrain/reims-vgpu) に手を入れたものだ。上流は steelbrain が面倒を見ていて、まずは感謝を。仮想 GPU を使えるオープンソースに仕立てて公開してくれた。こちらはその上から押し進め、Metal 4 を通し、光追を出画まで持っていった。変更も実測値もこのリポジトリに置いてある。上流そのものの導入と使い方は上流の文書を見てほしい。
 
 ## 導入と使い方（この順に）
 
@@ -107,13 +107,14 @@ Metal 3 のままにしたければ、overlay を複製するときにこの三�
 
 2026-12-12 にもう一度実機で測った。走らせたのは実際に導入済みのドライバパッケージで、再ビルド品ではない。インスタンスのトップレベル構築が `TOP_SIZE: 4608`、`TOP_STATUS: 4`、`HIT_DISTANCE: 1.000`。TLAS を抜けてインスタンス内の三角形に当たっている。自前バッファ上での生成は `NON_NIL`、構築後に `HIT 1.000`。圧縮サイズの書き戻しは `COMPACTED_SIZE: 65536`。ヒープ上での生成は `NON_NIL`、`HEAP_BUILD_STATUS: 4`。前の README はこの四つを「やっていない」と書いていたが、それは 12-08 のソーススナップショットから出した結論で、実測で無効になった。
 
-同じ日に、能力ビットの偽の欠けも直した。`MTLDevice.supportsRaytracing` はずっと NO と答えていた。`rt_platform/answers.rs` が `Some(false)` を直書きし、`graphics/device_info.rs` の `lane()` がまた false に潰していた。だが構造はずっと前から作れて当たってもいた。今はこのビットが `VK_KHR_acceleration_structure` の有効・無効に従う。ゲストのプローブは `SUPPORTS_RAYTRACING: 0 → 1` を読む。`supportsRaytracingFromRender` は false のまま。フラグメントからの発射はまだ測っていない。アプリはたいていこのビットを先に聞き、NO ならそのままラスタ経路へ行く。だからスタブを埋めるより、こちらの方が効いた。2026-12-12 には交差関数テーブルも埋めた。パイプライン状態上の生成入口、計算 1 本と描画 5 ステージ全部。`RgfxIntersectionFunctionTable` クラス。opaque triangle の入口。五つの描画ステージと計算エンコーダのバインド。全部実装して、実機プローブは `RESULT: PASS`。細部と出力は `docs/metal4-unimplemented.md` の第八節。同時に、描画パイプライン五ステージの `xxxFunctionHandleWithFunction:` の空実装と、五つの `newVisibleFunctionTableFromXxxStageWithDescriptor:` が間違って device へ転送していたスタブも直した。まだできないのは二つで、どちらも翻訳層にある。box と curve の自前 intersector、それから描画シェーダが可視テーブルを読むスロット、`DrawInput { cause: Slot }`。
+同じ日に、能力ビットの偽の欠けも直した。`MTLDevice.supportsRaytracing` はずっと NO と答えていた。`rt_platform/answers.rs` が `Some(false)` を直書きし、`graphics/device_info.rs` の `lane()` がまた false に潰していた。だが構造はずっと前から作れて当たってもいた。今はこのビットが `VK_KHR_acceleration_structure` の有効・無効に従う。ゲストのプローブは `SUPPORTS_RAYTRACING: 0 → 1` を読む。`supportsRaytracingFromRender` は false のまま。フラグメントからの発射はまだ測っていない。アプリはたいていこのビットを先に聞き、NO ならそのままラスタ経路へ行く。だからスタブを埋めるより、こちらの方が効いた。
+2026-12-12 には交差関数テーブルも埋めた。パイプライン状態上の生成入口、計算 1 本と描画 5 ステージ全部。`RgfxIntersectionFunctionTable` クラス。opaque triangle の入口。五つの描画ステージと計算エンコーダのバインド。全部実装して、実機プローブは `RESULT: PASS`。細部と出力は `docs/metal4-unimplemented.md` の第八節。同時に、描画パイプライン五ステージの `xxxFunctionHandleWithFunction:` の空実装と、五つの `newVisibleFunctionTableFromXxxStageWithDescriptor:` が間違って device へ転送していたスタブも直した。まだできないのは二つで、どちらも翻訳層にある。box と curve の自前 intersector、それから描画シェーダが可視テーブルを読むスロット、`DrawInput { cause: Slot }`。
 
 ## 光追が出画する：完成した証拠一枚（2026-12-15）
 
-上はプローブと状態ビットの話。下は絵だ。ゲストのグラフィカル端末で Blender 4.2.23 LTS の Cycles を走らせ、仮想 GPU（`AMD - GeForce RTX 5060 Ti`、Metal）だけを使って、Bitterli の Barbershop 室内を 2560×1440、128 spp、`max_bounces=12` で描いた。`RENDER_SECONDS 115.78`。成果物の SHA-256 は両端で一致した。
+ゲストのグラフィカル端末で Blender 4.2.23 LTS の Cycles を走らせ、仮想 GPU（`AMD - GeForce RTX 5060 Ti`、Metal）だけを使って、Bitterli の Barbershop 室内を 2560×1440、128 spp、`max_bounces=12` で描いた。`RENDER_SECONDS 115.78`。成果物の SHA-256 は両端で一致した。
 
-絵の中の鏡面反射、ガラスの屈折、何度も跳ねた光のにじみ、柔らかい影は、ラスタライズの経路では出せない。プローブに頼らずとも、この一枚で光追の道が描画まで届いていることが分かる。コマンド原文、端末出力、ホスト側の画面実拍、ハッシュ、適用範囲は [docs/proof/raytracing-barbershop/README.md](docs/proof/raytracing-barbershop/README.md) にある（[English](docs/proof/raytracing-barbershop/README.en.md) / [日本語](docs/proof/raytracing-barbershop/README.ja.md) / [Deutsch](docs/proof/raytracing-barbershop/README.de.md) / [Español](docs/proof/raytracing-barbershop/README.es.md) / [Français](docs/proof/raytracing-barbershop/README.fr.md) / [한국어](docs/proof/raytracing-barbershop/README.ko.md)）。
+絵の中の鏡面反射、ガラスの屈折、何度も跳ねた光のにじみ、柔らかい影は、ラスタライズの経路では出せず、光追の道が描画まで届いていることがこの一枚で分かる。コマンド原文、端末出力、ホスト側の画面実拍、ハッシュ、適用範囲は [docs/proof/raytracing-barbershop/README.md](docs/proof/raytracing-barbershop/README.md) にある（[English](docs/proof/raytracing-barbershop/README.en.md) / [日本語](docs/proof/raytracing-barbershop/README.ja.md) / [Deutsch](docs/proof/raytracing-barbershop/README.de.md) / [Español](docs/proof/raytracing-barbershop/README.es.md) / [Français](docs/proof/raytracing-barbershop/README.fr.md) / [한국어](docs/proof/raytracing-barbershop/README.ko.md)）。
 
 ![Barbershop 2K の描画結果：2560×1440、128 spp、Blender 4.2.23 LTS Cycles、Metal 仮想 GPU](docs/proof/raytracing-barbershop/barbershop_2k.png)
 
@@ -262,7 +263,7 @@ cd ~/r/bb && BL_FILE=... Blender -b --python ... 2>&1 | tee run.log
 3. `rgfx.logarchive` か `rgfx-client.log`。
 4. 再現手順。起動から不具合までの各コマンド。最小の場面まで縮められれば縮める。場面が小さいほど早く分かる。
 
-四つそろえば、ほとんどの問題は一度で分かる。ログが無いと試行錯誤しかない。それは双方にとって一番遅い道だ。
+四つそろえば、ほとんどの問題は一度で分かる。
 
 ## 境界
 

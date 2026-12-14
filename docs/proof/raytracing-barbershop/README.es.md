@@ -1,6 +1,6 @@
 # Prueba de raytracing: Blender Cycles renderiza Barbershop a 2K en la GPU virtual
 
-Esta es la evidencia de que **el raytracing en esta máquina produce realmente una imagen**: no una puntuación de benchmark ni un volcado de sondas, sino un render de calidad comercial a 2560×1440 junto con el rastro completo de su ejecución dentro de la terminal gráfica del invitado.
+Esta es la evidencia de que **el raytracing en esta máquina produce realmente una imagen**: un render de calidad comercial a 2560×1440 junto con el rastro completo de su ejecución dentro de la terminal gráfica del invitado.
 
 ## Qué software generó esta imagen
 
@@ -66,7 +66,7 @@ OUT_SIZE 4597878
 - `terminal-result.jpg`: la misma ventana en la misma pantalla: arriba el comando, abajo `Sample 128/128 Finished`, `Saved`, `Time 01:55.58`, `DEVICES`, `SCENE_STATS`, `RENDER_SECONDS 115.78`, `OUT_SIZE 4597878`.
 - `preview.jpg`: la app «Vista previa» del invitado con `barbershop_2k.png`, nombre del archivo visible en la barra de título.
 
-![Barbershop 2K — Blender 4.2.23 LTS Cycles on the Metal virtual GPU](barbershop_2k.png)
+![Barbershop 2K: Blender 4.2.23 LTS Cycles on the Metal virtual GPU](barbershop_2k.png)
 
 ![Guest graphical terminal: the command as typed, start time 02:20:00 CST](terminal-command.jpg)
 

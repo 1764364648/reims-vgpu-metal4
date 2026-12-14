@@ -5,7 +5,7 @@
 ## 이 이미지를 생성한 소프트웨어
 
 - **렌더러**: Blender 4.2.23 LTS (build `d0cbe84903e8`, 2026-07-21), **Cycles** 경로 추적 엔진.
-- **장치**: 게스트에서 Cycles가 활성화하는 계산 장치는 하나뿐이며 그것이 가상 GPU입니다. 터미널 보고는 `DEVICES AMD Ryzen 5 9600X 6-Core Processor:CPU | AMD - GeForce RTX 5060 Ti:METAL` — 계산은 **Metal**로, GPU 이름은 `AMD - GeForce RTX 5060 Ti`, VRAM 7.7 GB, `Metal Support: Metal 4`.
+- **장치**: 게스트에서 Cycles가 활성화하는 계산 장치는 하나뿐이며 그것이 가상 GPU입니다. 터미널 보고는 `DEVICES AMD Ryzen 5 9600X 6-Core Processor:CPU | AMD - GeForce RTX 5060 Ti:METAL` . 계산은 **Metal**로, GPU 이름은 `AMD - GeForce RTX 5060 Ti`, VRAM 7.7 GB, `Metal Support: Metal 4`.
 - **장면**: Bitterli의 **Barbershop**(이발소 실내), `barbershop_interior.blend`, 287,574,804 바이트. 렌더링 업계에서 경로 추적기를 압박 테스트할 때 쓰는 대표적인 무거운 장면으로, 1819개 오브젝트, 559,267개 삼각형입니다.
 - **설정**: 2K(2560×1440), 128 spp, Cycles GPU, `max_bounces=12`, 디노이즈 켜짐, PNG 출력.
 
@@ -63,10 +63,10 @@ OUT_SIZE 4597878
 ## 스크린샷 (호스트에서 QEMU 창을 촬영)
 
 - `terminal-command.jpg`: 창 상단, 명령 원문과 시작 시각 02:20:00 CST.
-- `terminal-result.jpg`: 같은 창 같은 화면 — 위에는 명령 원문, 아래에는 `Sample 128/128 Finished`, `Saved`, `Time 01:55.58`, `DEVICES`, `SCENE_STATS`, `RENDER_SECONDS 115.78`, `OUT_SIZE 4597878`.
+- `terminal-result.jpg`: 같은 창 같은 화면, 위에는 명령 원문, 아래에는 `Sample 128/128 Finished`, `Saved`, `Time 01:55.58`, `DEVICES`, `SCENE_STATS`, `RENDER_SECONDS 115.78`, `OUT_SIZE 4597878`.
 - `preview.jpg`: 게스트의 "미리보기"로 `barbershop_2k.png`를 연 화면, 제목 표시줄에 파일명.
 
-![Barbershop 2K — Blender 4.2.23 LTS Cycles on the Metal virtual GPU](barbershop_2k.png)
+![Barbershop 2K: Blender 4.2.23 LTS Cycles on the Metal virtual GPU](barbershop_2k.png)
 
 ![Guest graphical terminal: the command as typed, start time 02:20:00 CST](terminal-command.jpg)
 

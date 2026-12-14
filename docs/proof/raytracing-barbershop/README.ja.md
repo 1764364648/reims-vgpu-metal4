@@ -5,7 +5,7 @@
 ## この画像を生成したソフトウェア
 
 - **レンダラー**：Blender 4.2.23 LTS（build `d0cbe84903e8`、2026-07-21）、**Cycles** パストレーサー。
-- **デバイス**：ゲストの Cycles が有効化する計算デバイスは 1 つだけ、仮想 GPU です。端末の報告は `DEVICES AMD Ryzen 5 9600X 6-Core Processor:CPU | AMD - GeForce RTX 5060 Ti:METAL`——計算は **Metal**、GPU 名は `AMD - GeForce RTX 5060 Ti`、VRAM 7.7 GB、`Metal Support: Metal 4`。
+- **デバイス**：ゲストの Cycles が有効化する計算デバイスは 1 つだけ、仮想 GPU です。端末の報告は `DEVICES AMD Ryzen 5 9600X 6-Core Processor:CPU | AMD - GeForce RTX 5060 Ti:METAL`。計算は **Metal**、GPU 名は `AMD - GeForce RTX 5060 Ti`、VRAM 7.7 GB、`Metal Support: Metal 4`。
 - **シーン**：Bitterli の **Barbershop**（理髪店の室内）、`barbershop_interior.blend`、287,574,804 バイト。レンダリング界でパストレーサーの負荷試験に使われる定番の重いシーンで、1819 オブジェクト、559,267 三角形。
 - **設定**：2K（2560×1440）、128 spp、Cycles GPU、`max_bounces=12`、デノイズ有効、PNG 出力。
 
@@ -19,7 +19,7 @@
 - 密集した物体同士の**柔らかい影と接触影**；
 - 壁の写真が間接光で色づき、背景が自然に被写界深度で減衰する様子。
 
-ラスタライズ経路ではこれらは「少し違う」ではなく「存在しない」——定義上、光線を交差まで追い、材質に従って散乱させる必要があります。
+ラスタライズ経路ではこれらは出ません。定義上、光線を交差まで追い、材質に従って散乱させる必要があります。
 
 ## 入力したコマンド（ゲストの Terminal ウィンドウ内）
 
@@ -66,7 +66,7 @@ OUT_SIZE 4597878
 - `terminal-result.jpg`：同じウィンドウの同じ画面。上にコマンド原文、下に `Sample 128/128 Finished`、`Saved`、`Time 01:55.58`、`DEVICES`、`SCENE_STATS`、`RENDER_SECONDS 115.78`、`OUT_SIZE 4597878`。
 - `preview.jpg`：ゲストの「プレビュー」で `barbershop_2k.png` を開いた状態、タイトルバーにファイル名。
 
-![Barbershop 2K — Blender 4.2.23 LTS Cycles on the Metal virtual GPU](barbershop_2k.png)
+![Barbershop 2K: Blender 4.2.23 LTS Cycles on the Metal virtual GPU](barbershop_2k.png)
 
 ![Guest graphical terminal: the command as typed, start time 02:20:00 CST](terminal-command.jpg)
 

@@ -19,13 +19,13 @@ Languages: **中文** · [English](README.en.md) · [日本語](README.ja.md) ·
 | 光追成品证据（Blender 出图） | [中文](docs/proof/raytracing-barbershop/README.md) · [EN](docs/proof/raytracing-barbershop/README.en.md) · [日](docs/proof/raytracing-barbershop/README.ja.md) · [한](docs/proof/raytracing-barbershop/README.ko.md) · [德](docs/proof/raytracing-barbershop/README.de.md) · [西](docs/proof/raytracing-barbershop/README.es.md) · [法](docs/proof/raytracing-barbershop/README.fr.md) |
 | 出问题了怎么问（抓日志三步） | [中文](docs/troubleshooting/README.md) · [EN](docs/troubleshooting/README.en.md) · [日](docs/troubleshooting/README.ja.md) · [한](docs/troubleshooting/README.ko.md) · [德](docs/troubleshooting/README.de.md) · [西](docs/troubleshooting/README.es.md) · [法](docs/troubleshooting/README.fr.md) |
 
-读之前先记住三件事，后面不再重复。
+先说三件事。
 
 1. 数字都是这台机器上真跑出来的，没估、也没抄别人的。每个数字旁边都给跑法，命令原文、探针源码、日志三样里至少一样，哈希和日志也一并放出来，可以一项一项对。
 2. 没做好的地方就写没做好。哪些 `MTL4` 类是空实现、哪些入口直接拒绝、卡在协议哪一层，逐条列在 [docs/metal4-unimplemented.md](docs/metal4-unimplemented.md)。跑不动的场景也写进去：561 MB 的 `loft.blend` 要 8.8 GB 显存，这台机器只有 7.7 GB，显存装不下就卡在 `Sample 0/128`，这是显卡容量的问题，跟光追做得怎么样没有关系。
 3. 结论只对这一套配置成立：QEMU + reims-vgpu 跑的 x86-64 macOS 客户机（macOS 26.7.3 / 25G342），虚拟 GPU 报 `AMD - GeForce RTX 5060 Ti`、7.7 GB 显存、Metal 4，6 个 vCPU、8 GB 内存，宿主 Windows 11 + WHPX。换了硬件、驱动版本或者场景，一概不保证。要复现，先照 [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md) 把环境装成同一个状态，安装、启动、往外取文件都写在那份文档里。
 
-这个项目是在上游 [reims-vgpu](https://github.com/steelbrain/reims-vgpu) 上做的改动。上游由 steelbrain 维护，先谢谢人家把虚拟 GPU 做成能用的开源项目还公开分享，没有它，下面的改动、实测和出图都不存在。我们做的事是在这个基础上往前推：把 Metal 4 打通，把光追补到能出图，每一处改动和每一个实测数字都留在这个仓库里。上游自己的安装和用法，看上游的文档。
+这个项目是在上游 [reims-vgpu](https://github.com/steelbrain/reims-vgpu) 上做的改动。上游由 steelbrain 维护，先谢谢人家把虚拟 GPU 做成能用的开源项目还公开分享。我们在这个基础上往前推：把 Metal 4 打通，把光追补到能出图，改动和实测数字都放在这个仓库里。上游自己的安装和用法，看上游的文档。
 
 ## 怎么安装、怎么用（照这个顺序做）
 
@@ -107,13 +107,15 @@ sudo cp build/reims-graphics.bundle/Contents/MacOS/reims-graphics \
 
 2026-12-12 又做了一次真机实测，跑的是线上装着的那个驱动包，不是重编产物。实例顶层构建 `TOP_SIZE: 4608`、`TOP_STATUS: 4`、`HIT_DISTANCE: 1.000`，穿过 TLAS 命中了实例里的三角形。自有 buffer 上创建出来是 `NON_NIL`，构建后 `HIT 1.000`。压缩尺寸回写 `COMPACTED_SIZE: 65536`。堆上创建 `NON_NIL`，`HEAP_BUILD_STATUS: 4`。上一版 README 把这四项写成「没做」，那是照 12-08 的源码快照下的结论，实测作废。
 
-同一天还修掉一个能力位上的假缺口。`MTLDevice.supportsRaytracing` 以前一直答 NO，`rt_platform/answers.rs` 写死 `Some(false)`，`graphics/device_info.rs` 的 `lane()` 又给砸成 false，可结构其实早就建得出来、命得中。现在这个位跟着 `VK_KHR_acceleration_structure` 到底启没启用来走，客人探针读 `SUPPORTS_RAYTRACING: 0 → 1`。`supportsRaytracingFromRender` 还是 false，片元里发射线还没实测。App 一般都先问这个位，答 NO 就直接走光栅路径，所以这一条比补桩更要紧。2026-12-12 还把相交函数表补齐了：管线状态上的创建入口，计算 1 条加渲染 5 条全 stage；`RgfxIntersectionFunctionTable` 类；opaque triangle 入口；五个渲染 stage 和计算编码器的绑定，全实现，真机探针 `RESULT: PASS`，细节和输出在 `docs/metal4-unimplemented.md` 第八节。同时补掉了渲染管线五个 stage 的 `xxxFunctionHandleWithFunction:` 空实现，还有五个 `newVisibleFunctionTableFromXxxStageWithDescriptor:` 误转 device 的桩。做不到的还剩两条，都在翻译层：box/curve 的自定义 intersector，还有渲染着色器读可见表那个槽，`DrawInput { cause: Slot }`。
+同一天还修掉一个能力位上的假缺口。`MTLDevice.supportsRaytracing` 以前一直答 NO，`rt_platform/answers.rs` 写死 `Some(false)`，`graphics/device_info.rs` 的 `lane()` 又给砸成 false，可结构其实早就建得出来、命得中。现在这个位跟着 `VK_KHR_acceleration_structure` 到底启没启用来走，客人探针读 `SUPPORTS_RAYTRACING: 0 → 1`。`supportsRaytracingFromRender` 还是 false，片元里发射线还没实测。App 一般都先问这个位，答 NO 就直接走光栅路径，所以这一条比补桩更要紧。
+
+2026-12-12 还把相交函数表补齐了：管线状态上的创建入口，计算 1 条加渲染 5 条全 stage；`RgfxIntersectionFunctionTable` 类；opaque triangle 入口；五个渲染 stage 和计算编码器的绑定，全实现，真机探针 `RESULT: PASS`，细节和输出在 `docs/metal4-unimplemented.md` 第八节。同时补掉了渲染管线五个 stage 的 `xxxFunctionHandleWithFunction:` 空实现，还有五个 `newVisibleFunctionTableFromXxxStageWithDescriptor:` 误转 device 的桩。做不到的还剩两条，都在翻译层：box/curve 的自定义 intersector，还有渲染着色器读可见表那个槽，`DrawInput { cause: Slot }`。
 
 ## 光追能出图：一张成品证据（2026-12-15）
 
-上面那些是探针和状态位，下面这张是出片。客户机图形终端里跑 Blender 4.2.23 LTS 的 Cycles，只启用虚拟 GPU（`AMD - GeForce RTX 5060 Ti`，Metal），渲 Bitterli 的 Barbershop 室内场景，2560×1440、128 spp、`max_bounces=12`，`RENDER_SECONDS 115.78`，产物两端的 SHA-256 一致。
+客户机图形终端里跑 Blender 4.2.23 LTS 的 Cycles，只启用虚拟 GPU（`AMD - GeForce RTX 5060 Ti`，Metal），渲 Bitterli 的 Barbershop 室内场景，2560×1440、128 spp、`max_bounces=12`，`RENDER_SECONDS 115.78`，产物两端的 SHA-256 一致。
 
-画里那些镜面反射、玻璃折射、多次弹射出来的彩色溢光和软阴影，光栅化管线做不出来。一张图就能说明光追链路真的通到了出图这一步，不用靠探针。命令原文、终端输出、宿主侧屏幕实拍、哈希和适用范围都在 [docs/proof/raytracing-barbershop/README.md](docs/proof/raytracing-barbershop/README.md)（[English](docs/proof/raytracing-barbershop/README.en.md) / [日本語](docs/proof/raytracing-barbershop/README.ja.md) / [Deutsch](docs/proof/raytracing-barbershop/README.de.md) / [Español](docs/proof/raytracing-barbershop/README.es.md) / [Français](docs/proof/raytracing-barbershop/README.fr.md) / [한국어](docs/proof/raytracing-barbershop/README.ko.md)）。
+画里那些镜面反射、玻璃折射、多次弹射出来的彩色溢光和软阴影，光栅化管线做不出来，光追链路通到了出图这一步。命令原文、终端输出、宿主侧屏幕实拍、哈希和适用范围都在 [docs/proof/raytracing-barbershop/README.md](docs/proof/raytracing-barbershop/README.md)（[English](docs/proof/raytracing-barbershop/README.en.md) / [日本語](docs/proof/raytracing-barbershop/README.ja.md) / [Deutsch](docs/proof/raytracing-barbershop/README.de.md) / [Español](docs/proof/raytracing-barbershop/README.es.md) / [Français](docs/proof/raytracing-barbershop/README.fr.md) / [한국어](docs/proof/raytracing-barbershop/README.ko.md)）。
 
 ![Barbershop 2K 渲染结果：2560×1440、128 spp、Blender 4.2.23 LTS Cycles、Metal 虚拟 GPU](docs/proof/raytracing-barbershop/barbershop_2k.png)
 
@@ -262,7 +264,7 @@ cd ~/r/bb && BL_FILE=... Blender -b --python ... 2>&1 | tee run.log
 3. `rgfx.logarchive` 或者 `rgfx-client.log`；
 4. 复现步骤，从开机到出问题的每一步命令，能缩到最小场景就缩，场景越小定位越快。
 
-四样齐了，绝大多数问题一次就能定位。缺日志只能反复试探，那是双方最慢的路。
+四样齐了，绝大多数问题一次就能定位。
 
 ## 边界
 

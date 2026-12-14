@@ -39,11 +39,11 @@ if (static_cast<int64_t>(gpuFamily) == 5002) {
 | `RgfxMTL4Allocator` | 커맨드 할당자. 클래식 command buffer의 메모리 위에 올라간다 |
 | `RgfxMTL4CommandBuffer` | 클래식 `MTLCommandBuffer`(`-rgfxClassicBuffer`)에 기록하고, 그것이 제출한다(`-rgfxSubmit`) |
 | `RgfxMTL4Queue` | 그 buffer들을 구동하는 큐 |
-| `RgfxMTL4ArgumentTable` | Metal 4 바인딩을 "이름"으로 보관한다 — GPU 주소 하나, 리소스 ID 하나 — 인코더가 이름을 wire에서 실제로 바인딩된 객체로 되돌린다 |
+| `RgfxMTL4ArgumentTable` | Metal 4 바인딩을 "이름"으로 보관한다(GPU 주소 하나, 리소스 ID 하나). 인코더가 이름을 wire에서 실제로 바인딩된 객체로 되돌린다 |
 | `RgfxMTL4ComputeEncoder` | 클래식 compute 인코더(`RgfxEncoder`의 op 스트림)를 구동한다 |
 | `RgfxMTL4RenderEncoder` | Metal 4 pass 서술자의 어태치먼트로 pass를 만들고 클래식 render 인코더에 넘겨 실행한다 |
 
-번들이 여전히 거부하는 부분은 `metal4Refusal()`을 거친다 — `MTLDeviceErrorDomain`, 코드 1(`MTLDeviceErrorNotSupported`), 문구 "Device does not support Metal 4.":
+번들이 여전히 거부하는 부분은 `metal4Refusal()`을 거친다: `MTLDeviceErrorDomain`, 코드 1(`MTLDeviceErrorNotSupported`), 문구 "Device does not support Metal 4."
 
 - 레이트레이싱 구축 인코더(`accelerationStructureCommandEncoder`; 생성 진입점과 `MTLAccelerationStructure` 객체 클래스는 구현됨)
 - 함수 포인터
@@ -65,7 +65,7 @@ system_profiler SPDisplaysDataType | grep -i "metal"
 
 ## 되돌리는 법
 
-위 두 군데 수정을 되돌리면 된다 — `Some(true)`를 `Some(false)`로, `5002`를 판정하는 블록을 삭제 — 그러면 장치는 상류의 대답으로 돌아간다: Metal 3, Metal 4 클래스도 원래의 거부로 복귀. Metal 4를 한 번도 요청하지 않는 클라이언트에게 `RgfxMetalDevice+Unsupported.mm`의 적응층은 그냥 유휴 상태다.
+위 두 군데 수정을 되돌리면 된다(`Some(true)`를 `Some(false)`로, `5002`를 판정하는 블록 삭제). 그러면 장치는 상류의 대답으로 돌아간다: Metal 3, Metal 4 클래스도 원래의 거부로 복귀. Metal 4를 한 번도 요청하지 않는 클라이언트에게 `RgfxMetalDevice+Unsupported.mm`의 적응층은 그냥 유휴 상태다.
 
 ## 이것이 아닌 것
 

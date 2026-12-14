@@ -2,7 +2,13 @@
 
 [reims-vgpu](https://github.com/steelbrain/reims-vgpu) 是一个虚拟 GPU：它借助宿主 GPU 的 Vulkan 驱动，加上一套自己的 macOS 驱动，让 QEMU 里的 x86-64 macOS 拿到硬件加速图形。
 
-本仓库**不包含这个项目本身**，只放四类东西：我们**改动过的文件**、它们在一台 Windows 宿主机上产生的**实测分数**、驱动这台虚拟机用的**宿主端脚本**（当时没有 SSH，全靠它们操作），以及把源码编出来的**构建产物**（走 Release，不进 git，见下文「构建产物」）。
+本仓库**不包含这个项目本身**，只放五类东西，每一类都能自己核：我们**改动过的文件**、它们在一台 Windows 宿主机上产生的**实测分数**、驱动这台虚拟机用的**宿主端脚本**（当时没有 SSH，全靠它们操作）、把源码编出来的**构建产物**（走 Release，不进 git，见下文「构建产物」），以及**光追的成品证据**（Blender Cycles 渲出的一张 2K 图，连命令、终端输出、屏幕实拍与哈希一起给，见 [docs/proof/raytracing-barbershop](docs/proof/raytracing-barbershop/README.md)）。
+
+读之前先把这三条定下来，后面的内容不再重复解释，也不会留下需要追问的余地：
+
+1. **这里每个数字都是同一台机器上实跑出来的**，不是估算、不是引用别人的结果；给数字的地方都同时给出跑法（命令原文 / 探针源码 / 日志），哈希或日志一并附上，可以逐项复核。
+2. **说不行的就写不行。** 哪些 `MTL4` 类是空实现、哪些入口直接拒绝、哪条卡在协议哪一层，逐条列在 [docs/metal4-unimplemented.md](docs/metal4-unimplemented.md)；跑不过的场景（例如 561 MB 的 `loft.blend` 撞上 7.7 GB 显存卡死）也写进文档，不藏。
+3. **所有结论只对这一套配置成立**：QEMU + reims-vgpu 的 x86-64 macOS 客户机（macOS 26.7.3 / 25G342），虚拟 GPU 报 `AMD - GeForce RTX 5060 Ti`、7.7 GB 显存、Metal 4，6 vCPU 的 Ryzen 5 9600X、8 GB 内存，宿主 Windows 11 + WHPX。换硬件、换驱动版本、换场景一概不保证，复现前请先按 [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md) 把环境装成同一状态。
 
 项目归上游所有。安装、读文档、报 issue 请去上游：<https://github.com/steelbrain/reims-vgpu>。
 

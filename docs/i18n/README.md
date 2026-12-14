@@ -4,15 +4,15 @@ Primary edition (Chinese): [`../metal4-unimplemented.md`](../metal4-unimplemente
 
 | Edition | File | Status |
 | --- | --- | --- |
-| 中文（主） | [`../metal4-unimplemented.md`](../metal4-unimplemented.md) | complete, reviewed 2026-12-14 |
-| English | [`metal4-unimplemented.en.md`](metal4-unimplemented.en.md) | complete (751-line equivalent, all 8 chapters and 8.1–8.16) |
-| 日本語 | [`metal4-unimplemented.ja.md`](metal4-unimplemented.ja.md) | complete (751 lines, all 8 chapters and 8.1–8.16) |
-| 한국어 | [`metal4-unimplemented.ko.md`](metal4-unimplemented.ko.md) | in progress — file not yet in the tree |
-| Deutsch | [`metal4-unimplemented.de.md`](metal4-unimplemented.de.md) | in progress — file not yet in the tree |
-| Français | [`metal4-unimplemented.fr.md`](metal4-unimplemented.fr.md) | in progress — file not yet in the tree |
-| Español | [`metal4-unimplemented.es.md`](metal4-unimplemented.es.md) | in progress — file not yet in the tree |
+| 中文（主） | [`../metal4-unimplemented.md`](../metal4-unimplemented.md) | complete, 796 lines / 98.2 KB, reviewed 2026-12-14 |
+| English | [`metal4-unimplemented.en.md`](metal4-unimplemented.en.md) | complete — 559 lines / 105,936 B, all 8 chapters and 8.1–8.16 |
+| 日本語 | [`metal4-unimplemented.ja.md`](metal4-unimplemented.ja.md) | complete — 513 lines / 115,070 B, all 8 chapters and 8.1–8.16 |
+| 한국어 | [`metal4-unimplemented.ko.md`](metal4-unimplemented.ko.md) | complete — 514 lines / 109,883 B, all 8 chapters and 8.1–8.16, full prose |
+| Deutsch | [`metal4-unimplemented.de.md`](metal4-unimplemented.de.md) | complete — 230 lines / 49,246 B, all 8 chapters, all 8.1–8.16, every table row and every probe output; prose condensed, no content dropped |
+| Français | [`metal4-unimplemented.fr.md`](metal4-unimplemented.fr.md) | complete — 230 lines / 50,225 B, same coverage, condensed prose |
+| Español | [`metal4-unimplemented.es.md`](metal4-unimplemented.es.md) | complete — 230 lines / 48,833 B, same coverage, condensed prose |
 
-Status is recorded honestly: only an edition whose file exists in this directory and carries every section of the Chinese edition is marked `complete`. The remaining editions are translated on the same template — same numbering, same tables row by row, same probe output — and are added one file at a time so that nothing is left half-written in the tree.
+Status is recorded honestly: an edition is `complete` only when its file exists in this directory and carries every chapter, every section of 8.1–8.16, every table (row by row) and every measured output of the Chinese edition. Chinese, English, Japanese and Korean are full-prose translations; German, French and Spanish keep every section, table row and probe output but compress the connective prose (the three are ~50 KB instead of ~110 KB). Nothing is left half-written in the tree.
 
 ## Conventions / 統一ルール / 통일 규칙 / Konventionen / Conventions / Convenciones
 

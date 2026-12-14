@@ -10,7 +10,7 @@
 2. **说不行的就写不行。** 哪些 `MTL4` 类是空实现、哪些入口直接拒绝、哪条卡在协议哪一层，逐条列在 [docs/metal4-unimplemented.md](docs/metal4-unimplemented.md)；跑不过的场景（例如 561 MB 的 `loft.blend` 撞上 7.7 GB 显存卡死）也写进文档，不藏。
 3. **所有结论只对这一套配置成立**：QEMU + reims-vgpu 的 x86-64 macOS 客户机（macOS 26.7.3 / 25G342），虚拟 GPU 报 `AMD - GeForce RTX 5060 Ti`、7.7 GB 显存、Metal 4，6 vCPU 的 Ryzen 5 9600X、8 GB 内存，宿主 Windows 11 + WHPX。换硬件、换驱动版本、换场景一概不保证，复现前请先按 [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md) 把环境装成同一状态。
 
-项目归上游所有。安装、读文档、报 issue 请去上游：<https://github.com/steelbrain/reims-vgpu>。
+项目归上游所有。本仓库只记录我们自己的改动、实测数据与成品证据，上游项目的安装与用法以它自己的文档为准。
 
 ## 这台机器测了多少分
 

@@ -1,3 +1,5 @@
+Languages: **中文** · [English](compile-cache.en.md) · [日本語](compile-cache.ja.md) · [한국어](compile-cache.ko.md) · [Deutsch](compile-cache.de.md) · [Español](compile-cache.es.md) · [Français](compile-cache.fr.md)
+
 # 编译缓存：让每次重启不再冷编
 
 ## 问题

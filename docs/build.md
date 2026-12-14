@@ -1,3 +1,5 @@
+Languages: **中文** · [English](build.en.md) · [日本語](build.ja.md) · [한국어](build.ko.md) · [Deutsch](build.de.md) · [Español](build.es.md) · [Français](build.fr.md)
+
 # 构建与发布方法
 
 本仓库只放源码补丁与文档。二进制不进 git：单个产物 179 MB 到 295 MB，git 不适合承载。

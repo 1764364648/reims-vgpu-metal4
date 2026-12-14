@@ -4,6 +4,19 @@
 
 本仓库**不包含上游项目的完整源码**，放的是五类东西，每一类都能自己核：我们**改动过的文件**、它们在一台 Windows 宿主机上产生的**实测分数**、驱动这台虚拟机用的**宿主端脚本**（当时没有 SSH，全靠它们操作）、把源码编出来的**构建产物**（走 Release，不进 git，见下文「构建产物」），以及**光追的成品证据**（Blender Cycles 渲出的一张 2K 图，连命令、终端输出、屏幕实拍与哈希一起给，见 [docs/proof/raytracing-barbershop](docs/proof/raytracing-barbershop/README.md)）。
 
+**每份文档都有七种语言的同一份内容**（中 / 英 / 日 / 韩 / 德 / 西 / 法），从下面任意一行进去即可：
+
+| 文档 | 七种语言 |
+| --- | --- |
+| 构建与发布（安装、编译） | [中文](docs/build.md) · [EN](docs/build.en.md) · [日](docs/build.ja.md) · [한](docs/build.ko.md) · [德](docs/build.de.md) · [西](docs/build.es.md) · [法](docs/build.fr.md) |
+| 安装、启动与测试（跑分怎么跑） | [中文](docs/benchmarks-windows/method.md) · [EN](docs/benchmarks-windows/method.en.md) · [日](docs/benchmarks-windows/method.ja.md) · [한](docs/benchmarks-windows/method.ko.md) · [德](docs/benchmarks-windows/method.de.md) · [西](docs/benchmarks-windows/method.es.md) · [法](docs/benchmarks-windows/method.fr.md) |
+| 跑分明细 | [中文](docs/benchmarks-windows/results.md) · [EN](docs/benchmarks-windows/results.en.md) · [日](docs/benchmarks-windows/results.ja.md) · [한](docs/benchmarks-windows/results.ko.md) · [德](docs/benchmarks-windows/results.de.md) · [西](docs/benchmarks-windows/results.es.md) · [法](docs/benchmarks-windows/results.fr.md) |
+| 这台设备上的 Metal 4 | [中文](docs/metal4.md) · [EN](docs/metal4.en.md) · [日](docs/metal4.ja.md) · [한](docs/metal4.ko.md) · [德](docs/metal4.de.md) · [西](docs/metal4.es.md) · [法](docs/metal4.fr.md) |
+| 编译缓存 | [中文](docs/compile-cache.md) · [EN](docs/compile-cache.en.md) · [日](docs/compile-cache.ja.md) · [한](docs/compile-cache.ko.md) · [德](docs/compile-cache.de.md) · [西](docs/compile-cache.es.md) · [法](docs/compile-cache.fr.md) |
+| Metal 4 未实现清单 | [中文](docs/metal4-unimplemented.md) · [EN](docs/i18n/metal4-unimplemented.en.md) · [日](docs/i18n/metal4-unimplemented.ja.md) · [한](docs/i18n/metal4-unimplemented.ko.md) · [德](docs/i18n/metal4-unimplemented.de.md) · [西](docs/i18n/metal4-unimplemented.es.md) · [法](docs/i18n/metal4-unimplemented.fr.md) |
+| 光追成品证据（Blender 出图） | [中文](docs/proof/raytracing-barbershop/README.md) · [EN](docs/proof/raytracing-barbershop/README.en.md) · [日](docs/proof/raytracing-barbershop/README.ja.md) · [한](docs/proof/raytracing-barbershop/README.ko.md) · [德](docs/proof/raytracing-barbershop/README.de.md) · [西](docs/proof/raytracing-barbershop/README.es.md) · [法](docs/proof/raytracing-barbershop/README.fr.md) |
+| 出问题了怎么问（抓日志三步） | [中文](docs/troubleshooting/README.md) · [EN](docs/troubleshooting/README.en.md) · [日](docs/troubleshooting/README.ja.md) · [한](docs/troubleshooting/README.ko.md) · [德](docs/troubleshooting/README.de.md) · [西](docs/troubleshooting/README.es.md) · [法](docs/troubleshooting/README.fr.md) |
+
 读之前先把这三条定下来，后面的内容不再重复解释，也不会留下需要追问的余地：
 
 1. **这里每个数字都是同一台机器上实跑出来的**，不是估算、不是引用别人的结果；给数字的地方都同时给出跑法（命令原文 / 探针源码 / 日志），哈希或日志一并附上，可以逐项复核。

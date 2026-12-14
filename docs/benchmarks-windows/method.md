@@ -1,3 +1,5 @@
+Languages: **中文** · [English](method.en.md) · [日本語](method.ja.md) · [한국어](method.ko.md) · [Deutsch](method.de.md) · [Español](method.es.md) · [Français](method.fr.md)
+
 # 安装、启动与测试方法
 
 这份文档写给「拿到这个仓库、想自己装一台跑一遍」的人。装的部分只写最短路径，细节在 `docs/build.md`；跑的部分以 Geekbench 为例，给出可复现的命令。

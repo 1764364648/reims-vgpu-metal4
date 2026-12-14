@@ -1,3 +1,5 @@
+Languages: **中文** · [English](metal4.en.md) · [日本語](metal4.ja.md) · [한국어](metal4.ko.md) · [Deutsch](metal4.de.md) · [Español](metal4.es.md) · [Français](metal4.fr.md)
+
 # 这台设备上的 Metal 4
 
 客户机现在报 `Metal Support: Metal 4`，Geekbench 6 的 Metal 计算项也能跑。上游的设备对 `MTLGPUFamilyMetal4`（5002）和它那套 `MTL4` API 都回答"不支持"，所以 Metal 自己的支持行只会显示 Metal 3。把它打开动了三处，每处在源码里都有注释写明怎么撤回。

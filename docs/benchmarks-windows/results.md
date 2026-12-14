@@ -1,3 +1,5 @@
+Languages: **中文** · [English](results.en.md) · [日本語](results.ja.md) · [한국어](results.ko.md) · [Deutsch](results.de.md) · [Español](results.es.md) · [Français](results.fr.md)
+
 # 跑分明细
 
 公开口径只用 **Geekbench 7**（理由见文末「为什么公开数字只用 Geekbench 7」）。

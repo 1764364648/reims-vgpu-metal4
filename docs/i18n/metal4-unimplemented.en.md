@@ -4,9 +4,9 @@ This document answers three questions: which `MTL4` classes in the guest bundle 
 
 > **Scope of applicability (important)**: everything in this document — implementation-state judgements, probe output, performance numbers, reproduction commands and conclusions — was **measured only on the author's own single self-built configuration**: Windows host plus an x86_64 macOS guest (QEMU + reims-vgpu), the guest-side GPU peer reported as `AMD - GeForce RTX 5060 Ti`, with the driver and bundle versions current at the dates given in the text. **On any other machine, GPU, driver version, host or guest platform, neither working behaviour nor identical results are guaranteed.** Nothing here vouches for a third party's environment; your own measurements are what count.
 
-## 1. The six classes we really implement
+## 1. The MTL4 classes we really implement: six classic objects + the two compiler ones (2026-12-15 review)
 
-Of Metal 4's `MTL4` objects we implement these six; all of them work on top of the same classic wire protocol:
+Of Metal 4's `MTL4` objects we first implemented these six; with the two compiler classes added in the 12-14 live package the count is **8** in `~/r/guest/bundle/src` (`grep -c '@implementation RgfxMTL4'`) and still **6** in the repo's 12-08 `overlay/`. All of them work on top of the same classic wire protocol:
 
 | Class | Protocol implemented | What it really does | Known limits |
 | --- | --- | --- | --- |
@@ -53,12 +53,12 @@ This area must be told in parts: the host side was finished long ago; the guest-
 
 | Layer | What it does | How to verify |
 | --- | --- | --- |
-| Host Vulkan backend | New `crates/reims-vgpu-vulkan/src/rt_platform/acceleration.rs` (67,447 bytes, 1,342 lines): `make`, `build_triangles`, `build_instances`, `copy_to` (including the compact form), `sizes_for_triangles`, `gpu_address`, `destroy`, ending in `VkAccelerationStructureKHR` | Upstream `rt_platform/` has only 7 files and **no acceleration.rs** |
+| Host Vulkan backend | New `crates/reims-vgpu-vulkan/src/rt_platform/acceleration.rs` (105,071 bytes, 2,041 lines): `make`, `build_triangles`, `build_instances`, `copy_to` (including the compact form), `sizes_for_triangles`, `gpu_address`, `destroy`, ending in `VkAccelerationStructureKHR` | Upstream `rt_platform/` has only 7 files and **no acceleration.rs** |
 | Platform objects | Three openings in `core/platform/device.rs`: `new_acceleration_structure`, build, copy; `rt_platform.rs` gains `type AccelerationStructure = acceleration::Acceleration`, `pub mod acceleration` | Upstream has none of these members in either file |
-| Wire protocol | Four commands: `RGFX_CMD_ACCELERATION_STRUCTURE_CREATE` (0x21f), `_BUILD` (0x220), `_COPY` (0x221), `_BUILD_INSTANCES` (0x222) | In upstream `wire.rs` the token `ACCELERATION_STRUCTURE` appears once and the command count is zero |
-| Host decoding | Four branches in `crates/reims-vgpu/src/graphics/decode/mod.rs`: CREATE (5445), BUILD (5462), COPY (5521), BUILD_INSTANCES (5539), with object-ID lifetime management (`ObjHandle::AccelerationStructure`) | Upstream decoder has **not one branch** for these commands |
+| Wire protocol | **Six commands**: `RGFX_CMD_ACCELERATION_STRUCTURE_CREATE` (0x21f), `_BUILD` (0x220), `_COPY` (0x221), `_BUILD_INSTANCES` (0x222), `_BUILD_BOXES` (0x223), `_BUILD_CURVES` (0x224) — `overlay/crates/reims-vgpu-graphics/src/wire.rs:1687-1707` (the earlier edition listed only the first four) | In upstream `wire.rs` the token `ACCELERATION_STRUCTURE` appears once and the command count is zero |
+| Host decoding | **Six branches** in `crates/reims-vgpu/src/graphics/decode/mod.rs` (line numbers re-checked 2026-12-15 against the overlay snapshot): CREATE (5494), BUILD (5513), COPY (5635), BUILD_INSTANCES (5653), BUILD_BOXES (5725), BUILD_CURVES (5787); the older numbers predate box and curve, with object-ID lifetime management (`ObjHandle::AccelerationStructure`) | Upstream decoder has **not one branch** for these commands |
 | Guest binding | Compute `setAccelerationStructure:atBufferIndex:` (op 8224) and the render vertex/fragment/tile/object/mesh stages (op 4191) **changed from "empty" to real encoding** (`computeSetAccelerationStructure` / `renderSetAccelerationStructure`) | Upstream these are `if (as != nil) RGFX_UNSUPPORTED("ray tracing")` and send not a single byte |
-| C header | `include/reims_graphics_wire.h` mirrors these four ops and the binding op | Upstream has none |
+| C header | `include/reims_graphics_wire.h` mirrors these six ops (0x21f-0x224) and the binding op | Upstream has none |
 
 **Added on 2026-12-12 and compiled inside the real guest:**
 
@@ -68,7 +68,7 @@ This area must be told in parts: the host side was finished long ago; the guest-
 | Device creation entries | Four real creations: `newAccelerationStructureWithSize:`, `…WithSize:resourceIndex:`, `…WithDescriptor:`, `…WithSize:withDescriptor:`; the last three take bottom/top level from the descriptor's `type` (defaulting to bottom level=1). The repo snapshot's two `…WithBuffer:offset:` variants return nil (the reasoning then: create has no buffer field, and returning an object "on top of the app's own buffer" would be a lie); **the live package implements both, measured `OVER_BUFFER_BUILD_STATUS: 4` / `OVER_BUFFER_HIT: 1.000`**, see "second real-machine test" | `RgfxMetalDevice+AccelerationStructure.mm` (new) |
 | Wire command | `RgfxSerializer::createAccelerationStructure(size, ty)`: allocates `obj_id`, fills `RgfxOpAccelerationStructureCreate{as_obj_id,size,ty}`, posts `RGFX_CMD_ACCELERATION_STRUCTURE_CREATE` (0x21f); `size==0` returns empty | `RgfxSerializer.hpp` / `.cpp` |
 | Size queries | `accelerationStructureSizesWithDescriptor:` estimates from triangle count: 160 B per triangle for the structure plus a 4096 B starting page, 224 B per triangle of scratch, all rounded to 4 KiB; `heapAccelerationStructureSizeAndAlignWithSize:` / `…WithDescriptor:` use the same method with 4096 alignment. **These are deliberately over-estimates** so the `VK_BUFFER` the host allocates at that size is always enough | `RgfxMetalDevice+Queries.mm` |
-| Refusal table | `RgfxMetalDevice+Unsupported.mm` drops the refusals for six creation selectors and `accelerationStructureSizesWithDescriptor:`, leaving only `newIntersectionFunctionTableWithDescriptor:` | `RgfxMetalDevice+Unsupported.mm` |
+| Refusal table | `RgfxMetalDevice+Unsupported.mm` drops the refusals for six creation selectors and `accelerationStructureSizesWithDescriptor:`, leaving only `newIntersectionFunctionTableWithDescriptor:` (re-checked 2026-12-15 in the live package: that entry still says `RGFX_UNSUPPORTED(kRayTracing); return nil;` at line 314, so tables must be created on a pipeline state) | `RgfxMetalDevice+Unsupported.mm` |
 
 **Compile verification (compiled inside the guest, not just edited on Windows):**
 
@@ -115,7 +115,7 @@ Problems this real-machine round exposed and fixed (all part of the implementati
 
 **Why the encoder works today but its semantics are not yet strict:**
 
-The host handles CREATE / BUILD / COPY / BUILD_INSTANCES as **immediate messages on the control ring** (`RGFX_CMD_ACCELERATION_STRUCTURE_BUILD` = 0x220, executed on receipt at `decode/mod.rs` line 5462), while blit / compute ops inside a classic command buffer run in GPU order. On 2026-12-12 the host closed that mismatch: a build is parked on receipt (`PendingBuild` / `deferred_builds`) and flushed only after the command buffer that follows it reaches `finish_command_buffer`, with vertices preferring the device-side copy (guest mappings are not written back once the GPU has written them; only CPU-filled data is non-zero). Same-buffer blit→build `STREAM_HIT_DISTANCE` therefore moved from `-1.000` to `1.000`, `stream2` / `stream3` turned positive too, and `query` / `inst` did not regress. Strict alignment with Metal's encoding order still requires making BUILD a command-stream op (guest `RgfxEncoder` append → host `decode` op branch), but that is now an optimisation rather than a gap.
+The host handles CREATE / BUILD / COPY / BUILD_INSTANCES as **immediate messages on the control ring** (`RGFX_CMD_ACCELERATION_STRUCTURE_BUILD` = 0x220, executed on receipt at `decode/mod.rs` line 5513), while blit / compute ops inside a classic command buffer run in GPU order. On 2026-12-12 the host closed that mismatch: a build is parked on receipt (`PendingBuild` / `deferred_builds`) and flushed only after the command buffer that follows it reaches `finish_command_buffer`, with vertices preferring the device-side copy (guest mappings are not written back once the GPU has written them; only CPU-filled data is non-zero). Same-buffer blit→build `STREAM_HIT_DISTANCE` therefore moved from `-1.000` to `1.000`, `stream2` / `stream3` turned positive too, and `query` / `inst` did not regress. Strict alignment with Metal's encoding order still requires making BUILD a command-stream op (guest `RgfxEncoder` append → host `decode` op branch), but that is now an optimisation rather than a gap.
 
 In one sentence: **creation, binding, triangle builds, ray queries, instance builds, heap creation, AS over the app's own buffer, compacted-size write-back and same-buffer blit→build all work in the live driver package, with real-machine `HIT_DISTANCE: 1.000` (including instance hits through a TLAS); the only genuine gap left is the intersection function table.**
 
@@ -177,7 +177,7 @@ If some app behaves oddly under Metal 4, check this table first: it may be takin
 2. **No corresponding host backend.** Even with the package built, the host needs something to execute it: tile pipelines, sparse heaps and ML inference have no existing implementation.
 3. **Some Metal 4 semantics live on Apple's private objects.** `MTL4Compiler`, `MTL4Archive`, `MTL4BinaryFunction`, layout objects — their behaviour is defined inside Apple's driver and the bundle can only build equivalents; an equivalent either needs a new wire command or cannot know Apple's binary format at all.
 4. **Structural conflict with the classic wire protocol.** Metal 4 is "bind by table, schedule by thread, submit by queue"; the classic wire is "bind per slot, schedule per group, one queue". What maps, we mapped (table→per-slot, threads→groups, commit→classic commit); what does not (indirect threads-per-grid, parallel render encoder options) can only be left unencoded rather than faked.
-5. **Some are one link short.** Ray tracing is that class, and 2026-12-12 advanced it by two links: host Vulkan backend (`rt_platform/acceleration.rs`, 67,447 bytes), four wire commands, host decoding, guest binding, the guest `MTLAccelerationStructure` object class with four creation entries, **and the build encoder (`RgfxAccelerationStructureCommandEncoder`, really sending BUILD/COPY, real-machine `HIT_DISTANCE: 1.000`)**; even instance builds, heap creation and compacted-size write-back pass in the live package (see "second real-machine test" below). The only link left is the intersection function table, plus the optimisation of moving BUILD from control-ring immediate messages into command-stream ops.
+5. **Some are one link short.** Ray tracing is that class, and 2026-12-12 advanced it by two links: host Vulkan backend (`rt_platform/acceleration.rs`, 105,071 bytes), six wire commands, host decoding, guest binding, the guest `MTLAccelerationStructure` object class with four creation entries, **and the build encoder (`RgfxAccelerationStructureCommandEncoder`, really sending BUILD/COPY, real-machine `HIT_DISTANCE: 1.000`)**; even instance builds, heap creation and compacted-size write-back pass in the live package (see "second real-machine test" below). The link that was still listed as missing, the intersection function table, was closed in pipeline state (entries, five render stages plus the compute encoder, and the render shader reading a visible-table slot all pass on the real machine); what is still open is only 8.16 — one dispatch with several tables each carrying its own intersector parameters — plus the device-level `newIntersectionFunctionTableWithDescriptor:` that still returns nil. **The earlier wording \u201cthe intersection table is the only thing left\u201d is void as of the 2026-12-15 review; see section 9.**
 
 ## 5. What each remaining capability would still need
 
@@ -798,10 +798,14 @@ That is the intersection function's first instruction. The cause is again the tw
 
 **Conclusion**: this translation layer models `[[buffer(n)]]` as "one parameter ↔ one slot, and slots only for referenced parameters"; `count != 1` is refused outright with `AccessCause::BufferArray`. To really work, a new pointer representation is needed — "one parameter mapping several descriptors, selected by a runtime number" — changing both the plan and lowering layers, which is a new feature rather than a fix. It is recorded here so the seven attempts are not repeated. Two known correct long-term directions: (1) use `VK_KHR_buffer_device_address` (`PhysicalStorageBuffer` direct dereference, but every device pointer's representation must change from "slot + offset" to "host 64-bit address", touching memory access/atomics/copies/ICB replay and the six items already working); (2) a host-side merged region with copy-in/copy-out synchronisation (needs a new guest-visible merged buffer and identification of parameter read/write sets).
 
+## 9. Doc-vs-source review, 2026-12-15: what was wrong and is now fixed
 
-
-
-
-
-
-
+| What the earlier edition said | What the source actually says | How to re-check |
+| --- | --- | --- |
+| "six classes we really implement" | six classic objects + the two compiler ones added in 12-14; 8 `@implementation RgfxMTL4` in the live package, still 6 in the 12-08 overlay | `grep -c '@implementation RgfxMTL4' ~/r/guest/bundle/src/RgfxMetalDevice+Unsupported.mm` |
+| "four wire commands 0x21f-0x222" | **six**: plus `_BUILD_BOXES` = 0x223 and `_BUILD_CURVES` = 0x224 | `grep -n 'ACCELERATION_STRUCTURE' overlay/crates/reims-vgpu-graphics/src/wire.rs` (lines 1687-1707) |
+| "four decode branches 5445/5462/5521/5539" | **six**: 5494 / 5513 / 5635 / 5653 / 5725 / 5787 | `grep -n 'RGFX_CMD_ACCELERATION_STRUCTURE' overlay/crates/reims-vgpu/src/graphics/decode/mod.rs` |
+| `acceleration.rs` "67,447 bytes / 1,342 lines" | **105,071 bytes / 2,041 lines** in the overlay snapshot (105,710 / 2,054 in the working tree) | `wc -c overlay/crates/reims-vgpu-vulkan/src/rt_platform/acceleration.rs` |
+| "the only remaining gap is the intersection function table" | the table passes in pipeline state; the only open item is 8.16, plus device-level creation returning nil | `grep -n 'newIntersectionFunctionTableWithDescriptor' ~/r/guest/bundle/src/RgfxMetalDevice+Unsupported.mm` (line 314) |
+| section 8 intro: "only two things left: box/curve intersector and the render visible-table slot" | both closed in 8.9 / 8.13 / 8.15 and probed on the real machine; that intro is void | probe output in 8.9, 8.13, 8.15 |
+| section 6 grep uses `overlay/.../RgfxHeap.mm` | the overlay has 18 files and **no** `RgfxHeap.mm`; that command is a no-op there | `ls overlay/guest/bundle/src | wc -l` (18); `ls ~/r/guest/bundle/src | wc -l` (221) |

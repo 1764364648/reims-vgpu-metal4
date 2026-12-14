@@ -4,9 +4,9 @@
 
 > **適用範囲（重要）**：本書のすべて——実装状態の判断、探針出力、性能数値、再現コマンド、結論——は、**著者自身が組み立てた一台の構成でのみ実測したもの**である：Windows ホスト＋x86_64 macOS ゲスト（QEMU + reims-vgpu）、ゲスト側 GPU は実測報告で `AMD - GeForce RTX 5060 Ti`、ドライバとバンドルは本文各項目の日付時点の版。**他のマシン、他の GPU、他のドライバ版、他のホスト／ゲスト基盤では、動作と同一結果のいずれも保証しない。** 本書は他者の環境を保証するものではない。自分の環境での実測を基準にしてください。
 
-## 一、実際に実装した六つのクラス
+## 一、実際に実装した MTL4 クラス：古典六つ＋コンパイラ二つ（2026-12-15 再確認）
 
-Metal 4 の `MTL4` オブジェクトのうち、次の六つを実装している。いずれも同じ古典的な線プロトコルの上で動作する：
+Metal 4 の `MTL4` オブジェクトのうち、まずこの六つの古典オブジェクトを実装した。12-14 の実機パッケージでコンパイラ二つを追加した結果、`~/r/guest/bundle/src` で `grep -c '@implementation RgfxMTL4'` は **8**、リポジトリの 12-08 `overlay/` では今も **6**。いずれも同じ古典的な線プロトコルの上で動作する：
 
 | クラス | 実装するプロトコル | 実際に行うこと | 既知の制限 |
 | --- | --- | --- | --- |
@@ -47,18 +47,18 @@ Metal 4 の `MTL4` オブジェクトのうち、次の六つを実装してい�
 
 ### レイトレーシング：生成、束縛、構築、インスタンス、ヒープ、圧縮サイズ、同一バッファの blit→build まで通った
 
-この領域は分けて語る必要がある。ホスト側は以前から完成している。ゲスト側のオブジェクトクラス、生成入口、構築エンコーダはすべて実装済みで、実機の macOS ゲスト内でヒットを出している（`HIT_DISTANCE: 1.000`）。**本書前半の「構築エンコーダがまだ nil を返す」は古い。本節と巻末の「実装の実況」を優先する。** 2026-12-12 の二回目の実機実測は前版が挙げた別の四項目（インスタンス構築、ヒープ上生成、アプリ自身のバッファ上の AS、圧縮サイズの書き戻し）も覆した：実機に実際にインストールされたドライバパッケージで再実行すると四つとも通る（証拠は後述「二回目の実機実測」）。同日、「同一コマンドバッファ内で blit が先に頂点を書き、その後の build が読めない」という意味論の欠落も修復した：`mtas_stream` / `stream2` / `stream3` はすべて `-1.000` から `1.000` になり、`mtas_query` と `mtas_inst` は後退しない。真に残る欠落は一つだけ、相交関数表（ホスト側に呼び出し可能な関数表と SBT がない）。
+この領域は分けて語る必要がある。ホスト側は以前から完成している。ゲスト側のオブジェクトクラス、生成入口、構築エンコーダはすべて実装済みで、実機の macOS ゲスト内でヒットを出している（`HIT_DISTANCE: 1.000`）。**本書前半の「構築エンコーダがまだ nil を返す」は古い。本節と巻末の「実装の実況」を優先する。** 2026-12-12 の二回目の実機実測は前版が挙げた別の四項目（インスタンス構築、ヒープ上生成、アプリ自身のバッファ上の AS、圧縮サイズの書き戻し）も覆した：実機に実際にインストールされたドライバパッケージで再実行すると四つとも通る（証拠は後述「二回目の実機実測」）。同日、「同一コマンドバッファ内で blit が先に頂点を書き、その後の build が読めない」という意味論の欠落も修復した：`mtas_stream` / `stream2` / `stream3` はすべて `-1.000` から `1.000` になり、`mtas_query` と `mtas_inst` は後退しない。「残る欠落は相交関数表だけ」というこの一文は **2026-12-15 の再確認で作廃**：表はパイプライン状態側で通し（エントリ、レンダー五段と compute エンコーダの束縛、レンダーが可視表スロットを読むところまで実機 PASS）、今も通らないのは 8.16（一度の dispatch で複数表それぞれ別の intersector 引数）と、device 級 `newIntersectionFunctionTableWithDescriptor:` が nil を返すことだけ。詳細は第九節。
 
 **実装済みの部分（すべて我々が追加したもので、上流にはない）：**
 
 | 層 | 何をするか | 検証方法 |
 | --- | --- | --- |
-| ホスト Vulkan バックエンド | 新規 `crates/reims-vgpu-vulkan/src/rt_platform/acceleration.rs`（67,447 バイト、1,342 行）：`make`、`build_triangles`、`build_instances`、`copy_to`（compact 形式を含む）、`sizes_for_triangles`、`gpu_address`、`destroy`、最終的に `VkAccelerationStructureKHR` | 上流 `rt_platform/` は 7 ファイルのみで、**acceleration.rs はない** |
+| ホスト Vulkan バックエンド | 新規 `crates/reims-vgpu-vulkan/src/rt_platform/acceleration.rs`（105,071 バイト、2,041 行）：`make`、`build_triangles`、`build_instances`、`copy_to`（compact 形式を含む）、`sizes_for_triangles`、`gpu_address`、`destroy`、最終的に `VkAccelerationStructureKHR` | 上流 `rt_platform/` は 7 ファイルのみで、**acceleration.rs はない** |
 | プラットフォームオブジェクト | `core/platform/device.rs` の `new_acceleration_structure`、build、copy の三口；`rt_platform.rs` に `type AccelerationStructure = acceleration::Acceleration`、`pub mod acceleration` | 上流には両ファイルにこれらのメンバーがない |
-| 線プロトコル | 四コマンド：`RGFX_CMD_ACCELERATION_STRUCTURE_CREATE`（0x21f）、`_BUILD`（0x220）、`_COPY`（0x221）、`_BUILD_INSTANCES`（0x222） | 上流 `wire.rs` では `ACCELERATION_STRUCTURE` は 1 回だけ登場し、コマンド数は 0 |
-| ホスト復号 | `crates/reims-vgpu/src/graphics/decode/mod.rs` の四分支：CREATE（5445）、BUILD（5462）、COPY（5521）、BUILD_INSTANCES（5539）、オブジェクト ID でライフサイクル管理（`ObjHandle::AccelerationStructure`） | 上流デコーダにはこれらコマンドの**分支が一つもない** |
+| 線プロトコル | **六コマンド**：`RGFX_CMD_ACCELERATION_STRUCTURE_CREATE`（0x21f）、`_BUILD`（0x220）、`_COPY`（0x221）、`_BUILD_INSTANCES`（0x222）、`_BUILD_BOXES`（0x223）、`_BUILD_CURVES`（0x224）。定義は `overlay/crates/reims-vgpu-graphics/src/wire.rs:1687-1707`（前版は最初の四つだけ書いていた） | 上流 `wire.rs` では `ACCELERATION_STRUCTURE` は 1 回だけ登場し、コマンド数は 0 |
+| ホスト復号 | `crates/reims-vgpu/src/graphics/decode/mod.rs` の**六分支**（行番号は 2026-12-15 に overlay スナップショットで再確認）：CREATE（5494）、BUILD（5513）、COPY（5635）、BUILD_INSTANCES（5653）、BUILD_BOXES（5725）、BUILD_CURVES（5787）、オブジェクト ID でライフサイクル管理（`ObjHandle::AccelerationStructure`） | 上流デコーダにはこれらコマンドの**分支が一つもない** |
 | ゲスト束縛 | compute の `setAccelerationStructure:atBufferIndex:`（op 8224）と render の vertex/fragment/tile/object/mesh 五段（op 4191）を**「空実装」から真の符号化に変更**（`computeSetAccelerationStructure` / `renderSetAccelerationStructure`） | 上流では `if (as != nil) RGFX_UNSUPPORTED("ray tracing")` で 1 バイトも送らない |
-| C ヘッダ | `include/reims_graphics_wire.h` にこの四 op と束縛 op を反映 | 上流にはない |
+| C ヘッダ | `include/reims_graphics_wire.h` にこの六 op（0x21f-0x224）と束縛 op を反映 | 上流にはない |
 
 **2026-12-12 に追加し、実機ゲスト内でコンパイルまで通した部分：**
 
@@ -68,7 +68,7 @@ Metal 4 の `MTL4` オブジェクトのうち、次の六つを実装してい�
 | デバイス生成入口 | 四つの真の生成：`newAccelerationStructureWithSize:`、`…WithSize:resourceIndex:`、`…WithDescriptor:`、`…WithSize:withDescriptor:`；後三者は bottom/top level を descriptor の `type` から取る（取れなければ bottom level=1）。リポジトリのスナップショットでは `…WithBuffer:offset:` の二つが nil（当時の理由：create に buffer フィールドがなく、「アプリ自身のバッファの上に載る」オブジェクトを返すのは嘘になる）；**実機パッケージは両方を実装済みで、実測 `OVER_BUFFER_BUILD_STATUS: 4` / `OVER_BUFFER_HIT: 1.000`**（後述「二回目の実機実測」） | `RgfxMetalDevice+AccelerationStructure.mm`（新規） |
 | 線コマンド | `RgfxSerializer::createAccelerationStructure(size, ty)`：`obj_id` を確保し、`RgfxOpAccelerationStructureCreate{as_obj_id,size,ty}` を詰め、`RGFX_CMD_ACCELERATION_STRUCTURE_CREATE`（0x21f）を Post；`size==0` は空を返す | `RgfxSerializer.hpp` / `.cpp` |
 | サイズ照会 | `accelerationStructureSizesWithDescriptor:` は三角形数で見積もる：構造 160 B/三角形＋開始ページ 4096 B、scratch 224 B/三角形、いずれも 4 KiB 丸め；`heapAccelerationStructureSizeAndAlignWithSize:` / `…WithDescriptor:` も同法、整列 4096。**これは過大見積り**で、ホストがこのサイズで確保する `VK_BUFFER` が必ず足りるようにするため | `RgfxMetalDevice+Queries.mm` |
-| 拒否表 | `RgfxMetalDevice+Unsupported.mm` から六つの生成セレクタと `accelerationStructureSizesWithDescriptor:` の拒否を削除し、`newIntersectionFunctionTableWithDescriptor:` だけを残す | `RgfxMetalDevice+Unsupported.mm` |
+| 拒否表 | `RgfxMetalDevice+Unsupported.mm` から六つの生成セレクタと `accelerationStructureSizesWithDescriptor:` の拒否を削除し、`newIntersectionFunctionTableWithDescriptor:` だけを残す（2026-12-15 に実機パッケージで再確認：この行は今も 314 行目で `RGFX_UNSUPPORTED(kRayTracing); return nil;`。表はパイプライン状態の上で作る必要がある） | `RgfxMetalDevice+Unsupported.mm` |
 
 **コンパイル検証（ゲスト内でコンパイルし、Windows 上でのファイル編集だけではない）：**
 
@@ -107,7 +107,7 @@ ASC_ENCODER: NIL
 | 欠落 | 現状 | どこで止まるか |
 | --- | --- | --- |
 | BUILD / COPY をコマンドストリームに移す | ゲストは依然として制御リングの即時メッセージを使う（`RgfxSerializer.cpp` 1110 行 `m_control.tryPost(RGFX_CMD_ACCELERATION_STRUCTURE_BUILD …)`、`wire.rs` に `RGFX_OP_*ACCEL*` なし）。**2026-12-12 にホスト側の遅延フラッシュで意味論を補った**：フラッシュ点を当該バッファの `finish_command_buffer` の後に移し、頂点はデバイス側コピーを読む。同一バッファ blit→build は `-1.000` から `1.000` に | 意味論は等価、送信が一回増えるだけ。Metal の符号化順に完全整合させるにはプロトコル層の op 族が要り、最適化項目 |
-| 相交関数表 | **2026-12-12 追加**：パイプライン状態の生成入口（compute 1 + render 5 stage 全部）、`RgfxIntersectionFunctionTable` クラス、opaque triangle 入口、五レンダー段と compute エンコーダの束縛をすべて実装、実機プローブ `RESULT: PASS`（「八」参照） | 残るは二つ、カスタム intersector（box/curve）とレンダーシェーダが可視表スロットを読む件で、いずれも翻訳層。「八」の実測参照 |
+| 相交関数表 | **2026-12-12 追加**：パイプライン状態の生成入口（compute 1 + render 5 stage 全部）、`RgfxIntersectionFunctionTable` クラス、opaque triangle 入口、五レンダー段と compute エンコーダの束縛をすべて実装、実機プローブ `RESULT: PASS`（「八」参照） | この二件（カスタム intersector の box/curve と、レンダーシェーダが可視表スロットを読む件）はその後 8.9 / 8.13 / 8.15 で收口し、実機プローブ済み。今も開いているのは 8.16（一度の dispatch で複数表それぞれ別の intersector 引数）だけ |
 | ヒープ上 AS 生成 | スナップショットでは `RgfxHeap.mm` に 5 箇所の拒否（679/685/692/699/707 行）；**実機パッケージは実装済み**：`HEAP_SIZE: 4160`、`HEAP_AS_DESCRIPTOR: NON_NIL`、`HEAP_BUILD_STATUS: 4` | スナップショットが実機パッケージに追いついていない。実機パッケージ対応ソースを復元するか、スナップショットに CREATE のヒープ id＋オフセットを足す |
 | インスタンス構築のゲスト側 | スナップショットの本体は `geometryDescriptors.firstObject` のみを取り `vertexBuffer` を要求し、instance descriptor は即 `return`；**実機パッケージは実装済み**：`TOP_SIZE: 4608`、`TOP_STATUS: 4`、`HIT_DISTANCE: 1.000` | 同「スナップショットがバイナリに遅れる」。overlay に新規追加した instance 分支は実機実装と異なり、未検証の実験コード |
 | アプリ自身のバッファ上の AS | スナップショットでは二変体が nil（`RgfxMetalDevice+AccelerationStructure.mm` 73/79 行）；**実機パッケージは実装済み**：セレクタあり、`NON_NIL`、構築後 `HIT 1.000` | 同上 |
@@ -115,9 +115,9 @@ ASC_ENCODER: NIL
 
 **なぜ現在のエンコーダは使えるが意味論は厳密でないか：**
 
-ホストは CREATE / BUILD / COPY / BUILD_INSTANCES を**制御リング上の即時メッセージ**として扱う（`RGFX_CMD_ACCELERATION_STRUCTURE_BUILD` = 0x220、`decode/mod.rs` 5462 行で受信時に実行）。一方、古典コマンドバッファ内の blit / compute は GPU 順の op。このずれは 2026-12-12 にホスト側で補った：構築は受信時に一旦保留（`PendingBuild` / `deferred_builds`）し、その後続のコマンドバッファが `finish_command_buffer` に達した後にフラッシュ実行する。頂点はデバイス側コピーを優先（ゲストのマッピングは GPU 書き込み後に書き戻されない。CPU が自分で埋めたものだけが非ゼロ）。これで同一バッファ blit→build の `STREAM_HIT_DISTANCE` が `-1.000` から `1.000`、`stream2` / `stream3` も正になり、`query` / `inst` は後退しない。Metal の符号化順に厳密整合させるには BUILD をコマンドストリーム op にする必要がある（ゲスト `RgfxEncoder` append → ホスト `decode` op 分支）が、それは最適化項目であって欠落ではない。
+ホストは CREATE / BUILD / COPY / BUILD_INSTANCES を**制御リング上の即時メッセージ**として扱う（`RGFX_CMD_ACCELERATION_STRUCTURE_BUILD` = 0x220、`decode/mod.rs` 5513 行で受信時に実行）。一方、古典コマンドバッファ内の blit / compute は GPU 順の op。このずれは 2026-12-12 にホスト側で補った：構築は受信時に一旦保留（`PendingBuild` / `deferred_builds`）し、その後続のコマンドバッファが `finish_command_buffer` に達した後にフラッシュ実行する。頂点はデバイス側コピーを優先（ゲストのマッピングは GPU 書き込み後に書き戻されない。CPU が自分で埋めたものだけが非ゼロ）。これで同一バッファ blit→build の `STREAM_HIT_DISTANCE` が `-1.000` から `1.000`、`stream2` / `stream3` も正になり、`query` / `inst` は後退しない。Metal の符号化順に厳密整合させるには BUILD をコマンドストリーム op にする必要がある（ゲスト `RgfxEncoder` append → ホスト `decode` op 分支）が、それは最適化項目であって欠落ではない。
 
-一言で：**生成、束縛、三角形構築、レイ照会、インスタンス構築、ヒープ上生成、自身バッファ上生成、圧縮サイズ書き戻し、同一バッファ blit→build は実機ドライバパッケージで通っており、実機 `HIT_DISTANCE: 1.000`（TLAS 経由のインスタンスヒットを含む）。真に残る欠落は一つ、相交関数表。**
+一言で：**生成、束縛、三角形構築、レイ照会、インスタンス構築、ヒープ上生成、自身バッファ上生成、圧縮サイズ書き戻し、同一バッファ blit→build は実機ドライバパッケージで通っており、実機 `HIT_DISTANCE: 1.000`（TLAS 経由のインスタンスヒットを含む）。**
 
 ### 関数ポインタとバイナリ関数
 
@@ -177,7 +177,7 @@ Metal 4 下でアプリの挙動が妙なら、まずこの表を見る。この
 2. **ホスト側に対応バックエンドがない。** パッケージを組んでも実行するものがない：tile パイプライン、疎ヒープ、ML 推論はいずれも既存実装がない。
 3. **Metal 4 の一部意味論は Apple の私有オブジェクトの上にある。** `MTL4Compiler`、`MTL4Archive`、`MTL4BinaryFunction`、レイアウトオブジェクト——挙動は Apple のドライバ内で定義され、バンドルは等価物しか作れない。等価物は新しい線コマンドを要するか、Apple のバイナリ形式を知り得ない。
 4. **古典線プロトコルとの構造的衝突。** Metal 4 は「表で束縛、スレッドでスケジュール、キューで送信」、古典線は「スロット毎束縛、グループ毎スケジュール、単一キュー」。対応できるものは対応済み（表→スロット毎、スレッド→グループ、commit→古典 commit）。対応できないもの（間接 threads-per-grid、並列レンダーエンコーダ options）は符号化しないだけで、偽装はしない。
-5. **あと一環だけのものもある。** レイトレーシングがそれで、2026-12-12 に二環進めた：ホスト Vulkan バックエンド（`rt_platform/acceleration.rs`、67,447 バイト）、四つの線コマンド、ホスト復号、ゲスト束縛、ゲスト `MTLAccelerationStructure` オブジェクトクラスと四つの生成入口、**そして構築エンコーダ（`RgfxAccelerationStructureCommandEncoder`、実際に BUILD/COPY を送り、実機 `HIT_DISTANCE: 1.000`）**まで完了。インスタンス構築、ヒープ上生成、圧縮サイズ書き戻しも実機パッケージで通る（後述「二回目の実機実測」）。残る環は一つ、相交関数表と、BUILD を制御リング即時メッセージからコマンドストリーム op へ移す最適化項目。
+5. **あと一環だけのものもある。** レイトレーシングがそれで、2026-12-12 に二環進めた：ホスト Vulkan バックエンド（`rt_platform/acceleration.rs`、105,071 バイト）、六つの線コマンド、ホスト復号、ゲスト束縛、ゲスト `MTLAccelerationStructure` オブジェクトクラスと四つの生成入口、**そして構築エンコーダ（`RgfxAccelerationStructureCommandEncoder`、実際に BUILD/COPY を送り、実機 `HIT_DISTANCE: 1.000`）**まで完了。インスタンス構築、ヒープ上生成、圧縮サイズ書き戻しも実機パッケージで通る（後述「二回目の実機実測」）。残る環はもう相交関数表ではない（パイプライン状態側で通し、実機 `RESULT: PASS`）。今も開いているのは 8.16 だけ。加えて BUILD を制御リング即時メッセージからコマンドストリーム op へ移す最適化項目が残る。
 
 ## 五、続けるには何が足りないか
 
@@ -748,6 +748,14 @@ location: Function { func: "tri_isect", block: 0, inst: 0 }
 
 **結論**：この翻訳層の `[[buffer(n)]]` 建模は「一引数 ↔ 一スロット、参照引数にだけスロット」で、`count != 1` は `AccessCause::BufferArray` で直接拒否。真に通すには「一引数が複数記述子を写像し、実行時番号で選ぶ」新しいポインタ表現が必要で、計画層と下降層の両方を変える——新機能であって修復ではない。文書に記し、以後上記七回を繰り返さない。既知の二つの正しい長期方向：① `VK_KHR_buffer_device_address`（`PhysicalStorageBuffer` 直接参照解釈、ただし全デバイスポインタの表現を「スロット＋偏移」から「ホスト 64 ビットアドレス」へ変える必要があり、訪存／原子／コピー／ICB 回放と通済み六項に波及）；② ホスト側合併区＋コピーイン／コピーアウト同期（ゲスト可視の合併バッファと引数読み書き集合の識別が新たに必要）。
 
+## 九、2026-12-15 文書とソースの突き合わせ：直した誤り
 
-
-
+| 旧文書 | ソースの実際 | 再確認の方法 |
+| --- | --- | --- |
+| 「実装した六つのクラス」 | 古典六つ＋12-14 で追加したコンパイラ二つ。実機パッケージで 8 個、12-08 の overlay では今も 6 個 | `grep -c '@implementation RgfxMTL4' ~/r/guest/bundle/src/RgfxMetalDevice+Unsupported.mm` |
+| 「四コマンド 0x21f-0x222」 | **六コマンド**、`_BUILD_BOXES`=0x223 と `_BUILD_CURVES`=0x224 が加わる | `grep -n 'ACCELERATION_STRUCTURE' overlay/crates/reims-vgpu-graphics/src/wire.rs`（1687-1707 行） |
+| 「四分支 5445/5462/5521/5539」 | **六分支** 5494 / 5513 / 5635 / 5653 / 5725 / 5787 | `grep -n 'RGFX_CMD_ACCELERATION_STRUCTURE' overlay/crates/reims-vgpu/src/graphics/decode/mod.rs` |
+| `acceleration.rs`「67,447 バイト / 1,342 行」 | overlay で **105,071 バイト / 2,041 行**（作業ツリーは 105,710 / 2,054） | `wc -c overlay/crates/reims-vgpu-vulkan/src/rt_platform/acceleration.rs` |
+| 「残る欠落は相交関数表だけ」 | 表はパイプライン状態側で通る。開いているのは 8.16 と device 級生成が nil の二点 | `grep -n 'newIntersectionFunctionTableWithDescriptor' ~/r/guest/bundle/src/RgfxMetalDevice+Unsupported.mm`（314 行） |
+| 第八節の導語「まだ二つ：box/curve intersector とレンダー可視表スロット」 | 両方とも 8.9 / 8.13 / 8.15 で收口し実機プローブ済み。導語は作廃 | 8.9、8.13、8.15 のプローブ出力 |
+| 第六節の grep が `overlay/.../RgfxHeap.mm` を対象 | overlay は 18 ファイルで `RgfxHeap.mm` は**無い**、この行は空振り | `ls overlay/guest/bundle/src | wc -l`（18）、`ls ~/r/guest/bundle/src | wc -l`（221） |

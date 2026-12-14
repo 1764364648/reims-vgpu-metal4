@@ -6,7 +6,7 @@
 
 > **적용 범위(중요)**: 이 문서의 모든 내용 — 구현 상태 판단, 프로브 출력, 성능 수치, 재현 명령, 결론 — 은 **저자가 직접 구성한 단 한 대의 환경에서만 실측한 것**이다: Windows 호스트 + x86_64 macOS 게스트(QEMU + reims-vgpu), 게스트 측 GPU는 실측 보고 기준 `AMD - GeForce RTX 5060 Ti`, 드라이버와 번들은 본문 각 항목 날짜 시점의 버전. **다른 기기, 다른 GPU, 다른 드라이버 버전, 다른 호스트/게스트 플랫폼에서는 동작과 동일한 결과를 모두 보장하지 않는다.** 이 문서는 타인의 환경을 보증하지 않는다. 자기 환경의 실측을 기준으로 삼아야 한다.
 
-## 一、진짜 구현된 여섯 개의 클래스
+## 一、진짜 구현된 MTL4 클래스: 고전 여섯 + 컴파일러 둘(2026-12-15 재확인)
 
 Metal 4의 `MTL4` 객체 중 우리가 구현한 것은 여섯 개이며, 모두 동일한 고전 회선 프로토콜 위에서 동작한다:
 
@@ -49,16 +49,16 @@ Metal 4의 `MTL4` 객체 중 우리가 구현한 것은 여섯 개이며, 모두
 
 ### 광선 추적: 생성, 바인딩, 빌드, 인스턴스, 힙, 압축 크기, 같은 버퍼 blit→build 모두 통과
 
-이 부분은 나눠 말해야 한다: 호스트 측은 오래전에 완료되었고, 게스트 측 객체 클래스, 생성 진입점, 빌드 인코더가 모두 구현되어 실제 macOS 게스트에서 히트를 냈다(`HIT_DISTANCE: 1.000`). **이 문서 앞부분의 "빌드 인코더가 여전히 nil을 돌려준다"는 낡은 서술이며, 이 절과 문서 말미의 "구현 실황"이 기준이다.** 2026-12-12 두 번째 실측은上一판이 나열한 나머지 네 항목(인스턴스 빌드, 힙 위 생성, 자체 buffer 생성, 압축 크기 되쓰기)도 뒤집었다: 회선에 실제 설치된 드라이버 패키지로 다시 돌려 네 항목 전부 통과, 근거는 아래 "두 번째 실측". 같은 날 "같은 커맨드 버퍼에서 blit로 정점을 먼저 쓰고 이어서 빌드하면 읽지 못한다"는 의미론적 구멍도 고쳤다: `mtas_stream` / `stream2` / `stream3`가 모두 `-1.000`에서 `1.000`이 되었고 `mtas_query` / `mtas_inst`는 퇴행하지 않았다. 진짜로 남은 구멍은 하나, 교차 함수 표다(호스트 측에 호출 가능한 함수 표와 SBT가 없다).
+이 부분은 나눠 말해야 한다: 호스트 측은 오래전에 완료되었고, 게스트 측 객체 클래스, 생성 진입점, 빌드 인코더가 모두 구현되어 실제 macOS 게스트에서 히트를 냈다(`HIT_DISTANCE: 1.000`). **이 문서 앞부분의 "빌드 인코더가 여전히 nil을 돌려준다"는 낡은 서술이며, 이 절과 문서 말미의 "구현 실황"이 기준이다.** 2026-12-12 두 번째 실측은上一판이 나열한 나머지 네 항목(인스턴스 빌드, 힙 위 생성, 자체 buffer 생성, 압축 크기 되쓰기)도 뒤집었다: 회선에 실제 설치된 드라이버 패키지로 다시 돌려 네 항목 전부 통과, 근거는 아래 "두 번째 실측". 같은 날 "같은 커맨드 버퍼에서 blit로 정점을 먼저 쓰고 이어서 빌드하면 읽지 못한다"는 의미론적 구멍도 고쳤다: `mtas_stream` / `stream2` / `stream3`가 모두 `-1.000`에서 `1.000`이 되었고 `mtas_query` / `mtas_inst`는 퇴행하지 않았다. 「남은 구멍은 교차 함수 표 하나」라는 이 문장은 **2026-12-15 재확인으로 폐기**: 표는 파이프라인 상태 쪽에서 이미 통과했고(엔트리, 렌더 5단계와 compute 인코더 바인딩, 렌더가 가시 표 슬롯을 읽는 것까지 실기 PASS), 아직 안 되는 것은 8.16(한 번의 dispatch에 여러 표가 각자 다른 intersector 인자)과 device급 `newIntersectionFunctionTableWithDescriptor:`가 nil을 반환하는 것뿐이다. 자세한 것은 9절.
 
 **이미 구현된 부분(모두 우리가 더한 것이고 업스트림에는 없다):**
 
 | 계층 | 실제로 한 일 | 검증 방법 |
 | --- | --- | --- |
-| 호스트 Vulkan 백엔드 | `crates/reims-vgpu-vulkan/src/rt_platform/acceleration.rs` 신설(67,447 바이트, 1,342행): `make`, `build_triangles`, `build_instances`, `copy_to`(compact 형식 포함), `sizes_for_triangles`, `gpu_address`, `destroy`, 최종적으로 `VkAccelerationStructureKHR`에 도달 | 업스트림 `rt_platform/`에는 파일이 7개뿐이고 acceleration.rs가 **없다** |
+| 호스트 Vulkan 백엔드 | `crates/reims-vgpu-vulkan/src/rt_platform/acceleration.rs` 신설(105,071 바이트, 2,041행): `make`, `build_triangles`, `build_instances`, `copy_to`(compact 형식 포함), `sizes_for_triangles`, `gpu_address`, `destroy`, 최종적으로 `VkAccelerationStructureKHR`에 도달 | 업스트림 `rt_platform/`에는 파일이 7개뿐이고 acceleration.rs가 **없다** |
 | 플랫폼 객체 | `core/platform/device.rs`의 `new_acceleration_structure`, build, copy 세 구멍; `rt_platform.rs`의 `type AccelerationStructure = acceleration::Acceleration`, `pub mod acceleration` | 업스트림에는 이 두 파일의 이런 멤버가 없다 |
-| 회선 프로토콜 | 네 개 명령: `RGFX_CMD_ACCELERATION_STRUCTURE_CREATE`(0x21f), `_BUILD`(0x220), `_COPY`(0x221), `_BUILD_INSTANCES`(0x222) | 업스트림 `wire.rs`에서 `ACCELERATION_STRUCTURE`는 총 1회만 등장하고 명령은 0개다 |
-| 호스트 디코드 | `crates/reims-vgpu/src/graphics/decode/mod.rs` 네 분기: CREATE(5445행), BUILD(5462), COPY(5521), BUILD_INSTANCES(5539), 객체 ID로 생명주기 관리(`ObjHandle::AccelerationStructure`) | 업스트림 디코더에는 이 명령들의 분기가 하나도 없다 |
+| 회선 프로토콜 | **여섯 개 명령**: `RGFX_CMD_ACCELERATION_STRUCTURE_CREATE`(0x21f), `_BUILD`(0x220), `_COPY`(0x221), `_BUILD_INSTANCES`(0x222), `_BUILD_BOXES`(0x223), `_BUILD_CURVES`(0x224). 정의는 `overlay/crates/reims-vgpu-graphics/src/wire.rs:1687-1707`(이전 판은 앞 네 개만 적었다) | 업스트림 `wire.rs`에서 `ACCELERATION_STRUCTURE`는 총 1회만 등장하고 명령은 0개다 |
+| 호스트 디코드 | `crates/reims-vgpu/src/graphics/decode/mod.rs` **여섯 분기**(행 번호는 2026-12-15에 overlay 스냅샷으로 재확인): CREATE(5494행), BUILD(5513), COPY(5635), BUILD_INSTANCES(5653), BUILD_BOXES(5725), BUILD_CURVES(5787). 옛 번호는 box와 curve를 더하기 전의 값, 객체 ID로 생명주기 관리(`ObjHandle::AccelerationStructure`) | 업스트림 디코더에는 이 명령들의 분기가 하나도 없다 |
 | 게스트 바인딩 | compute의 `setAccelerationStructure:atBufferIndex:`(op 8224)와 render의 vertex/fragment/tile/object/mesh 다섯 단계(op 4191)를 **빈 구현에서 진짜 인코딩으로 변경**(`computeSetAccelerationStructure` / `renderSetAccelerationStructure`) | 업스트림에서는 `if (as != nil) RGFX_UNSUPPORTED("ray tracing")`이라 한 바이트도 보내지 않는다 |
 | C 헤더 | `include/reims_graphics_wire.h`가 이 네 op와 바인딩 op를 동기화 | 업스트림에 없음 |
 
@@ -117,9 +117,9 @@ ASC_ENCODER: NIL
 
 **지금 인코더가 동작하지만 의미가 아직 엄격하지 않은 이유:**
 
-호스트의 CREATE / BUILD / COPY / BUILD_INSTANCES 처리는 **제어 링 위의 즉시 메시지**(`RGFX_CMD_ACCELERATION_STRUCTURE_BUILD` = 0x220, `decode/mod.rs` 5462행에서 받는 즉시 실행)이고, 고전 커맨드 버퍼 안의 blit / compute는 GPU 순서대로 실행되는 op다. 이 어긋남은 2026-12-12에 호스트 측에서 보완되었다: 빌드는 받을 때 먼저 보류되고(`PendingBuild` / `deferred_builds`), 뒤따르는 커맨드 버퍼의 `finish_command_buffer` 이후에 플러시되어 실행되며, 정점은 디바이스 측 사본을 우선 읽는다(게스트 매핑은 GPU가 쓰면 되쓰지 않고 CPU가 직접 채운 것만 비영 값이 있다). 그 결과 같은 버퍼 blit→build의 `STREAM_HIT_DISTANCE`가 `-1.000`에서 `1.000`이 되고 `stream2` / `stream3`도 함께 정상화되며 `query` / `inst`는 퇴행하지 않는다. Metal의 인코딩 순서와 엄격히 맞추려면 BUILD를 명령 흐름 op로 만들어야 하지만(게스트 `RgfxEncoder` append → 호스트 `decode` op 분기) 그건 최적화 항목이지 구멍은 아니다.
+호스트의 CREATE / BUILD / COPY / BUILD_INSTANCES 처리는 **제어 링 위의 즉시 메시지**(`RGFX_CMD_ACCELERATION_STRUCTURE_BUILD` = 0x220, `decode/mod.rs` 5513행에서 받는 즉시 실행)이고, 고전 커맨드 버퍼 안의 blit / compute는 GPU 순서대로 실행되는 op다. 이 어긋남은 2026-12-12에 호스트 측에서 보완되었다: 빌드는 받을 때 먼저 보류되고(`PendingBuild` / `deferred_builds`), 뒤따르는 커맨드 버퍼의 `finish_command_buffer` 이후에 플러시되어 실행되며, 정점은 디바이스 측 사본을 우선 읽는다(게스트 매핑은 GPU가 쓰면 되쓰지 않고 CPU가 직접 채운 것만 비영 값이 있다). 그 결과 같은 버퍼 blit→build의 `STREAM_HIT_DISTANCE`가 `-1.000`에서 `1.000`이 되고 `stream2` / `stream3`도 함께 정상화되며 `query` / `inst`는 퇴행하지 않는다. Metal의 인코딩 순서와 엄격히 맞추려면 BUILD를 명령 흐름 op로 만들어야 하지만(게스트 `RgfxEncoder` append → 호스트 `decode` op 분기) 그건 최적화 항목이지 구멍은 아니다.
 
-한 줄 현황: **생성, 바인딩, 삼각형 빌드, 광선 질의, 인스턴스 빌드, 힙 위 생성, 자체 buffer 생성, 압축 크기 되쓰기, 같은 버퍼 blit→build가 회선 드라이버 패키지에서 모두 통과했고 실기 `HIT_DISTANCE: 1.000`(TLAS를 거친 인스턴스 히트 포함); 남은 진짜 구멍은 하나, 교차 함수 표다.**
+한 줄 현황: **생성, 바인딩, 삼각형 빌드, 광선 질의, 인스턴스 빌드, 힙 위 생성, 자체 buffer 생성, 압축 크기 되쓰기, 같은 버퍼 blit→build가 회선 드라이버 패키지에서 모두 통과했고 실기 `HIT_DISTANCE: 1.000`(TLAS를 거친 인스턴스 히트 포함); 이 문장은 **2026-12-15 재확인으로 폐기**: 표는 파이프라인 상태 쪽에서 이미 뚫렸고(엔트리, 렌더 5단계와 compute 인코더 바인딩, 렌더가 가시 표 슬롯을 읽는 것까지 실기 PASS), 아직 안 되는 것은 8.16(한 번의 dispatch에 여러 표가 각자 다른 intersector 인자)과 device급 `newIntersectionFunctionTableWithDescriptor:`가 nil을 반환하는 것뿐이다. 자세한 것은 9절.**
 
 ### 함수 포인터와 바이너리 함수
 
@@ -179,7 +179,7 @@ ASC_ENCODER: NIL
 2. **호스트 측에 대응 백엔드가 없다.** 패킷을 만들어도 호스트가 실행할 것이 있어야 한다: tile 파이프라인, sparse 힙, ML 추론에 모두 기성 구현이 없다.
 3. **Metal 4의 일부 의미는 Apple 사설 객체 위에 자란다.** `MTL4Compiler`, `MTL4Archive`, `MTL4BinaryFunction`, layout 객체 — 이 객체들의 동작은 Apple 드라이버 안에 정의되어 있고 bundle은 등가물을 만들 수밖에 없는데, 등가물은 새 회선 명령을 요구하거나 Apple의 바이너리 형식을 모른다.
 4. **고전 회선 프로토콜과 구조적으로 충돌한다.** Metal 4는 "표로 바인딩, 스레드로 스케줄, 큐로 제출"이고 고전 회선은 "슬롯별 바인딩, 그룹으로 스케줄, 단일 큐"다. 맞출 수 있는 것은 다 맞췄고(표→슬롯, 스레드→그룹, commit→고전 commit), 맞출 수 없는 것(간접 threads-per-grid, 병렬 render 인코더 옵션)은 인코딩하지 않을 뿐 구현한 척하지 않는다.
-5. **마지막 한 고리만 남은 것도 있다.** 광선 추적이 여기 속하고 2026-12-12에 두 고리를 연달아 밀었다: 호스트 Vulkan 백엔드(`rt_platform/acceleration.rs`, 67,447 바이트), 네 회선 명령, 호스트 디코드, 게스트 바인딩, 게스트 `MTLAccelerationStructure` 객체 클래스와 생성 진입점 4개, **그리고 빌드 인코더(`RgfxAccelerationStructureCommandEncoder`, 진짜 BUILD/COPY 발행, 실기 `HIT_DISTANCE: 1.000`)까지 완료**; 인스턴스 빌드, 힙 위 생성, 압축 크기 되쓰기도 회선 패키지에서 통과했다. 남은 고리는 하나 — 교차 함수 표 — 과 BUILD를 제어 링 즉시 메시지에서 명령 흐름 op로 바꾸는 최적화 항목이다.
+5. **마지막 한 고리만 남은 것도 있다.** 광선 추적이 여기 속하고 2026-12-12에 두 고리를 연달아 밀었다: 호스트 Vulkan 백엔드(`rt_platform/acceleration.rs`, 105,071 바이트), 네 회선 명령, 호스트 디코드, 게스트 바인딩, 게스트 `MTLAccelerationStructure` 객체 클래스와 생성 진입점 4개, **그리고 빌드 인코더(`RgfxAccelerationStructureCommandEncoder`, 진짜 BUILD/COPY 발행, 실기 `HIT_DISTANCE: 1.000`)까지 완료**; 인스턴스 빌드, 힙 위 생성, 압축 크기 되쓰기도 회선 패키지에서 통과했다. 남은 고리는 하나 — 교차 함수 표 — 과 BUILD를 제어 링 즉시 메시지에서 명령 흐름 op로 바꾸는 최적화 항목이다.
 
 ## 五、계속하려면 각각 무엇이 빠진가
 
@@ -359,7 +359,7 @@ REIMS_IDENTITY: flags […, 0, 1, 1, 0, 0, 0, 0]        <- 13번째 1, 14번째(
 
 ## 八、교차 함수 표와 렌더 가시 표: 보충 후의 실측(2026-12-12)
 
-앞 절들에서 "교차 함수 표"를 남은 진짜 구멍으로 기록했다. 이 절은 보충 후의 실황이다. 결론을 먼저: **교차 함수 표의 객체, 어휘, opaque triangle 진입점, 다섯 렌더 단계와 compute 인코더의 바인딩이 모두 통과했고 실기 프로브 PASS**. 렌더 단계의 가시 표도 생성, 핸들 채움, 바인딩, 제출이 된다. 여전히 안 되는 것은 둘뿐이고 둘 다 vendored 번역 계층에 있으며 게스트 스텁이 아니다: 사용자 정의 intersector(box/curve)와 "렌더 셰이더가 가시 표 슬롯을 읽는 것".
+앞 절들에서 "교차 함수 표"를 남은 진짜 구멍으로 기록했다. 이 절은 보충 후의 실황이다. 결론을 먼저: **교차 함수 표의 객체, 어휘, opaque triangle 진입점, 다섯 렌더 단계와 compute 인코더의 바인딩이 모두 통과했고 실기 프로브 PASS**. 렌더 단계의 가시 표도 생성, 핸들 채움, 바인딩, 제출이 된다. 여전히 안 되는 것은 둘뿐이고 둘 둘 다 그 뒤 8.9 / 8.13 / 8.15에서 마감하고 실기 프로브를 돌렸다. 지금 열려 있는 것은 8.16(한 번의 dispatch에 여러 표가 각자 다른 intersector 인자)뿐이다. 이전 판의 이 서술은 폐기.
 
 ### 8.1 무엇을 바꿨나
 
@@ -750,3 +750,14 @@ location: Function { func: "tri_isect", block: 0, inst: 0 }
 
 **결론**: 이 번역 계층의 `[[buffer(n)]]` 모델링은 "한 인자 ↔ 한 슬롯, 참조 인자에만 슬롯"이고 `count != 1`은 `AccessCause::BufferArray`로 직접 거절. 진짜로 통과시키려면 "한 인자가 여러 descriptor를 사상하고 실행 시 번호로 고르는" 새 포인터 표현이 필요하고 계획 계층과 하강 계층을 모두 바꿔야 한다 — 새 기능이지 수리가 아니다. 문서에 적어 두고 앞으로 위 일곱 번을 반복하지 않는다. 알려진 두 개의 올바른 장기 방향: ① `VK_KHR_buffer_device_address`(`PhysicalStorageBuffer` 직접 참조 해석, 다만 모든 디바이스 포인터 표현을 "슬롯+오프셋"에서 "호스트 64비트 주소"로 바꿔야 하고 방문/원자/복사/ICB 재생과 통과한 여섯 항목에 파급); ② 호스트 측 병합 구역 + copy-in/copy-out 동기(게스트 가시 병합 버퍼와 인자 읽기·쓰기 집합의 식별이 새로 필요).
 
+## 九、2026-12-15 문서 대 소스 대조: 고친 오류
+
+| 이전 문서 | 소스 실상 | 재확인 방법 |
+| --- | --- | --- |
+| "진짜 구현된 여섯 클래스" | 고전 여섯 + 12-14에 추가된 컴파일러 둘. 실기 패키지 8개, 12-08 overlay는 여전히 6개 | `grep -c '@implementation RgfxMTL4' ~/r/guest/bundle/src/RgfxMetalDevice+Unsupported.mm` |
+| "네 개 회선 명령 0x21f-0x222" | **여섯 개**, `_BUILD_BOXES`=0x223, `_BUILD_CURVES`=0x224 추가 | `grep -n 'ACCELERATION_STRUCTURE' overlay/crates/reims-vgpu-graphics/src/wire.rs`(1687-1707행) |
+| "네 개 분기 5445/5462/5521/5539" | **여섯 개** 5494 / 5513 / 5635 / 5653 / 5725 / 5787 | `grep -n 'RGFX_CMD_ACCELERATION_STRUCTURE' overlay/crates/reims-vgpu/src/graphics/decode/mod.rs` |
+| `acceleration.rs` "67,447 바이트 / 1,342행" | overlay에서 **105,071 바이트 / 2,041행**(작업 트리는 105,710 / 2,054) | `wc -c overlay/crates/reims-vgpu-vulkan/src/rt_platform/acceleration.rs` |
+| "남은 구멍은 교차 함수 표 하나" | 표는 파이프라인 상태에서 통과. 열려 있는 것은 8.16과 device급 생성 nil 두 가지 | `grep -n 'newIntersectionFunctionTableWithDescriptor' ~/r/guest/bundle/src/RgfxMetalDevice+Unsupported.mm`(314행) |
+| 8절 도입부 "아직 둘: box/curve intersector와 렌더 가시 표 슬롯" | 둘 다 8.9 / 8.13 / 8.15에서 마감하고 실기 프로브 완료. 도입부 폐기 | 8.9, 8.13, 8.15의 프로브 출력 |
+| 6절 grep이 `overlay/.../RgfxHeap.mm` 대상 | overlay는 18개 파일이고 `RgfxHeap.mm`이 **없다**, 그 줄은 헛방 | `ls overlay/guest/bundle/src | wc -l`(18), `ls ~/r/guest/bundle/src | wc -l`(221) |

@@ -1,12 +1,12 @@
 # Metal 4 的桩：我们真做了哪些类，哪些还是空的，为什么
 
-这份文件回答三件事：客户机 bundle 里哪几个 `MTL4` 类是真实现、哪些入口直接拒绝、哪些"接受但不做事"，以及每条到底卡在哪。所有结论都对应代码：`overlay/guest/bundle/src/RgfxMetalDevice+Unsupported.mm`（行号指这份 overlay 的）。
+这份文件回答三件事：客户机 bundle 里哪几个 `MTL4` 类是真实现、哪些入口直接拒绝、哪些"接受但不做事"，以及每条到底卡在哪。所有结论都对应代码：`overlay/guest/bundle/src/RgfxMetalDevice+Unsupported.mm`。**行号口径（2026-12-15 复核后统一）**：标 `overlay` 的是仓库 `overlay/` 里的 12-08 快照（18 个文件）；标「线上包」「12-14」的是客户机 `~/r/guest/bundle/src` 里实际装着的 12-14 包（221 个文件）。两份不是一回事，数出来的数字也不同，所以下文都写明是哪一份。
 
 > **适用范围（重要）**：本文件上下所有内容——实现状态判断、探针输出、性能数字、复现命令与结论——**只在本作者这一台自建机器配置上实测过**：Windows 宿主 + x86_64 macOS 客户机（QEMU + reims-vgpu），客户机显卡对端实测报告为 `AMD - GeForce RTX 5060 Ti`，驱动与 bundle 均为文中各条目日期所示的版本。**换到其他机器、其他 GPU、其他驱动版本、其他宿主或客户机平台，不保证能用，也不保证结果一致**；本文不为任何他方环境背书，请以你自己环境里的实测结果为准。
 
-## 一、真实现的六个类
+## 一、真实现的 MTL4 类：六个经典对象 + 编译器两件（2026-12-15 复核）
 
-Metal 4 的 `MTL4` 对象里，我们实现了这六个，它们都工作在同一套经典线协议之上：
+Metal 4 的 `MTL4` 对象里，最早实现的是下面这六个，它们都工作在同一套经典线协议之上；2026-12-14 的线上包里又补上了编译器两件（`RgfxMTL4Compiler`、`RgfxMTL4CompilerTask`，见第二节第一行），所以在线上包源码里 `grep -c '@implementation RgfxMTL4'` 数出来是 **8**，而仓库 `overlay/` 的 12-08 快照里仍是 **6**。两个数都对，取决于数的是哪份树。
 
 | 类 | 实现的协议 | 真做了什么 | 已知局限 |
 | --- | --- | --- | --- |
@@ -47,18 +47,18 @@ Metal 4 的 `MTL4` 对象里，我们实现了这六个，它们都工作在同�
 
 ### 光线追踪：创建、绑定、构建、实例、堆、压缩尺寸、同缓冲 blit→build 都通了
 
-这一块要分开讲：宿主侧早就做完；客户机侧的对象类、创建入口、构建编码器都已实现，并在真机 macOS 客户机里跑出命中（`HIT_DISTANCE: 1.000`）。**这份文档上半段原来写「构建编码器仍返回 nil」是过时的，以本节和文末「实现实况」为准。** 2026-12-12 二次实测又推翻了上一版列的另外四条（实例构建、堆上创建、自有 buffer 创建、压缩尺寸回写）：用线上实际安装的驱动包重跑，四条全通，证据见下文「二次真机实测」。同日又修掉了「同一命令缓冲里 blit 先写顶点、再构建读不到」这条语义缺口：`mtas_stream` / `stream2` / `stream3` 从 `-1.000` 全部变成 `1.000`，`mtas_query`、`mtas_inst` 不回退。真正剩下的缺口只有一条：相交函数表（宿主侧没有可调用的函数表与 SBT）。
+这一块要分开讲：宿主侧早就做完；客户机侧的对象类、创建入口、构建编码器都已实现，并在真机 macOS 客户机里跑出命中（`HIT_DISTANCE: 1.000`）。**这份文档上半段原来写「构建编码器仍返回 nil」是过时的，以本节和文末「实现实况」为准。** 2026-12-12 二次实测又推翻了上一版列的另外四条（实例构建、堆上创建、自有 buffer 创建、压缩尺寸回写）：用线上实际安装的驱动包重跑，四条全通，证据见下文「二次真机实测」。同日又修掉了「同一命令缓冲里 blit 先写顶点、再构建读不到」这条语义缺口：`mtas_stream` / `stream2` / `stream3` 从 `-1.000` 全部变成 `1.000`，`mtas_query`、`mtas_inst` 不回退。**这段原先把「相交函数表」记成唯一剩下的缺口，已经作废**：表在 12-12 / 12-13 已打通（管线态创建入口、opaque triangle 条目、五个渲染 stage 与计算编码器的绑定、渲染着色器读可见表槽，见第八节），现在仍然不通的只有 8.16 那一条「一次 dispatch 多张表各一套 intersector 参数」；另外 device 级 `newIntersectionFunctionTableWithDescriptor:` 仍返回 nil，App 只能在管线状态上建表（`RgfxMetalDevice+Unsupported.mm` 里那条 `RGFX_UNSUPPORTED(kRayTracing)`）。
 
 **已经实现的部分（都是我们加的，上游没有）：**
 
 | 层 | 具体做了什么 | 怎么验证 |
 | --- | --- | --- |
-| 宿主 Vulkan 后端 | 新增 `crates/reims-vgpu-vulkan/src/rt_platform/acceleration.rs`（67,447 字节，1,342 行）：`make`、`build_triangles`、`build_instances`、`copy_to`（含 compact 形式）、`sizes_for_triangles`、`gpu_address`、`destroy`，最终落到 `VkAccelerationStructureKHR` | 上游 `rt_platform/` 只有 7 个文件，**没有 acceleration.rs** |
+| 宿主 Vulkan 后端 | 新增 `crates/reims-vgpu-vulkan/src/rt_platform/acceleration.rs`（2026-12-15 复核：overlay 快照里 **105,071 字节 / 2,041 行**，工作树 `rv-src/reims-vgpu-master` 里 105,710 字节 / 2,054 行；旧版写的 67,447 字节 / 1,342 行是更早一次快照的数字）：`make`、`build_triangles`、`build_instances`、`copy_to`（含 compact 形式）、`sizes_for_triangles`、`gpu_address`、`destroy`，最终落到 `VkAccelerationStructureKHR` | 上游 `rt_platform/` 没有 `acceleration.rs` |
 | 平台对象 | `core/platform/device.rs` 的 `new_acceleration_structure`、build、copy 三个口子；`rt_platform.rs` 里 `type AccelerationStructure = acceleration::Acceleration`、`pub mod acceleration` | 上游无这两个文件里的这些成员 |
-| 线协议 | 四条命令：`RGFX_CMD_ACCELERATION_STRUCTURE_CREATE`（0x21f）、`_BUILD`（0x220）、`_COPY`（0x221）、`_BUILD_INSTANCES`（0x222） | 上游 `wire.rs` 里 `ACCELERATION_STRUCTURE` 总共只出现 1 次，命令为零 |
-| 宿主解码 | `crates/reims-vgpu/src/graphics/decode/mod.rs` 四个分支：CREATE（5445 行）、BUILD（5462）、COPY（5521）、BUILD_INSTANCES（5539），并按对象 ID 管生命周期（`ObjHandle::AccelerationStructure`） | 上游解码器里这几个命令**一个分支都没有** |
+| 线协议 | **六条命令**：`RGFX_CMD_ACCELERATION_STRUCTURE_CREATE`（0x21f）、`_BUILD`（0x220）、`_COPY`（0x221）、`_BUILD_INSTANCES`（0x222）、`_BUILD_BOXES`（0x223）、`_BUILD_CURVES`（0x224），定义在 `overlay/crates/reims-vgpu-graphics/src/wire.rs:1687–1707`（旧版只写了前四条，落下了 box / curve 两条） | 上游 `wire.rs` 里 `ACCELERATION_STRUCTURE` 一共只出现 1 次，命令为零 |
+| 宿主解码 | `crates/reims-vgpu/src/graphics/decode/mod.rs` **六个分支**（2026-12-15 复核的行号，overlay 快照）：CREATE（5494 行）、BUILD（5513）、COPY（5635）、BUILD_INSTANCES（5653）、BUILD_BOXES（5725）、BUILD_CURVES（5787），并按对象 ID 管生命周期（`ObjHandle::AccelerationStructure`）；旧版写的「四个分支 / 5445、5462、5521、5539」是加 box、curve 之前的行号 | 上游解码器里这几个命令**一个分支都没有** |
 | 客户机绑定 | compute 的 `setAccelerationStructure:atBufferIndex:`（op 8224）和 render 的 vertex/fragment/tile/object/mesh 五阶段（op 4191）**从「空实现」改成真编码**（`computeSetAccelerationStructure` / `renderSetAccelerationStructure`） | 上游这几条是 `if (as != nil) RGFX_UNSUPPORTED("ray tracing")`，一个字节都不发 |
-| C 头文件 | `include/reims_graphics_wire.h` 同步了这四条 op 与绑定 op | 上游无 |
+| C 头文件 | `include/reims_graphics_wire.h` 同步了这六条 op 与绑定 op | 上游无 |
 
 **2026-12-12 补上、并且已在真机客户机里编译通过的部分：**
 
@@ -68,7 +68,7 @@ Metal 4 的 `MTL4` 对象里，我们实现了这六个，它们都工作在同�
 | 设备创建入口 | 4 条真创建：`newAccelerationStructureWithSize:`、`…WithSize:resourceIndex:`、`…WithDescriptor:`、`…WithSize:withDescriptor:`；后三条的 bottom/top level 类型从描述符的 `type` 取（取不到按 bottom level=1）。仓库快照里 `…WithBuffer:offset:` 两条返回 nil（当时的理由：create 里没有 buffer 字段，返回「压在 App 自己的 buffer 上」的对象就是撒谎）；**线上包已实现这两条，实测 `OVER_BUFFER_BUILD_STATUS: 4` / `OVER_BUFFER_HIT: 1.000`**，见下「二次真机实测」 | `RgfxMetalDevice+AccelerationStructure.mm`（新增） |
 | 线命令 | `RgfxSerializer::createAccelerationStructure(size, ty)`：分配 `obj_id`、填 `RgfxOpAccelerationStructureCreate{as_obj_id,size,ty}`、Post `RGFX_CMD_ACCELERATION_STRUCTURE_CREATE`（0x21f）；`size==0` 直接返回空 | `RgfxSerializer.hpp` / `.cpp` |
 | 尺寸查询 | `accelerationStructureSizesWithDescriptor:` 按三角形数估：结构 160 B/三角形 + 4096 B 起始页，scratch 224 B/三角形，都按 4 KiB 取整；`heapAccelerationStructureSizeAndAlignWithSize:` / `…WithDescriptor:` 同法，对齐 4096。**这是偏大估计**，为的是宿主照此尺寸分配的 `VK_BUFFER` 一定够用 | `RgfxMetalDevice+Queries.mm` |
-| 拒绝表 | `RgfxMetalDevice+Unsupported.mm` 删掉 6 个创建 selector 与 `accelerationStructureSizesWithDescriptor:` 的拒绝，只留 `newIntersectionFunctionTableWithDescriptor:` | `RgfxMetalDevice+Unsupported.mm` |
+| 拒绝表 | `RgfxMetalDevice+Unsupported.mm` 删掉 6 个创建 selector 与 `accelerationStructureSizesWithDescriptor:` 的拒绝，只留 `newIntersectionFunctionTableWithDescriptor:`（2026-12-15 在线上包里复核：这条仍写着 `RGFX_UNSUPPORTED(kRayTracing); return nil;`，第 314 行；表要在管线状态上建，见第八节） | `RgfxMetalDevice+Unsupported.mm` |
 
 **编译验证（在客户机里编，不是只在 Windows 上改文件）：**
 
@@ -117,7 +117,7 @@ ASC_ENCODER: NIL
 
 宿主对 CREATE / BUILD / COPY / BUILD_INSTANCES 的处理是**控制环上的立即消息**（`RGFX_CMD_ACCELERATION_STRUCTURE_BUILD` = 0x220，`decode/mod.rs` 5462 行收到即执行），而经典命令缓冲里的 blit / compute 是按 GPU 顺序执行的 op。这条错位 2026-12-12 已经在宿主侧补上了：构建在收到时先挂起（`PendingBuild` / `deferred_builds`），等它后面那条命令缓冲 `finish_command_buffer` 之后才冲刷执行，顶点优先取设备侧拷贝（客人映射被 GPU 写过后不会回写，只有 CPU 自己填的才有非零数据）。同缓冲 blit→build 的 `STREAM_HIT_DISTANCE` 因此从 `-1.000` 变 `1.000`，`stream2` / `stream3` 同步变正，`query` / `inst` 不回退。要严格对齐 Metal 的编码顺序仍需把 BUILD 做成命令流 op（客户机 `RgfxEncoder` append → 宿主 `decode` op 分支），但那已经是优化项而不是缺口。
 
-一句话现状：**创建、绑定、三角形构建、射线查询、实例构建、堆上创建、自有 buffer 创建、压缩尺寸回写、同缓冲 blit→build，在线上驱动包里都通了，真机 `HIT_DISTANCE: 1.000`（含经 TLAS 的实例命中）；剩下的真缺口只有一条：相交函数表。**
+一句话现状：**创建、绑定、三角形构建、射线查询、实例构建、堆上创建、自有 buffer 创建、压缩尺寸回写、同缓冲 blit→build，在线上驱动包里都通了，真机 `HIT_DISTANCE: 1.000`（含经 TLAS 的实例命中）；相交函数表也在管线态打通（条目、绑定、渲染可见表槽全过，`RESULT: PASS`）；仍然不通的只剩 8.16 那一条架构边界——一次 dispatch 多张表各一套 intersector 参数——外加 device 级 `newIntersectionFunctionTableWithDescriptor:` 仍返回 nil。**（2026-12-15 复核）
 
 ### 函数指针与二进制函数
 
@@ -193,8 +193,9 @@ ASC_ENCODER: NIL
 ## 六、怎么自己复核
 
 ```sh
-# 这些类真在文件里
-grep -n '@implementation RgfxMTL4' overlay/guest/bundle/src/RgfxMetalDevice+Unsupported.mm
+# 这些类真在文件里（overlay 的 12-08 快照给 6 条；线上包 ~/r/guest/bundle/src 给 8 条，多出编译器两件）
+grep -c '@implementation RgfxMTL4' overlay/guest/bundle/src/RgfxMetalDevice+Unsupported.mm
+grep -c '@implementation RgfxMTL4' ~/r/guest/bundle/src/RgfxMetalDevice+Unsupported.mm
 
 # 这些入口是拒绝
 grep -n 'RGFX_UNSUPPORTED' overlay/guest/bundle/src/RgfxMetalDevice+Unsupported.mm
@@ -212,10 +213,10 @@ grep -n 'createAccelerationStructure' overlay/guest/bundle/src/RgfxSerializer.cp
 grep -n '@implementation RgfxAccelerationStructureCommandEncoder' overlay/guest/bundle/src/RgfxCommandObjects.mm
 grep -n 'accelerationStructureCommandEncoder' overlay/guest/bundle/src/RgfxCommandObjects.mm
 
-# 光线追踪：还有哪些点真拒着（这些才是缺口）
-grep -n 'RGFX_UNSUPPORTED' overlay/guest/bundle/src/RgfxHeap.mm
-grep -n 'compacted acceleration structures' overlay/guest/bundle/src/RgfxCommandObjects.mm
-grep -n 'newIntersectionFunctionTableWithDescriptor' overlay/guest/bundle/src/RgfxMetalDevice+Unsupported.mm
+# 光线追踪：还有哪些点真拒着（这些才是缺口）；RgfxHeap.mm 只在线上包里有，overlay 里没有这个文件
+grep -n 'RGFX_UNSUPPORTED' ~/r/guest/bundle/src/RgfxHeap.mm
+grep -n 'compacted acceleration structures' ~/r/guest/bundle/src/RgfxCommandObjects.mm
+grep -n 'newIntersectionFunctionTableWithDescriptor' ~/r/guest/bundle/src/RgfxMetalDevice+Unsupported.mm
 ```
 
 搜不到，就是那条能力在线上确实不存在；搜得到却还是被拒，就是"没写完"，第五节的表会告诉你缺在哪一层。
@@ -358,7 +359,7 @@ REIMS_IDENTITY: flags […, 0, 1, 1, 0, 0, 0, 0]        <- 第 13 位 1、第 14
 
 ## 八、相交函数表与渲染可见表：补齐后的实测（2026-12-12）
 
-前面各节把「相交函数表」记成剩下的真缺口，这一节是补齐之后的实况。结论先说：**相交函数表的对象、词表、opaque triangle 入口、五个渲染 stage 与计算编码器的绑定全部打通，真机探针 PASS**；渲染阶段的可见表也能建、能填句柄、能绑、能提交。仍然做不到的只有两条，都在 vendored 翻译层里，不是客人桩：自定义 intersector（box/curve）和「渲染着色器读可见表槽」。
+前面各节把「相交函数表」记成剩下的真缺口，这一节是补齐之后的实况。结论先说：**相交函数表的对象、词表、opaque triangle 入口、五个渲染 stage 与计算编码器的绑定全部打通，真机探针 PASS**；渲染阶段的可见表也能建、能填句柄、能绑、能提交。**本节开头原先写的「仍然做不到的只有两条：自定义 intersector（box/curve）和渲染着色器读可见表槽」也已作废**——box intersector 在 8.9、曲线 intersector 在 8.13、渲染着色器读可见表槽在 8.15 各自收口并跑了真机探针；现在真正剩下的只有 8.16 那一条（一次 dispatch 多张表各一套 intersector 参数），外加 device 级 `newIntersectionFunctionTableWithDescriptor:` 仍返回 nil（App 需走管线状态的创建入口）。
 
 ### 8.1 改了什么
 
@@ -801,3 +802,18 @@ location: Function { func: "tri_isect", block: 0, inst: 0 }
 即相交函数第一条指令。原因同样是两半矛盾：计划层需要「参数 = 8 个元素根」，而下降层（`lower/access/buffer_table.rs::table_operand`）只允许「表元素访问必须带元素索引」，相交函数是普通指针解引用，没有索引。
 
 **结论**：这套转译层对 `[[buffer(n)]]` 的建模是「一个参数 ↔ 一个槽，且只给被引用参数建槽」，`count != 1` 直接 `AccessCause::BufferArray` 拒绝。要真通，必须新增一种「一个参数映射多描述符、且按运行时编号选」的指针表示，同时改计划层与下降层，属于新功能而非修复；文档把它记在这里，避免后续重复上述七轮。已知的两个正确长期方向：① 改用 `VK_KHR_buffer_device_address`（`PhysicalStorageBuffer` 直解引用，但要把全部设备指针的表示从「槽+偏移」换成「宿主 64 位地址」，牵动访存/原子/拷贝/ICB 回放与已通的六项）；② 宿主侧合并区 + 拷贝进/拷贝出同步（需新增客人可见的合并缓冲与参数读写集合识别）。
+
+## 九、2026-12-15 文档 vs 源码复核：改掉了这些错
+
+拿仓库 `overlay/`（12-08 快照）和客户机 `~/r/guest/bundle/src`（12-14 线上包）逐条对了这篇文档，改动如下；每条都给了可直接重跑的核对命令。
+
+| 原文档写的 | 源码实际 | 核对命令 |
+| --- | --- | --- |
+| 第一条「真实现的六个类」 | 六个经典 MTL4 对象 + 12-14 补的编译器两件，线上包 8 个 `@implementation RgfxMTL4`，overlay 快照仍是 6 个 | `grep -c '@implementation RgfxMTL4' ~/r/guest/bundle/src/RgfxMetalDevice+Unsupported.mm` |
+| 线协议「四条命令 0x21f–0x222」 | **六条**，另加 `_BUILD_BOXES=0x223`、`_BUILD_CURVES=0x224` | `grep -n 'ACCELERATION_STRUCTURE' overlay/crates/reims-vgpu-graphics/src/wire.rs`（1687–1707 行） |
+| 宿主解码「四个分支 5445/5462/5521/5539」 | **六个分支** 5494 / 5513 / 5635 / 5653 / 5725 / 5787 | `grep -n 'RGFX_CMD_ACCELERATION_STRUCTURE' overlay/crates/reims-vgpu/src/graphics/decode/mod.rs` |
+| `acceleration.rs`「67,447 字节 / 1,342 行」 | overlay 快照 **105,071 字节 / 2,041 行**；工作树 `rv-src` 105,710 字节 / 2,054 行 | `wc -c overlay/crates/reims-vgpu-vulkan/src/rt_platform/acceleration.rs` |
+| 「真正剩下的缺口只有一条：相交函数表」 | 表已通（管线态创建、条目、五 stage + compute 绑定、渲染读可见表槽）；仍不通的只有 8.16 一条，另加 device 级 `newIntersectionFunctionTableWithDescriptor:` 返回 nil | `grep -n 'newIntersectionFunctionTableWithDescriptor' ~/r/guest/bundle/src/RgfxMetalDevice+Unsupported.mm`（314 行） |
+| 第八节导语「仍做不到的只有两条：box/curve intersector 和渲染读可见表槽」 | 两条均已在本节 8.9 / 8.13 / 8.15 收口并跑过真机探针，导语作废 | 见 8.9、8.13、8.15 各节探针输出 |
+| 第六节复核命令拿 `overlay/.../RgfxHeap.mm` 去 grep | overlay 只有 18 个文件，**没有** `RgfxHeap.mm`，这条命令在 overlay 上是空跑 | `ls overlay/guest/bundle/src | wc -l`（18）；`ls ~/r/guest/bundle/src | wc -l`（221） |
+| C 头文件「同步了这四条 op」 | 六条（0x21f–0x224） | `grep -n 'ACCELERATION_STRUCTURE' overlay/crates/reims-vgpu-graphics/include/reims_graphics_wire.h` |

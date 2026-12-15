@@ -1,14 +1,3 @@
-This repository is a derivative work of reims-vgpu, https://github.com/steelbrain/reims-vgpu.
-
-It is offered under either of two licenses, at your option: the GNU General Public License, version 2, or any later version, or the GNU Lesser General Public License, version 3, or any later version. Both full texts are in LICENSES/ : GPL-2.0-or-later.txt and LGPL-3.0-or-later.txt, and the LGPL's version 3 is a set of additional permissions on top of the GPL version 3 text in LICENSES/GPL-3.0-or-later.txt.
-
-SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later
-
-What follows is the text of the GNU General Public License version 2, which is one of the two options. Pick the LGPL-3.0-or-later option instead if you prefer it.
-
-The binaries in this repository, reims-graphics.bundle.zip and the archives attached to Releases, are builds of the sources in overlay/ applied on top of upstream reims-vgpu; the complete corresponding source is reims-vgpu-source-snapshot-20261208.zip. QEMU and the crates fetched from crates.io and metal2vulkan are not part of this repository and keep their own licenses. See NOTICE.
-
-------------------------------------------------------------------------------
                     GNU GENERAL PUBLIC LICENSE
                        Version 2, June 1991
 
@@ -347,3 +336,8 @@ proprietary programs.  If your program is a subroutine library, you may
 consider it more useful to permit linking proprietary applications with the
 library.  If this is what you want to do, use the GNU Lesser General
 Public License instead of this License.
+
+------------------------------------------------------------------------------
+Note on this repository's licensing
+
+The text above is the GNU General Public License version 2. This repository is a derivative work of reims-vgpu (https://github.com/steelbrain/reims-vgpu) and is offered under GPL-2.0-or-later OR LGPL-3.0-or-later, at your option, matching the terms upstream gives. If you prefer the second option, its full text is LICENSES/LGPL-3.0-or-later.txt. SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later. The complete corresponding source for the binaries here is reims-vgpu-source-snapshot-20261208.zip; details in NOTICE.

@@ -12,7 +12,6 @@ Chaque document existe en sept langues, chinois, anglais, japonais, coréen, all
 | --- | --- |
 | Compiler et publier (installation, compilation) | [中文](docs/build.md) · [EN](docs/build.en.md) · [日](docs/build.ja.md) · [한](docs/build.ko.md) · [德](docs/build.de.md) · [西](docs/build.es.md) · [法](docs/build.fr.md) |
 | Installer, démarrer et tester (comment lancer le benchmark) | [中文](docs/benchmarks-windows/method.md) · [EN](docs/benchmarks-windows/method.en.md) · [日](docs/benchmarks-windows/method.ja.md) · [한](docs/benchmarks-windows/method.ko.md) · [德](docs/benchmarks-windows/method.de.md) · [西](docs/benchmarks-windows/method.es.md) · [法](docs/benchmarks-windows/method.fr.md) |
-| Détail des points | [中文](docs/benchmarks-windows/results.md) · [EN](docs/benchmarks-windows/results.en.md) · [日](docs/benchmarks-windows/results.ja.md) · [한](docs/benchmarks-windows/results.ko.md) · [德](docs/benchmarks-windows/results.de.md) · [西](docs/benchmarks-windows/results.es.md) · [法](docs/benchmarks-windows/results.fr.md) |
 | Metal 4 sur cet appareil | [中文](docs/metal4.md) · [EN](docs/metal4.en.md) · [日](docs/metal4.ja.md) · [한](docs/metal4.ko.md) · [德](docs/metal4.de.md) · [西](docs/metal4.es.md) · [法](docs/metal4.fr.md) |
 | Cache de compilation | [中文](docs/compile-cache.md) · [EN](docs/compile-cache.en.md) · [日](docs/compile-cache.ja.md) · [한](docs/compile-cache.ko.md) · [德](docs/compile-cache.de.md) · [西](docs/compile-cache.es.md) · [法](docs/compile-cache.fr.md) |
 | Liste des Metal 4 non implémentés | [中文](docs/metal4-unimplemented.md) · [EN](docs/i18n/metal4-unimplemented.en.md) · [日](docs/i18n/metal4-unimplemented.ja.md) · [한](docs/i18n/metal4-unimplemented.ko.md) · [德](docs/i18n/metal4-unimplemented.de.md) · [西](docs/i18n/metal4-unimplemented.es.md) · [法](docs/i18n/metal4-unimplemented.fr.md) |
@@ -80,9 +79,9 @@ L'environnement est x86-64 macOS 26.7.3 (25G342), modèle `iMac20,1`, 6 vCPU, 8 
 
 Les points ne dépendent que de la même compilation avec les mêmes paramètres de démarrage. Le nom de modèle dans `-cpu` est ce qu'on montre à macOS, pas le CPU physique de cette machine, et changer `-smp` change le score, donc seul le nombre de vCPU est écrit ici.
 
-En public, seul Geekbench 7 est annoncé. Geekbench 6.5.0 a tourné la veille: 109 598 avec l'hôte sous charge quotidienne, 133 342 après un redémarrage, sans une ligne de code changée, un écart de 21,7 %. C'était l'état de l'hôte à ce moment-là et personne d'autre ne peut le reproduire, donc ces deux chiffres restent dans `results.md` comme trace et ne sont pas proposés comme quelque chose à croire.
+En public, seul Geekbench 7 est annoncé. Geekbench 6.5.0 a tourné la veille: 109 598 avec l'hôte sous charge quotidienne, 133 342 après un redémarrage, sans une ligne de code changée, un écart de 21,7 %. C'était l'état de l'hôte à ce moment-là et personne d'autre ne peut le reproduire, donc ces deux chiffres restent comme trace de ce moment-là et ne sont pas proposés comme quelque chose à croire.
 
-Les points par sous-test, les champs de plateforme tels qu'enregistrés, la comparaison avec le côté Apple et quelles données ne se comparent pas entre versions de Geekbench sont dans [docs/benchmarks-windows/results.md](docs/benchmarks-windows/results.md). Comment installer, comment démarrer et comment s'en servir ensuite, y compris compiler la bibliothèque hôte et QEMU, où va le pilote de l'invité, préparer Geekbench et extraire le score, est dans [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md).
+Comment installer, comment démarrer et comment s'en servir ensuite, y compris compiler la bibliothèque hôte et QEMU, où va le pilote de l'invité, préparer Geekbench et extraire le score, est dans [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md).
 
 ## Où se trouve l'interrupteur Metal 4
 
@@ -270,7 +269,7 @@ Avec les quatre, la plupart des problèmes se localisent en une passe.
 - `vendor/qemu` n'est pas ici; c'est le sous-module de l'amont.
 - Aucun binaire commité: l'image disque macOS, les produits de compilation de QEMU et les chaînes d'outils restent dehors, et les quelques gros fichiers compilés vivent seulement dans les pièces jointes des Releases.
 - Un hôte, une carte, une compilation macOS. Les chiffres ont été mesurés sur cette machine, et la variation citée dans le texte est entre passes répétées dessus, pas entre machines.
-- Les scores Geekbench 6 et Geekbench 7 ne sont pas comparables; détails sur la page de détail du benchmark.
+- Les scores Geekbench 6 et Geekbench 7 ne sont pas comparables.
 
 ## Licence
 

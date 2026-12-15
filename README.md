@@ -12,7 +12,6 @@ Languages: **中文** · [English](README.en.md) · [日本語](README.ja.md) ·
 | --- | --- |
 | 构建与发布（安装、编译） | [中文](docs/build.md) · [EN](docs/build.en.md) · [日](docs/build.ja.md) · [한](docs/build.ko.md) · [德](docs/build.de.md) · [西](docs/build.es.md) · [法](docs/build.fr.md) |
 | 安装、启动与测试（跑分怎么跑） | [中文](docs/benchmarks-windows/method.md) · [EN](docs/benchmarks-windows/method.en.md) · [日](docs/benchmarks-windows/method.ja.md) · [한](docs/benchmarks-windows/method.ko.md) · [德](docs/benchmarks-windows/method.de.md) · [西](docs/benchmarks-windows/method.es.md) · [法](docs/benchmarks-windows/method.fr.md) |
-| 跑分明细 | [中文](docs/benchmarks-windows/results.md) · [EN](docs/benchmarks-windows/results.en.md) · [日](docs/benchmarks-windows/results.ja.md) · [한](docs/benchmarks-windows/results.ko.md) · [德](docs/benchmarks-windows/results.de.md) · [西](docs/benchmarks-windows/results.es.md) · [法](docs/benchmarks-windows/results.fr.md) |
 | 这台设备上的 Metal 4 | [中文](docs/metal4.md) · [EN](docs/metal4.en.md) · [日](docs/metal4.ja.md) · [한](docs/metal4.ko.md) · [德](docs/metal4.de.md) · [西](docs/metal4.es.md) · [法](docs/metal4.fr.md) |
 | 编译缓存 | [中文](docs/compile-cache.md) · [EN](docs/compile-cache.en.md) · [日](docs/compile-cache.ja.md) · [한](docs/compile-cache.ko.md) · [德](docs/compile-cache.de.md) · [西](docs/compile-cache.es.md) · [法](docs/compile-cache.fr.md) |
 | Metal 4 未实现清单 | [中文](docs/metal4-unimplemented.md) · [EN](docs/i18n/metal4-unimplemented.en.md) · [日](docs/i18n/metal4-unimplemented.ja.md) · [한](docs/i18n/metal4-unimplemented.ko.md) · [德](docs/i18n/metal4-unimplemented.de.md) · [西](docs/i18n/metal4-unimplemented.es.md) · [法](docs/i18n/metal4-unimplemented.fr.md) |
@@ -80,9 +79,9 @@ sudo cp build/reims-graphics.bundle/Contents/MacOS/reims-graphics \
 
 分数只跟同一次构建、同一套启动参数有关。`-cpu` 里那个型号名是给 macOS 看的，不是这台机的物理 CPU，改 `-smp` 分数就变，所以这里只写 vCPU 数。
 
-对外只报 Geekbench 7。Geekbench 6.5.0 是前一天跑的，宿主带着日常负载时 109,598，重启后 133,342，中间一行代码没改，差了 21.7%。那是宿主当时的状态，别人复现不出来，所以这两个数只留在 `results.md` 里存证，不用来让你信什么。
+对外只报 Geekbench 7。Geekbench 6.5.0 是前一天跑的，宿主带着日常负载时 109,598，重启后 133,342，中间一行代码没改，差了 21.7%。那是宿主当时的状态，别人复现不出来，所以这两个数只当当时的记录，不用来让你信什么。
 
-逐项分数、平台各字段的原值、跟苹果那一边的对照、哪些数据不能跨 Geekbench 版本比，都在 [docs/benchmarks-windows/results.md](docs/benchmarks-windows/results.md)。怎么装、怎么启、装完怎么用，包括宿主库和 QEMU 怎么编、客户机驱动装在哪、Geekbench 怎么准备、分数怎么取，看 [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md)。
+怎么装、怎么启、装完怎么用，包括宿主库和 QEMU 怎么编、客户机驱动装在哪、Geekbench 怎么准备、分数怎么取，看 [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md)。
 
 ## Metal 4 的开关在哪
 
@@ -271,7 +270,7 @@ cd ~/r/bb && BL_FILE=... Blender -b --python ... 2>&1 | tee run.log
 - `vendor/qemu` 不在本仓库，它是上游的 submodule。
 - 二进制不提交：macOS 磁盘镜像、QEMU 构建产物、工具链都不入库，编出来那几个大文件只放在 Release 附件里。
 - 一台宿主机、一块 GPU、一个 macOS 构建。数字都是这台机器上测的，文里说的波动是同机多次之间的，不是跨机器。
-- Geekbench 6 和 Geekbench 7 的分数不能比，细节在跑分明细页。
+- Geekbench 6 和 Geekbench 7 的分数不能比。
 
 ## 许可
 

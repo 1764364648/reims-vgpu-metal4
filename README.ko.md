@@ -12,7 +12,6 @@ Languages: [中文](README.md) · [English](README.en.md) · [日本語](README.
 | --- | --- |
 | 빌드와 배포(설치, 컴파일) | [中文](docs/build.md) · [EN](docs/build.en.md) · [日](docs/build.ja.md) · [한](docs/build.ko.md) · [德](docs/build.de.md) · [西](docs/build.es.md) · [法](docs/build.fr.md) |
 | 설치, 기동, 테스트(벤치 돌리는 법) | [中文](docs/benchmarks-windows/method.md) · [EN](docs/benchmarks-windows/method.en.md) · [日](docs/benchmarks-windows/method.ja.md) · [한](docs/benchmarks-windows/method.ko.md) · [德](docs/benchmarks-windows/method.de.md) · [西](docs/benchmarks-windows/method.es.md) · [法](docs/benchmarks-windows/method.fr.md) |
-| 벤치 상세 | [中文](docs/benchmarks-windows/results.md) · [EN](docs/benchmarks-windows/results.en.md) · [日](docs/benchmarks-windows/results.ja.md) · [한](docs/benchmarks-windows/results.ko.md) · [德](docs/benchmarks-windows/results.de.md) · [西](docs/benchmarks-windows/results.es.md) · [法](docs/benchmarks-windows/results.fr.md) |
 | 이 장치에서의 Metal 4 | [中文](docs/metal4.md) · [EN](docs/metal4.en.md) · [日](docs/metal4.ja.md) · [한](docs/metal4.ko.md) · [德](docs/metal4.de.md) · [西](docs/metal4.es.md) · [法](docs/metal4.fr.md) |
 | 컴파일 캐시 | [中文](docs/compile-cache.md) · [EN](docs/compile-cache.en.md) · [日](docs/compile-cache.ja.md) · [한](docs/compile-cache.ko.md) · [德](docs/compile-cache.de.md) · [西](docs/compile-cache.es.md) · [法](docs/compile-cache.fr.md) |
 | Metal 4 미구현 목록 | [中文](docs/metal4-unimplemented.md) · [EN](docs/i18n/metal4-unimplemented.en.md) · [日](docs/i18n/metal4-unimplemented.ja.md) · [한](docs/i18n/metal4-unimplemented.ko.md) · [德](docs/i18n/metal4-unimplemented.de.md) · [西](docs/i18n/metal4-unimplemented.es.md) · [法](docs/i18n/metal4-unimplemented.fr.md) |
@@ -80,9 +79,9 @@ sudo cp build/reims-graphics.bundle/Contents/MacOS/reims-graphics \
 
 점수는 같은 빌드에 같은 기동 인자를 쓸 때만 의미가 있다. `-cpu`의 모델명은 macOS에 보여 주는 것이지 이 머신의 물리 CPU가 아니다. `-smp`를 바꾸면 점수도 바뀌므로 여기에는 vCPU 수만 적는다.
 
-밖에 내놓는 건 Geekbench 7 하나. Geekbench 6.5.0은 전날 돌렸는데, 호스트가 일상 부하를 지고 있을 때 109,598, 재부팅 뒤 133,342. 그 사이 코드 변경은 한 줄도 없었고 차이가 21.7%다. 그건 그때 호스트 상태였고 남이 재현할 수 없다. 그래서 그 두 숫자는 `results.md`에 기록으로만 남기고, 믿으라는 식으로 내밀지 않는다.
+밖에 내놓는 건 Geekbench 7 하나. Geekbench 6.5.0은 전날 돌렸는데, 호스트가 일상 부하를 지고 있을 때 109,598, 재부팅 뒤 133,342. 그 사이 코드 변경은 한 줄도 없었고 차이가 21.7%다. 그건 그때 호스트 상태였고 남이 재현할 수 없다. 그래서 그 두 숫자는 그때의 기록으로만 남기고, 믿으라는 식으로 내밀지 않는다.
 
-항목별 점수, 플랫폼 각 필드의 원값, 애플 쪽과의 대조, 어떤 데이터를 Geekbench 버전을 넘어 비교하면 안 되는지는 [docs/benchmarks-windows/results.md](docs/benchmarks-windows/results.md). 설치하고 기동하고 쓴 뒤 쓰는 법, 즉 호스트 라이브러리와 QEMU 빌드, 게스트 드라이버 설치 위치, Geekbench 준비, 점수 뽑기는 [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md).
+설치하고 기동하고 쓴 뒤 쓰는 법, 즉 호스트 라이브러리와 QEMU 빌드, 게스트 드라이버 설치 위치, Geekbench 준비, 점수 뽑기는 [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md).
 
 ## Metal 4 스위치는 어디에 있나
 
@@ -270,7 +269,7 @@ cd ~/r/bb && BL_FILE=... Blender -b --python ... 2>&1 | tee run.log
 - `vendor/qemu`는 여기 없다. 업스트림 submodule이다.
 - 바이너리는 커밋하지 않는다. macOS 디스크 이미지, QEMU 빌드 산출물, 툴체인은 다 넣지 않는다. 빌드에서 나오는 큰 파일은 Release 첨부에만 둔다.
 - 호스트 한 대, GPU 한 장, macOS 빌드 하나. 숫자는 이 머신에서 잰 것이고 본문에 말한 변동은 같은 기계의 여러 회차 사이 것이지 기계를 넘은 것이 아니다.
-- Geekbench 6과 Geekbench 7 점수는 비교할 수 없다. 자세한 건 벤치 상세 페이지에.
+- Geekbench 6과 Geekbench 7 점수는 비교할 수 없다.
 
 ## 라이선스
 

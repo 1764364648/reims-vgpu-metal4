@@ -12,7 +12,6 @@ Every document exists in seven languages, Chinese, English, Japanese, Korean, Ge
 | --- | --- |
 | Build and publish (install, compile) | [中文](docs/build.md) · [EN](docs/build.en.md) · [日](docs/build.ja.md) · [한](docs/build.ko.md) · [德](docs/build.de.md) · [西](docs/build.es.md) · [法](docs/build.fr.md) |
 | Install, launch and test (how to run the benchmark) | [中文](docs/benchmarks-windows/method.md) · [EN](docs/benchmarks-windows/method.en.md) · [日](docs/benchmarks-windows/method.ja.md) · [한](docs/benchmarks-windows/method.ko.md) · [德](docs/benchmarks-windows/method.de.md) · [西](docs/benchmarks-windows/method.es.md) · [法](docs/benchmarks-windows/method.fr.md) |
-| Benchmark details | [中文](docs/benchmarks-windows/results.md) · [EN](docs/benchmarks-windows/results.en.md) · [日](docs/benchmarks-windows/results.ja.md) · [한](docs/benchmarks-windows/results.ko.md) · [德](docs/benchmarks-windows/results.de.md) · [西](docs/benchmarks-windows/results.es.md) · [法](docs/benchmarks-windows/results.fr.md) |
 | Metal 4 on this device | [中文](docs/metal4.md) · [EN](docs/metal4.en.md) · [日](docs/metal4.ja.md) · [한](docs/metal4.ko.md) · [德](docs/metal4.de.md) · [西](docs/metal4.es.md) · [法](docs/metal4.fr.md) |
 | Compile cache | [中文](docs/compile-cache.md) · [EN](docs/compile-cache.en.md) · [日](docs/compile-cache.ja.md) · [한](docs/compile-cache.ko.md) · [德](docs/compile-cache.de.md) · [西](docs/compile-cache.es.md) · [法](docs/compile-cache.fr.md) |
 | Metal 4 unimplemented list | [中文](docs/metal4-unimplemented.md) · [EN](docs/i18n/metal4-unimplemented.en.md) · [日](docs/i18n/metal4-unimplemented.ja.md) · [한](docs/i18n/metal4-unimplemented.ko.md) · [德](docs/i18n/metal4-unimplemented.de.md) · [西](docs/i18n/metal4-unimplemented.es.md) · [法](docs/i18n/metal4-unimplemented.fr.md) |
@@ -80,9 +79,9 @@ The environment is x86-64 macOS 26.7.3 (25G342), model `iMac20,1`, 6 vCPU, 8 GB 
 
 Scores depend only on the same build with the same launch parameters. The model name in `-cpu` is what macOS is shown, not this machine's physical CPU, and changing `-smp` changes the score, so only the vCPU count is written here.
 
-Only Geekbench 7 is reported publicly. Geekbench 6.5.0 ran the day before: 109,598 with the host under daily load, 133,342 after a reboot, with no code change in between, a 21.7% gap. That was the host's state at the time and nobody else can reproduce it, so those two numbers stay in `results.md` as a record and are not offered as something to believe.
+Only Geekbench 7 is reported publicly. Geekbench 6.5.0 ran the day before: 109,598 with the host under daily load, 133,342 after a reboot, with no code change in between, a 21.7% gap. That was the host's state at the time and nobody else can reproduce it, so those two numbers stay as a record of that moment and are not offered as something to believe.
 
-Item-by-item scores, the platform fields as recorded, the comparison with the Apple side, and which data must not be compared across Geekbench versions are in [docs/benchmarks-windows/results.md](docs/benchmarks-windows/results.md). How to install, how to launch and how to use it afterwards, including building the host library and QEMU, where the guest driver goes, preparing Geekbench and pulling the score out, is in [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md).
+How to install, how to launch and how to use it afterwards, including building the host library and QEMU, where the guest driver goes, preparing Geekbench and pulling the score out, is in [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md).
 
 ## Where the Metal 4 switch is
 
@@ -108,7 +107,7 @@ Measured on a macOS 26.7.3 guest, `make bundle` with 0 errors, artifact 2,363,33
 Another on-machine run on 2026-12-12, against the driver package actually installed, not a rebuild. Instance top-level build `TOP_SIZE: 4608`, `TOP_STATUS: 4`, `HIT_DISTANCE: 1.000`, hitting a triangle inside an instance through the TLAS. Creation on an owned buffer gives `NON_NIL`, and `HIT 1.000` after the build. Compacted size written back `COMPACTED_SIZE: 65536`. Heap creation `NON_NIL`, `HEAP_BUILD_STATUS: 4`. The previous README listed those four as not done; that came from the 12-08 source snapshot and the measurement voids it.
 
 The same day we fixed a false gap in a capability bit. `MTLDevice.supportsRaytracing` always answered NO, `rt_platform/answers.rs` had `Some(false)` hard-coded and `lane()` in `graphics/device_info.rs` forced it to false again, while structures could in fact be built and hit all along. The bit now follows whether `VK_KHR_acceleration_structure` is really enabled, and the guest probe reads `SUPPORTS_RAYTRACING: 0 → 1`. `supportsRaytracingFromRender` stays false; rays emitted from fragments have not been measured. Apps usually ask this bit first and take the raster path on a NO, so this mattered more than filling stubs.
- On 2026-12-12 the intersection function table was completed as well: the creation entry points on pipeline state, 1 compute plus all 5 render stages; the `RgfxIntersectionFunctionTable` class; the opaque triangle entry; bindings for the five render stages and the compute encoder. All implemented, and the on-machine probe reads `RESULT: PASS`; details and output are in section 8 of `docs/metal4-unimplemented.md`. Also fixed the empty `xxxFunctionHandleWithFunction:` stubs in the five render stages and the five `newVisibleFunctionTableFromXxxStageWithDescriptor:` stubs that forwarded to the device by mistake. Two things still do not work, both in the translation layer: custom intersectors for box and curve, and the slot where a render shader reads a visible table, `DrawInput { cause: Slot }`.
+On 2026-12-12 the intersection function table was completed as well: the creation entry points on pipeline state, 1 compute plus all 5 render stages; the `RgfxIntersectionFunctionTable` class; the opaque triangle entry; bindings for the five render stages and the compute encoder. All implemented, and the on-machine probe reads `RESULT: PASS`; details and output are in section 8 of `docs/metal4-unimplemented.md`. Also fixed the empty `xxxFunctionHandleWithFunction:` stubs in the five render stages and the five `newVisibleFunctionTableFromXxxStageWithDescriptor:` stubs that forwarded to the device by mistake. Two things still do not work, both in the translation layer: custom intersectors for box and curve, and the slot where a render shader reads a visible table, `DrawInput { cause: Slot }`.
 
 ## Ray tracing renders a frame: one finished proof (2026-12-15)
 
@@ -270,7 +269,7 @@ With all four, most problems are located in one pass.
 - `vendor/qemu` is not here; it is the upstream submodule.
 - No binaries are committed: the macOS disk image, QEMU build products and toolchains stay out, and the few large files that get built live only in Release attachments.
 - One host, one GPU, one macOS build. The numbers were measured on this machine, and the variation quoted in the text is between repeated runs on it, not across machines.
-- Geekbench 6 and Geekbench 7 scores are not comparable; details on the benchmark details page.
+- Geekbench 6 and Geekbench 7 scores are not comparable.
 
 ## Licence
 

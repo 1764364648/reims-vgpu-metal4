@@ -12,7 +12,6 @@ Languages: [中文](README.md) · [English](README.en.md) · **日本語** · [�
 | --- | --- |
 | ビルドと配布（導入、コンパイル） | [中文](docs/build.md) · [EN](docs/build.en.md) · [日](docs/build.ja.md) · [한](docs/build.ko.md) · [德](docs/build.de.md) · [西](docs/build.es.md) · [法](docs/build.fr.md) |
 | 導入、起動、テスト（ベンチの走らせ方） | [中文](docs/benchmarks-windows/method.md) · [EN](docs/benchmarks-windows/method.en.md) · [日](docs/benchmarks-windows/method.ja.md) · [한](docs/benchmarks-windows/method.ko.md) · [德](docs/benchmarks-windows/method.de.md) · [西](docs/benchmarks-windows/method.es.md) · [法](docs/benchmarks-windows/method.fr.md) |
-| ベンチの内訳 | [中文](docs/benchmarks-windows/results.md) · [EN](docs/benchmarks-windows/results.en.md) · [日](docs/benchmarks-windows/results.ja.md) · [한](docs/benchmarks-windows/results.ko.md) · [德](docs/benchmarks-windows/results.de.md) · [西](docs/benchmarks-windows/results.es.md) · [法](docs/benchmarks-windows/results.fr.md) |
 | このデバイス上の Metal 4 | [中文](docs/metal4.md) · [EN](docs/metal4.en.md) · [日](docs/metal4.ja.md) · [한](docs/metal4.ko.md) · [德](docs/metal4.de.md) · [西](docs/metal4.es.md) · [法](docs/metal4.fr.md) |
 | コンパイルキャッシュ | [中文](docs/compile-cache.md) · [EN](docs/compile-cache.en.md) · [日](docs/compile-cache.ja.md) · [한](docs/compile-cache.ko.md) · [德](docs/compile-cache.de.md) · [西](docs/compile-cache.es.md) · [法](docs/compile-cache.fr.md) |
 | Metal 4 の未実装リスト | [中文](docs/metal4-unimplemented.md) · [EN](docs/i18n/metal4-unimplemented.en.md) · [日](docs/i18n/metal4-unimplemented.ja.md) · [한](docs/i18n/metal4-unimplemented.ko.md) · [德](docs/i18n/metal4-unimplemented.de.md) · [西](docs/i18n/metal4-unimplemented.es.md) · [法](docs/i18n/metal4-unimplemented.fr.md) |
@@ -80,9 +79,9 @@ sudo cp build/reims-graphics.bundle/Contents/MacOS/reims-graphics \
 
 スコアは同じビルドと同じ起動パラメータにしか左右されない。`-cpu` の型名は macOS に見せるもので、このマシンの物理 CPU ではない。`-smp` を変えればスコアも変わるので、ここには vCPU の数だけ書く。
 
-外に出すのは Geekbench 7 だけ。Geekbench 6.5.0 は前日に走らせた。ホストが日常の負荷を抱えているとき 109,598、再起動後 133,342。間にコードの変更は一行も無く、21.7% の差。あれはその時のホストの状態で、他人には再現できない。だからその二つの数字は `results.md` に記録として残すだけで、信じてくれと差し出す数字にはしない。
+外に出すのは Geekbench 7 だけ。Geekbench 6.5.0 は前日に走らせた。ホストが日常の負荷を抱えているとき 109,598、再起動後 133,342。間にコードの変更は一行も無く、21.7% の差。あれはその時のホストの状態で、他人には再現できない。だからその二つの数字はその時点の記録として残すだけで、信じてくれと差し出す数字にはしない。
 
-項目ごとのスコア、プラットフォーム各項目の原値、Apple 側との比較、どのデータが Geekbench の版をまたいで比べられないかは [docs/benchmarks-windows/results.md](docs/benchmarks-windows/results.md)。入れ方、起動の仕方、入れたあとの使い方、つまりホスト側ライブラリと QEMU のビルド、ゲストドライバの置き場所、Geekbench の準備、スコアの取り出しは [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md)。
+入れ方、起動の仕方、入れたあとの使い方、つまりホスト側ライブラリと QEMU のビルド、ゲストドライバの置き場所、Geekbench の準備、スコアの取り出しは [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md)。
 
 ## Metal 4 のスイッチはどこにある
 
@@ -270,7 +269,7 @@ cd ~/r/bb && BL_FILE=... Blender -b --python ... 2>&1 | tee run.log
 - `vendor/qemu` はここに無い。上流の submodule だ。
 - バイナリはコミットしない。macOS のディスクイメージ、QEMU のビルド成果物、ツールチェーンはどれも入れない。ビルドで出る大きいファイルは Release の添付にだけ置く。
 - ホスト 1 台、GPU 1 枚、macOS ビルド 1 つ。数字はこのマシンで測ったもの。文中のばらつきは同じ機での複数回の間のもので、機をまたいだものではない。
-- Geekbench 6 と Geekbench 7 のスコアは比べられない。詳しくはベンチ内訳の頁に。
+- Geekbench 6 と Geekbench 7 のスコアは比べられない。
 
 ## ライセンス
 

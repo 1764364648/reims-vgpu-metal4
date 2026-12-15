@@ -5,7 +5,7 @@ C'est la preuve que **le tracé de rayons sur cette machine produit réellement 
 ## Quel logiciel a généré cette image
 
 - **Moteur de rendu** : Blender 4.2.23 LTS (build `d0cbe84903e8`, 2026-07-21), moteur de tracé de chemins **Cycles**.
-- **Périphérique** : dans l'invité, Cycles active exactement un périphérique de calcul, le GPU virtuel. Le terminal rapporte `DEVICES AMD Ryzen 5 9600X 6-Core Processor:CPU | AMD - GeForce RTX 5060 Ti:METAL` : le calcul passe par **Metal**, le GPU est déclaré `AMD - GeForce RTX 5060 Ti`, 7,7 Go de VRAM, `Metal Support: Metal 4`.
+- **Périphérique** : dans l'invité, Cycles active exactement un périphérique de calcul, le GPU virtuel. Le terminal rapporte `DEVICES AMD Ryzen 5 9600X 6-Core Processor:CPU | AMD - GeForce RTX 5060 Ti:METAL` : le calcul passe par **Metal**, le GPU est déclaré `AMD - GeForce RTX 5060 Ti`, 7,7 Go de VRAM, `Metal Support: Metal 4`. Deux morceaux de cette chaîne passent pour des fautes : le `AMD -` devant le nom du GPU est le préfixe de constructeur rapporté par le pilote, partie du nom, et il ne peut pas être retiré ; le `AMD Ryzen 5 9600X` côté CPU est la chaîne de modèle du processeur de l'hôte qui s'est glissée dans la liste des périphériques. Dans les informations système de l'invité s'affiche un nom de modèle Intel, car seul le nom Intel que `-cpu` donne à macOS est accepté ; aucun autre ne convient.
 - **Scène** : l'intérieur **Barbershop** de Bitterli, `barbershop_interior.blend`, 287 574 804 octets. C'est la scène lourde classique dont la communauté du rendu se sert pour mettre à l'épreuve les moteurs de tracé de chemins : 1819 objets, 559 267 triangles.
 - **Réglages** : 2K (2560×1440), 128 spp, Cycles GPU, `max_bounces=12`, débruitage activé, sortie PNG.
 
@@ -82,6 +82,6 @@ La plus grande scène d'intérieur du serveur de démos de Blender, `loft.blend`
 
 ## Portée (à lire en même temps)
 
-**Tous les résultats ci-dessus ont été vérifiés sur une seule configuration** : invité macOS x86-64 sous QEMU + reims-vgpu (macOS 26.7.3 / 25G342), GPU virtuel déclaré `AMD - GeForce RTX 5060 Ti`, 7,7 Go de VRAM, Metal 4, 6 vCPU (AMD Ryzen 5 9600X) et 8 Go de RAM dans l'invité, hôte Windows 11 + WHPX.
+**Tous les résultats ci-dessus ont été vérifiés sur une seule configuration** : invité macOS x86-64 sous QEMU + reims-vgpu (macOS 26.7.3 / 25G342), GPU virtuel déclaré `AMD - GeForce RTX 5060 Ti`, 7,7 Go de VRAM, Metal 4, 6 vCPU (CPU de l'hôte : AMD Ryzen 5 9600X) et 8 Go de RAM dans l'invité, hôte Windows 11 + WHPX.
 
 Aucune garantie que d'autres machines, d'autres GPU, d'autres versions de pilote ou d'autres scènes fonctionnent pareil ; avec moins de VRAM ou de RAM, la mémoire vidéo manquera très probablement et cela se figera juste après la construction du BVH, comme `loft` ci-dessus. Pour reproduire, amenez d'abord la VM et le pilote dans le même état que décrit dans `docs/benchmarks-windows/method.md`.

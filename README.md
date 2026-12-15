@@ -70,6 +70,8 @@ sudo cp build/reims-graphics.bundle/Contents/MacOS/reims-graphics \
 
 环境是 x86-64 macOS 26.7.3（25G342），机型 `iMac20,1`，6 个 vCPU，8GB 内存，客户机里 GPU 报成 `AMD - GeForce RTX 5060 Ti`，`Metal Support: Metal 4`，宿主 Windows 11 + WHPX。测的是 Geekbench 7 的 Metal 计算：
 
+这两个名字容易被看岔，先说明白：系统信息里 CPU 那行显示的是 Intel 型号名，这是 `-cpu` 交给 macOS、让它认这台机的 Intel 名，换成别的型号 macOS 就不认，所以这里只能是 Intel，改不了；显卡名字前面那个 `AMD -` 是驱动报上来的厂商前缀，属于设备名的一部分，不能去掉。
+
 | 轮次 | 分数 |
 | --- | --- |
 | 基线，本构建 | 113,939 |

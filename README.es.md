@@ -70,6 +70,8 @@ Si no se instala, no empieces describiendo el síntoma, saca los logs primero. E
 
 El entorno es x86-64 macOS 26.7.3 (25G342), modelo `iMac20,1`, 6 vCPU, 8 GB de RAM, la GPU del invitado reporta `AMD - GeForce RTX 5060 Ti` y `Metal Support: Metal 4`, host Windows 11 + WHPX. La prueba es Geekbench 7 Metal compute:
 
+Dos nombres de aquí parecen un error y no lo son: la fila de CPU muestra un nombre de modelo Intel, el que `-cpu` entrega a macOS para que acepte esta máquina, y no vale otro; el `AMD -` delante del nombre de la GPU es el prefijo de fabricante que informa el driver, parte del nombre del dispositivo, y no se puede quitar.
+
 | Pasada | Puntos |
 | --- | --- |
 | base, este build | 113,939 |

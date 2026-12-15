@@ -5,7 +5,7 @@
 ## この画像を生成したソフトウェア
 
 - **レンダラー**：Blender 4.2.23 LTS（build `d0cbe84903e8`、2026-07-21）、**Cycles** パストレーサー。
-- **デバイス**：ゲストの Cycles が有効化する計算デバイスは 1 つだけ、仮想 GPU です。端末の報告は `DEVICES AMD Ryzen 5 9600X 6-Core Processor:CPU | AMD - GeForce RTX 5060 Ti:METAL`。計算は **Metal**、GPU 名は `AMD - GeForce RTX 5060 Ti`、VRAM 7.7 GB、`Metal Support: Metal 4`。
+- **デバイス**：ゲストの Cycles が有効化する計算デバイスは 1 つだけ、仮想 GPU です。端末の報告は `DEVICES AMD Ryzen 5 9600X 6-Core Processor:CPU | AMD - GeForce RTX 5060 Ti:METAL`。計算は **Metal**、GPU 名は `AMD - GeForce RTX 5060 Ti`、VRAM 7.7 GB、`Metal Support: Metal 4`。この文字列のうち二つは書き間違いと取られやすい。GPU 名の前の `AMD -` はドライバが報告するベンダー接頭辞で、名前の一部なので外せない。CPU 側の `AMD Ryzen 5 9600X` はホスト機のプロセッサ型名がデバイス一覧に持ち込まれたもの。ゲストのシステム情報に出るのは Intel の型名で、`-cpu` が macOS に認めさせる Intel 名しか通らず、他の型名にはできない。
 - **シーン**：Bitterli の **Barbershop**（理髪店の室内）、`barbershop_interior.blend`、287,574,804 バイト。レンダリング界でパストレーサーの負荷試験に使われる定番の重いシーンで、1819 オブジェクト、559,267 三角形。
 - **設定**：2K（2560×1440）、128 spp、Cycles GPU、`max_bounces=12`、デノイズ有効、PNG 出力。
 
@@ -82,6 +82,6 @@ Blender 公式デモサーバーで最大の室内シーン `loft.blend`（561,1
 
 ## 適用範囲（必ず併せて読む）
 
-**上記の結果はすべて 1 つの構成でのみ検証済み**：QEMU + reims-vgpu の x86-64 macOS ゲスト（macOS 26.7.3 / 25G342）、仮想 GPU は `AMD - GeForce RTX 5060 Ti`、VRAM 7.7 GB、Metal 4、ゲストは 6 vCPU（AMD Ryzen 5 9600X）・8 GB メモリ、ホストは Windows 11 + WHPX。
+**上記の結果はすべて 1 つの構成でのみ検証済み**：QEMU + reims-vgpu の x86-64 macOS ゲスト（macOS 26.7.3 / 25G342）、仮想 GPU は `AMD - GeForce RTX 5060 Ti`、VRAM 7.7 GB、Metal 4、ゲストは 6 vCPU（ホスト CPU：AMD Ryzen 5 9600X）・8 GB メモリ、ホストは Windows 11 + WHPX。
 
 他のマシン、他の GPU、他のドライバ版、他のシーンで同じように動くことは保証しません。VRAM やメモリが少なければ、上の `loft` と同様に VRAM が足りず BVH 構築直後に止まる可能性が高いです。再現する場合はまず `docs/benchmarks-windows/method.md` の手順で VM とドライバを同じ状態にしてください。

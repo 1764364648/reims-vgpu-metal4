@@ -70,6 +70,8 @@ sudo cp build/reims-graphics.bundle/Contents/MacOS/reims-graphics \
 
 환경은 x86-64 macOS 26.7.3(25G342), 모델 `iMac20,1`, 6 vCPU, 8GB 메모리, 게스트 GPU는 `AMD - GeForce RTX 5060 Ti`, `Metal Support: Metal 4`, 호스트는 Windows 11 + WHPX. 측정은 Geekbench 7 Metal 연산.
 
+여기 이름 두 개는 헷갈리기 쉬우니 먼저 밝혀 둔다. CPU 줄에 나오는 것은 Intel 모델명이고, `-cpu`가 macOS에 이 기기를 인정받으려고 넘기는 Intel 이름이라 다른 모델명으로는 안 되고 바꿀 수도 없다. GPU 이름 앞의 `AMD -`는 드라이버가 보고하는 벤더 접두사이며 장치 이름의 일부라 뺄 수 없다.
+
 | 회차 | 점수 |
 | --- | --- |
 | 기준, 이 빌드 | 113,939 |

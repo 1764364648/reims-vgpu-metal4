@@ -5,7 +5,7 @@ Esta es la evidencia de que **el raytracing en esta máquina produce realmente u
 ## Qué software generó esta imagen
 
 - **Renderizador**: Blender 4.2.23 LTS (build `d0cbe84903e8`, 2026-07-21), trazador de rutas **Cycles**.
-- **Dispositivo**: dentro del invitado Cycles habilita exactamente un dispositivo de cómputo, la GPU virtual. La terminal informa `DEVICES AMD Ryzen 5 9600X 6-Core Processor:CPU | AMD - GeForce RTX 5060 Ti:METAL`: el cómputo va por **Metal**, la GPU se reporta como `AMD - GeForce RTX 5060 Ti`, 7,7 GB de VRAM, `Metal Support: Metal 4`.
+- **Dispositivo**: dentro del invitado Cycles habilita exactamente un dispositivo de cómputo, la GPU virtual. La terminal informa `DEVICES AMD Ryzen 5 9600X 6-Core Processor:CPU | AMD - GeForce RTX 5060 Ti:METAL`: el cómputo va por **Metal**, la GPU se reporta como `AMD - GeForce RTX 5060 Ti`, 7,7 GB de VRAM, `Metal Support: Metal 4`. Dos partes de esa cadena parecen erratas: el `AMD -` delante del nombre de la GPU es el prefijo de fabricante que informa el driver, parte del nombre, y no se puede quitar; el `AMD Ryzen 5 9600X` del lado de la CPU es la cadena de modelo del procesador del host que se coló en la lista de dispositivos. En la información del sistema del invitado aparece un nombre de modelo Intel, porque solo el nombre Intel que `-cpu` da a macOS se acepta; otro no vale.
 - **Escena**: el interior **Barbershop** de Bitterli, `barbershop_interior.blend`, 287.574.804 bytes. Es la escena pesada clásica con la que la comunidad de renderizado somete a prueba los trazadores de rutas: 1819 objetos, 559.267 triángulos.
 - **Ajustes**: 2K (2560×1440), 128 spp, Cycles GPU, `max_bounces=12`, reducción de ruido activada, salida PNG.
 
@@ -82,6 +82,6 @@ La escena de interior más grande del servidor de demos de Blender, `loft.blend`
 
 ## Alcance (léase junto con lo anterior)
 
-**Todos los resultados anteriores se verificaron en una sola configuración**: invitado macOS x86-64 con QEMU + reims-vgpu (macOS 26.7.3 / 25G342), GPU virtual reportada como `AMD - GeForce RTX 5060 Ti`, 7,7 GB de VRAM, Metal 4, 6 vCPU (AMD Ryzen 5 9600X) y 8 GB de RAM en el invitado, host Windows 11 + WHPX.
+**Todos los resultados anteriores se verificaron en una sola configuración**: invitado macOS x86-64 con QEMU + reims-vgpu (macOS 26.7.3 / 25G342), GPU virtual reportada como `AMD - GeForce RTX 5060 Ti`, 7,7 GB de VRAM, Metal 4, 6 vCPU (CPU del host: AMD Ryzen 5 9600X) y 8 GB de RAM en el invitado, host Windows 11 + WHPX.
 
 No se garantiza que otras máquinas, otras GPU, otras versiones de driver u otras escenas funcionen igual; con menos VRAM o menos RAM lo más probable es que se quede sin VRAM y se cuelgue justo después de construir el BVH, como `loft` arriba. Para reproducir, primero deje la VM y el driver en el mismo estado que describe `docs/benchmarks-windows/method.md`.

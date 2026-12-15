@@ -5,7 +5,7 @@
 ## 이 이미지를 생성한 소프트웨어
 
 - **렌더러**: Blender 4.2.23 LTS (build `d0cbe84903e8`, 2026-07-21), **Cycles** 경로 추적 엔진.
-- **장치**: 게스트에서 Cycles가 활성화하는 계산 장치는 하나뿐이며 그것이 가상 GPU입니다. 터미널 보고는 `DEVICES AMD Ryzen 5 9600X 6-Core Processor:CPU | AMD - GeForce RTX 5060 Ti:METAL` . 계산은 **Metal**로, GPU 이름은 `AMD - GeForce RTX 5060 Ti`, VRAM 7.7 GB, `Metal Support: Metal 4`.
+- **장치**: 게스트에서 Cycles가 활성화하는 계산 장치는 하나뿐이며 그것이 가상 GPU입니다. 터미널 보고는 `DEVICES AMD Ryzen 5 9600X 6-Core Processor:CPU | AMD - GeForce RTX 5060 Ti:METAL` . 계산은 **Metal**로, GPU 이름은 `AMD - GeForce RTX 5060 Ti`, VRAM 7.7 GB, `Metal Support: Metal 4`. 이 문자열에서 두 군데는 오타로 보이기 쉽다. GPU 이름 앞의 `AMD -`는 드라이버가 보고하는 벤더 접두사로 이름의 일부라 뺄 수 없다. CPU 쪽의 `AMD Ryzen 5 9600X`는 호스트 머신의 프로세서 모델 문자열이 장치 목록에 들어온 것이다. 게스트 시스템 정보에 나오는 것은 Intel 모델명이고, `-cpu`가 macOS에 넘기는 Intel 이름만 통하며 다른 모델명은 안 된다.
 - **장면**: Bitterli의 **Barbershop**(이발소 실내), `barbershop_interior.blend`, 287,574,804 바이트. 렌더링 업계에서 경로 추적기를 압박 테스트할 때 쓰는 대표적인 무거운 장면으로, 1819개 오브젝트, 559,267개 삼각형입니다.
 - **설정**: 2K(2560×1440), 128 spp, Cycles GPU, `max_bounces=12`, 디노이즈 켜짐, PNG 출력.
 
@@ -82,6 +82,6 @@ Blender 공식 데모 서버에서 가장 큰 실내 장면인 `loft.blend`(561,
 
 ## 적용 범위 (반드시 함께 읽기)
 
-**위 결과는 모두 하나의 구성에서만 검증했습니다**: QEMU + reims-vgpu의 x86-64 macOS 게스트(macOS 26.7.3 / 25G342), 가상 GPU는 `AMD - GeForce RTX 5060 Ti`, VRAM 7.7 GB, Metal 4, 게스트는 6 vCPU(AMD Ryzen 5 9600X)와 8 GB 메모리, 호스트는 Windows 11 + WHPX.
+**위 결과는 모두 하나의 구성에서만 검증했습니다**: QEMU + reims-vgpu의 x86-64 macOS 게스트(macOS 26.7.3 / 25G342), 가상 GPU는 `AMD - GeForce RTX 5060 Ti`, VRAM 7.7 GB, Metal 4, 게스트는 6 vCPU(host CPU: AMD Ryzen 5 9600X)와 8 GB 메모리, 호스트는 Windows 11 + WHPX.
 
 다른 머신, 다른 GPU, 다른 드라이버 버전, 다른 장면에서 똑같이 동작한다고 보장하지 않습니다. VRAM이나 메모리가 적으면 위 `loft`처럼 VRAM이 부족해 BVH 구성 직후 멈출 가능성이 큽니다. 재현하려면 먼저 `docs/benchmarks-windows/method.md`대로 VM과 드라이버를 같은 상태로 맞추십시오.

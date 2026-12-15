@@ -5,7 +5,7 @@
 ## 这张图是什么软件生成的
 
 - **渲染器**：Blender 4.2.23 LTS（build `d0cbe84903e8`，2026-07-21），**Cycles** 路径追踪引擎。
-- **设备**：客户机内 Cycles 只启用一个计算设备，就是虚拟 GPU：终端回报 `DEVICES AMD Ryzen 5 9600X 6-Core Processor:CPU | AMD - GeForce RTX 5060 Ti:METAL`，即计算走 **Metal**、GPU 名报成 `AMD - GeForce RTX 5060 Ti`、显存 7.7 GB、`Metal Support: Metal 4`。
+- **设备**：客户机内 Cycles 只启用一个计算设备，就是虚拟 GPU：终端回报 `DEVICES AMD Ryzen 5 9600X 6-Core Processor:CPU | AMD - GeForce RTX 5060 Ti:METAL`，即计算走 **Metal**、GPU 名报成 `AMD - GeForce RTX 5060 Ti`、显存 7.7 GB、`Metal Support: Metal 4`。这串设备名里有两处容易被当成写错：GPU 名字前面的 `AMD -` 是驱动上报的厂商前缀，属于名字本身，不能去掉；CPU 那栏的 `AMD Ryzen 5 9600X` 是宿主机的处理器型号串被带进了设备列表。客户机系统信息里显示的 CPU 型号是 Intel 名，`-cpu` 给 macOS 认机器的也只能是 Intel 名，换成别的型号 macOS 不认，也改不了。
 - **场景**：Bitterli 的 **Barbershop（理发店室内）**，`barbershop_interior.blend`，287,574,804 字节。这是渲染圈里压测路径追踪器的经典重场景：1819 个物体、559,267 个三角面。
 - **参数**：2K（2560×1440）、128 spp、Cycles GPU、`max_bounces=12`、开降噪、PNG 输出。
 
@@ -82,6 +82,6 @@ OUT_SIZE 4597878
 
 ## 适用范围（必须一起读）
 
-**以上全部结果只在这一套配置上验证过**：QEMU + reims-vgpu 的 x86-64 macOS 客户机（macOS 26.7.3 / 25G342），虚拟 GPU 报 `AMD - GeForce RTX 5060 Ti`、7.7 GB 显存、Metal 4，客户机 6 vCPU（AMD Ryzen 5 9600X）、8 GB 内存，宿主 Windows 11 + WHPX。
+**以上全部结果只在这一套配置上验证过**：QEMU + reims-vgpu 的 x86-64 macOS 客户机（macOS 26.7.3 / 25G342），虚拟 GPU 报 `AMD - GeForce RTX 5060 Ti`、7.7 GB 显存、Metal 4，客户机 6 vCPU（宿主 CPU：AMD Ryzen 5 9600X）、8 GB 内存，宿主 Windows 11 + WHPX。
 
 不保证其他机器、其他显卡、其他驱动版本、其他场景同样能跑通；显存更小或内存更少时，很可能就是上面 `loft` 那样因为显存不够、卡死在 BVH 构建之后。想复现请先按 `docs/benchmarks-windows/method.md` 把虚拟机与驱动装成同一状态。

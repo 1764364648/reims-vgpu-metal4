@@ -5,7 +5,7 @@ This is evidence that **ray tracing on this machine actually produces an image**
 ## What software generated this image
 
 - **Renderer**: Blender 4.2.23 LTS (build `d0cbe84903e8`, 2026-07-21), **Cycles** path tracer.
-- **Device**: inside the guest Cycles enables exactly one compute device, the virtual GPU. The terminal reports `DEVICES AMD Ryzen 5 9600X 6-Core Processor:CPU | AMD - GeForce RTX 5060 Ti:METAL`; compute goes through **Metal**, the GPU is reported as `AMD - GeForce RTX 5060 Ti`, 7.7 GB VRAM, `Metal Support: Metal 4`.
+- **Device**: inside the guest Cycles enables exactly one compute device, the virtual GPU. The terminal reports `DEVICES AMD Ryzen 5 9600X 6-Core Processor:CPU | AMD - GeForce RTX 5060 Ti:METAL`; compute goes through **Metal**, the GPU is reported as `AMD - GeForce RTX 5060 Ti`, 7.7 GB VRAM, `Metal Support: Metal 4`. Two parts of that string are easy to read as typos: the `AMD -` before the GPU name is the vendor prefix the driver reports, part of the name, and it cannot be dropped; the `AMD Ryzen 5 9600X` on the CPU side is the host processor model string that got carried into the device list. What the guest system information shows is an Intel model name, because the Intel name `-cpu` gives macOS is the only one it accepts; another model name will not do.
 - **Scene**: Bitterli's **Barbershop** interior, `barbershop_interior.blend`, 287,574,804 bytes. It is the classic heavy scene the rendering community uses to stress-test path tracers: 1819 objects, 559,267 triangles.
 - **Settings**: 2K (2560×1440), 128 spp, Cycles GPU, `max_bounces=12`, denoising on, PNG output.
 
@@ -82,6 +82,6 @@ The largest interior scene on Blender's demo server, `loft.blend` (561,122,088 b
 
 ## Scope, read this too
 
-**Every result above was verified on exactly one configuration**: a QEMU + reims-vgpu x86-64 macOS guest (macOS 26.7.3 / 25G342), the virtual GPU reporting `AMD - GeForce RTX 5060 Ti`, 7.7 GB VRAM, Metal 4, with 6 vCPUs (AMD Ryzen 5 9600X) and 8 GB RAM in the guest, host Windows 11 + WHPX.
+**Every result above was verified on exactly one configuration**: a QEMU + reims-vgpu x86-64 macOS guest (macOS 26.7.3 / 25G342), the virtual GPU reporting `AMD - GeForce RTX 5060 Ti`, 7.7 GB VRAM, Metal 4, with 6 vCPUs (host CPU: AMD Ryzen 5 9600X) and 8 GB RAM in the guest, host Windows 11 + WHPX.
 
 No guarantee that other machines, other GPUs, other driver versions or other scenes will work the same way; with less VRAM or less RAM it will very likely run out of VRAM and hang right after BVH construction, exactly like `loft` above. To reproduce, first bring the VM and driver into the same state described in `docs/benchmarks-windows/method.md`.

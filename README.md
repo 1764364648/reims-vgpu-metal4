@@ -274,4 +274,4 @@ cd ~/r/bb && BL_FILE=... Blender -b --python ... 2>&1 | tee run.log
 
 ## 许可
 
-`overlay/` 下的文件是上游的成果，按项目自己的条款再分发：GPL-2.0-or-later 或 LGPL-3.0-or-later，接收方选，版权归作者。具体看上游的 `LICENSE` 和 `LICENSES/`。本仓库写的文档和脚本按同样的条款给。Metal 和 macOS 是 Apple Inc. 的商标，本仓库跟 Apple Inc. 和 reims-vgpu 的作者都没有关系，也没得到他们的背书。
+`overlay/` 下的文件是上游的成果，按项目自己的条款再分发：GPL-2.0-or-later 或 LGPL-3.0-or-later，接收方选，版权归作者。本仓库的 [LICENSE](LICENSE) 写明用哪几条、[NOTICE](NOTICE) 写明上游是谁、哪些文件是上游的、对应源码在哪，条款全文在 [LICENSES/](LICENSES)。本仓库写的文档和脚本按同样的条款给。Metal 和 macOS 是 Apple Inc. 的商标，本仓库跟 Apple Inc. 和 reims-vgpu 的作者都没有关系，也没得到他们的背书。

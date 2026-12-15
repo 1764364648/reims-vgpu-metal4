@@ -1,0 +1,24 @@
+# NOTICE
+
+本项目是在上游 reims-vgpu 上做的改动，上游地址 https://github.com/steelbrain/reims-vgpu ，由 steelbrain 维护。
+
+## 哪些是上游的，哪些是我们写的
+
+- `overlay/` 里的 93 个文件，一部分是 2026-12-08 从上游取进来的，一部分是在上游基础上改的。这些文件整份替换到上游检出的对应路径就能用，不是 patch。
+- `docs/`、`scripts/`、各份 README、本文件，是我们自己写的。
+- 上游版权归上游作者。我们不宣称上游代码的版权，只对自己改过的那部分和文档、脚本负责。
+
+## 条款
+
+GPL-2.0-or-later 或 LGPL-3.0-or-later，接收方二选一。这个选择跟上游 `LICENSE` 里给的一致，全文见 `LICENSES/`。
+
+## 二进制和对应源码
+
+- `reims-graphics.bundle.zip` 和 Releases 里的归档，是把 `overlay/` 盖到上游源码上编出来的。上游只对源码负责，不管这几个产物。
+- 对应的完整源码是 `reims-vgpu-source-snapshot-20261208.zip`，1,973 个文件，2026-12-08 凌晨解包的那份树。要复现这几个二进制，解包它，把 `overlay/` 盖上去，按 `docs/build.md` 编。
+
+## 不在本仓库条款范围内的东西
+
+- QEMU：仓库里没有 QEMU 源码。`scripts/build-qemu.sh` 从它自己的检出编译，QEMU 保留自己的许可，README 的边界一节也写了 `vendor/qemu` 不在本仓库。
+- 构建时从 crates.io 和 metal2vulkan 取的依赖：各自保留自己的许可。
+- Metal 和 macOS 是 Apple Inc. 的商标。本项目跟 Apple Inc.、跟 reims-vgpu 的作者都没有关系，也没得到他们的背书。

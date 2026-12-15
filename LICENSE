@@ -1,0 +1,23 @@
+This repository is a derivative work of reims-vgpu, https://github.com/steelbrain/reims-vgpu.
+
+Every file here is offered under either of these licenses, at your option:
+
+- the GNU General Public License, version 2, or (at your option) any later
+  version: LICENSES/GPL-2.0-or-later.txt;
+
+- the GNU Lesser General Public License, version 3, or (at your option) any
+  later version: LICENSES/LGPL-3.0-or-later.txt. The LGPL's version 3 is a set
+  of additional permissions on top of the GNU General Public License, version
+  3, whose text is LICENSES/GPL-3.0-or-later.txt.
+
+As an SPDX license expression: GPL-2.0-or-later OR LGPL-3.0-or-later.
+
+It is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+A PARTICULAR PURPOSE. See the licenses for details.
+
+The binaries in this repository, reims-graphics.bundle.zip and the archives attached to Releases, are builds of the sources in overlay/ applied on top of upstream reims-vgpu. The complete corresponding source for them is reims-vgpu-source-snapshot-20261208.zip, in this repository.
+
+QEMU is not part of this repository: scripts/build-qemu.sh builds it from its own checkout, which keeps QEMU's licenses. Dependencies taken from crates.io and from metal2vulkan are not part of this repository either, and each keeps its own license.
+
+Who wrote what, and where the sources are, is in NOTICE.

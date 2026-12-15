@@ -273,4 +273,4 @@ cd ~/r/bb && BL_FILE=... Blender -b --python ... 2>&1 | tee run.log
 
 ## 라이선스
 
-`overlay/` 아래 파일은 업스트림 성과이고 프로젝트 자체 조건으로 재배포한다. GPL-2.0-or-later나 LGPL-3.0-or-later, 받는 쪽이 고른다. 저작권은 저자에게 있다. 업스트림의 `LICENSE`와 `LICENSES/`를 보라. 이 저장소가 쓴 문서와 스크립트도 같은 조건으로 제공한다. Metal과 macOS는 Apple Inc.의 상표다. 이 저장소는 Apple Inc.와도 reims-vgpu 저자와도 관계가 없고 그들의 보증도 받지 않았다.
+`overlay/` 아래 파일은 업스트림 성과이고 프로젝트 자체 조건으로 재배포한다. GPL-2.0-or-later나 LGPL-3.0-or-later, 받는 쪽이 고른다. 저작권은 저자에게 있다. 이 저장소의 [LICENSE](LICENSE)에 어떤 조건인지, [NOTICE](NOTICE)에 업스트림이 어디인지, 어떤 파일이 업스트림 성과인지, 대응 소스가 어디 있는지 적혀 있다. 전문은 [LICENSES/](LICENSES)에 있다. 이 저장소가 쓴 문서와 스크립트도 같은 조건으로 제공한다. Metal과 macOS는 Apple Inc.의 상표다. 이 저장소는 Apple Inc.와도 reims-vgpu 저자와도 관계가 없고 그들의 보증도 받지 않았다.

@@ -273,4 +273,4 @@ With all four, most problems are located in one pass.
 
 ## Licence
 
-The files under `overlay/` are upstream work, redistributed under the project's own terms: GPL-2.0-or-later or LGPL-3.0-or-later, the recipient chooses, copyright with the authors. See upstream's `LICENSE` and `LICENSES/`. The documents and scripts written here are provided under the same terms. Metal and macOS are trademarks of Apple Inc.; this repository has no connection with Apple Inc. or with the authors of reims-vgpu, and is not endorsed by them.
+The files under `overlay/` are upstream work, redistributed under the project's own terms: GPL-2.0-or-later or LGPL-3.0-or-later, the recipient chooses, copyright with the authors. This repository's [LICENSE](LICENSE) says which terms apply; [NOTICE](NOTICE) says who upstream is, which files are upstream work and where the corresponding source is; the full texts are in [LICENSES/](LICENSES). The documents and scripts written here are provided under the same terms. Metal and macOS are trademarks of Apple Inc.; this repository has no connection with Apple Inc. or with the authors of reims-vgpu, and is not endorsed by them.

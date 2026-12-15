@@ -273,4 +273,4 @@ cd ~/r/bb && BL_FILE=... Blender -b --python ... 2>&1 | tee run.log
 
 ## ライセンス
 
-`overlay/` の下のファイルは上流の成果で、プロジェクト自身の条件で再配布する。GPL-2.0-or-later か LGPL-3.0-or-later、受け取る側が選ぶ。著作権は作者にある。上流の `LICENSE` と `LICENSES/` を見てほしい。このリポジトリが書いた文書とスクリプトも同じ条件で提供する。Metal と macOS は Apple Inc. の商標。このリポジトリは Apple Inc. とも reims-vgpu の作者とも関係がなく、推奨も受けていない。
+`overlay/` の下のファイルは上流の成果で、プロジェクト自身の条件で再配布する。GPL-2.0-or-later か LGPL-3.0-or-later、受け取る側が選ぶ。著作権は作者にある。このリポジトリの [LICENSE](LICENSE) にどの条件か、[NOTICE](NOTICE) に上流はどこか、どのファイルが上流の成果か、対応ソースはどこかが書いてある。全文は [LICENSES/](LICENSES) にある。このリポジトリが書いた文書とスクリプトも同じ条件で提供する。Metal と macOS は Apple Inc. の商標。このリポジトリは Apple Inc. とも reims-vgpu の作者とも関係がなく、推奨も受けていない。

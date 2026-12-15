@@ -70,3 +70,11 @@ git apply -p1 patches/compile-cache.patch
 ```
 
 补完 `cargo xtask dist` 重编，再替换 exe 与 `reims-vgpu-compile.exe`。
+
+## 语义版本：翻译器一变，旧产物必须全作废
+
+`stages/` 是内容寻址，但寻址的 key 里装着 `metal2vulkan::cache::SEMANTICS_VERSION`（本次 2457）。它表示“翻译器输出的语义版本”，只认手工 bump，不认二进制。改了翻译器产出（ABI 元素大小、sampler 槽位、纹理声明、阶段填充顺序都算）却不升这个数，新构建会把旧构建写下的 lowering 和 pipeline 当命中的记录复用：两边的类型布局对不上，浮点值会被读成整数索引。
+
+实测症状是整帧静默变黑，日志里 `Shadow buffer full (1036831949 / 2048)`——1036831949 是 `0x3DCCCCCD`，正是 `0.1f` 的比特位，阴影页索引被灌进了浮点垃圾。
+
+规矩：只要动翻译器输出，先 bump `SEMANTICS_VERSION`，再编译。store 打开时看到版本比自己记的新，会把两代 generation 整批退役，不需要手工删目录。

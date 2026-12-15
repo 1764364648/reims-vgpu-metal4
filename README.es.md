@@ -2,6 +2,8 @@ Languages: [中文](README.md) · [English](README.en.md) · [日本語](README.
 
 # reims-vgpu: Metal en Windows, y qué archivos tocamos
 
+> **No es el repositorio oficial.** Es un trabajo de terceros sobre el upstream, sin pertenencia, colaboración ni respaldo por parte de steelbrain, su autor. El upstream está en [steelbrain/reims-vgpu](https://github.com/steelbrain/reims-vgpu).
+
 [reims-vgpu](https://github.com/steelbrain/reims-vgpu) es una GPU virtual. Toma el driver Vulkan de la tarjeta del host y un driver de macOS propio, y da a macOS x86-64 dentro de QEMU gráficos acelerados por hardware.
 
 Este repositorio no guarda el código fuente completo del upstream. Guarda cinco cosas, y cada una se puede comprobar por cuenta propia: los archivos que cambiamos; los puntos que esos cambios dieron en esta máquina Windows; los scripts de host con los que se maneja esta máquina virtual; los binarios, entregados por Releases y nunca metidos en git; y un fotograma de trazado de rayos ya renderizado, 2K de Blender Cycles, con el comando, la salida de terminal, capturas de pantalla y el hash, en [docs/proof/raytracing-barbershop](docs/proof/raytracing-barbershop/README.md).

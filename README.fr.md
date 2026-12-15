@@ -2,6 +2,8 @@ Languages: [中文](README.md) · [English](README.en.md) · [日本語](README.
 
 # reims-vgpu: faire tourner Metal sous Windows, et quels fichiers nous avons modifiés
 
+> **Ce n'est pas le dépôt officiel.** Il s'agit d'un travail tiers par-dessus l'amont, sans appartenance, collaboration ni approbation de la part de steelbrain, son auteur. L'amont lui-même est [steelbrain/reims-vgpu](https://github.com/steelbrain/reims-vgpu).
+
 [reims-vgpu](https://github.com/steelbrain/reims-vgpu) est un GPU virtuel. Il prend le pilote Vulkan de la carte hôte et un pilote macOS écrit maison, et donne à macOS x86-64 dans QEMU un affichage accéléré par le matériel.
 
 Ce dépôt ne contient pas tout le code source de l'amont. Il contient cinq choses, et chacune se vérifie soi-même: les fichiers que nous avons modifiés; les points que ces modifications ont donnés sur cette machine Windows; les scripts hôte qui pilotent cette machine virtuelle; les binaires, livrés par les Releases et jamais commités dans git; et une image de lancer de rayons terminée, 2K de Blender Cycles, avec la commande, la sortie du terminal, les captures d'écran et le hachage, dans [docs/proof/raytracing-barbershop](docs/proof/raytracing-barbershop/README.md).

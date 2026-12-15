@@ -2,6 +2,8 @@ Languages: **中文** · [English](README.en.md) · [日本語](README.ja.md) ·
 
 # reims-vgpu：在 Windows 上跑 Metal，以及我们改了哪些文件
 
+> **不是官方仓库。** 本仓库是第三方改动，跟上游作者 steelbrain 没有隶属、合作或背书关系。上游本体在 [steelbrain/reims-vgpu](https://github.com/steelbrain/reims-vgpu)。
+
 [reims-vgpu](https://github.com/steelbrain/reims-vgpu) 是个虚拟 GPU。它拿宿主显卡的 Vulkan 驱动，加上一套自己写的 macOS 驱动，让 QEMU 里的 x86-64 macOS 有硬件加速的图形。
 
 这个仓库不含上游的完整源码，放的是五样东西，每样都能自己核：我们改过的文件；改完在这台 Windows 机器上跑出来的分数；驱动这台虚拟机用的宿主脚本；编出来的二进制，走 Release 不进 git；还有一张光追出图，Blender Cycles 渲的 2K，命令、终端输出、屏幕实拍和哈希一起给，见 [docs/proof/raytracing-barbershop](docs/proof/raytracing-barbershop/README.md)。

@@ -2,6 +2,8 @@ Languages: [中文](README.md) · [English](README.en.md) · **日本語** · [�
 
 # reims-vgpu：Windows 上で Metal を動かす、そして我々がどのファイルを変えたか
 
+> **公式リポジトリではない。** 本リポジトリは第三者による改動で、上流の作者 steelbrain との所属・提携・推薦の関係はない。上流本体は [steelbrain/reims-vgpu](https://github.com/steelbrain/reims-vgpu)。
+
 [reims-vgpu](https://github.com/steelbrain/reims-vgpu) は仮想 GPU だ。ホスト側グラフィックスの Vulkan ドライバに、自前の macOS ドライバを組み合わせて、QEMU の中の x86-64 macOS にハードウェア加速の描画を与える。
 
 このリポジトリは上流のソース一式を抱えていない。置いてあるのは五つで、どれも自分で確かめられる：我々が変えたファイル、それをこの Windows マシンで走らせて出たスコア、この仮想マシンを動かすためのホスト側スクリプト、ビルドしたバイナリ（Release で配り、git には入れない）、それに光追の出画一枚（Blender Cycles の 2K。コマンド、端末出力、画面実拍、ハッシュ付き）。絵は [docs/proof/raytracing-barbershop](docs/proof/raytracing-barbershop/README.md) にある。

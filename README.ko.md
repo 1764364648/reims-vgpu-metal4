@@ -2,6 +2,8 @@ Languages: [中文](README.md) · [English](README.en.md) · [日本語](README.
 
 # reims-vgpu: Windows에서 Metal을 돌리는 일, 그리고 우리가 고친 파일들
 
+> **공식 저장소가 아니다.** 이 저장소는 제3자가 얹은 개조이며, 업스트림 작성자 steelbrain과 소속·협업·보증 관계가 없다. 업스트림 본체는 [steelbrain/reims-vgpu](https://github.com/steelbrain/reims-vgpu).
+
 [reims-vgpu](https://github.com/steelbrain/reims-vgpu)는 가상 GPU다. 호스트 그래픽카드의 Vulkan 드라이버에 자체 제작한 macOS 드라이버를 얹어, QEMU 안의 x86-64 macOS에 하드웨어 가속 그래픽을 준다.
 
 이 저장소에는 업스트림 소스 전체가 들어 있지 않다. 다섯 가지가 들어 있고, 어느 것도 스스로 확인할 수 있다: 우리가 고친 파일, 그 수정을 이 Windows 머신에서 돌려 나온 점수, 이 가상 머신을 몰기 위한 호스트 쪽 스크립트, 빌드한 바이너리(Release로 배포하고 git에는 넣지 않는다), 그리고 광선추적 결과물 한 장(Blender Cycles의 2K. 명령, 터미널 출력, 화면 실사, 해시 포함). 그림은 [docs/proof/raytracing-barbershop](docs/proof/raytracing-barbershop/README.md)에 있다.

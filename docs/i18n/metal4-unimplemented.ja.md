@@ -2,7 +2,7 @@
 
 本書は三つの問いに答える。ゲストバンドル内の `MTL4` クラスのうち、どれが真の実装か、どの入口が即座に拒否するか、どれが「受け入れるが何もしない」か、そしてそれぞれが何で止まっているか。すべての結論はコードに対応する：`overlay/guest/bundle/src/RgfxMetalDevice+Unsupported.mm`（行番号はこの overlay のもの）。日本語版は中国語版（主版）と章・節・表・結論の単位で一対一に対応する。コードブロック、識別子、パス、行番号、実測出力は原文のまま保持する。
 
-> **適用範囲（重要）**：本書のすべて——実装状態の判断、探針出力、性能数値、再現コマンド、結論——は、**著者自身が組み立てた一台の構成でのみ実測したもの**である：Windows ホスト＋x86_64 macOS ゲスト（QEMU + reims-vgpu）、ゲスト側 GPU は実測報告で `AMD - GeForce RTX 5060 Ti`、ドライバとバンドルは本文各項目の日付時点の版。**他のマシン、他の GPU、他のドライバ版、他のホスト／ゲスト基盤では、動作と同一結果のいずれも保証しない。** 本書は他者の環境を保証するものではない。自分の環境での実測を基準にしてください。
+> **適用範囲（重要）**：本書のすべて（実装状態の判断、探針出力、性能数値、再現コマンド、結論）は、**著者自身が組み立てた一台の構成でのみ実測したもの**である：Windows ホスト＋x86_64 macOS ゲスト（QEMU + reims-vgpu）、ゲスト側 GPU は実測報告で `AMD - GeForce RTX 5060 Ti`、ドライバとバンドルは本文各項目の日付時点の版。**他のマシン、他の GPU、他のドライバ版、他のホスト／ゲスト基盤では、動作と同一結果のいずれも保証しない。** 本書は他者の環境を保証するものではない。自分の環境での実測を基準にしてください。
 
 ## 一、実際に実装した MTL4 クラス：古典六つ＋コンパイラ二つ（2026-12-15 再確認）
 
@@ -23,7 +23,7 @@ Metal 4 の `MTL4` オブジェクトのうち、まずこの六つの古典オ�
 
 ## 二、直接拒否する入口：nil を返し、エラーか unsupported ログを伴う
 
-> **2026-12-14 再確認（ゲストの実機ソース `~/r/guest/bundle/src`、223 ファイル、最新 12-14 に基づく）**：本節のうち 8 行はもはや「拒否」ではない。実機パッケージに実装クラスと実装本体があり、以下の各行に「**12-14 実装済み**」とファイル・行を記す。リポジトリの `overlay/guest/bundle/src` は 12-08 時点の 18 ファイルのスナップショットで、拒否版のまま——これが本節の誤りの根因であり、実装が後退したのではない。カウンタ系は「オブジェクトとストレージは実在し、サンプル値は `MTLCounterErrorValue`（0xFF…）/ 0 で埋める」：入口は nil を返さないが、数値は依然として実際の GPU カウンタではない。この二点は分けて述べる。
+> **2026-12-14 再確認（ゲストの実機ソース `~/r/guest/bundle/src`、223 ファイル、最新 12-14 に基づく）**：本節のうち 8 行はもはや「拒否」ではない。実機パッケージに実装クラスと実装本体があり、以下の各行に「**12-14 実装済み**」とファイル・行を記す。リポジトリの `overlay/guest/bundle/src` は 12-08 時点の 18 ファイルのスナップショットで、拒否版のまま。これが本節の誤りの根因であり、実装が後退したのではない。カウンタ系は「オブジェクトとストレージは実在し、サンプル値は `MTLCounterErrorValue`（0xFF…）/ 0 で埋める」：入口は nil を返さないが、数値は依然として実際の GPU カウンタではない。この二点は分けて述べる。
 
 ### コンパイラとパイプラインデータ
 
@@ -40,7 +40,7 @@ Metal 4 の `MTL4` オブジェクトのうち、まずこの六つの古典オ�
 | 入口 | 返すもの | 理由 |
 | --- | --- | --- |
 | `newCounterHeapWithDescriptor:error:` | **12-14 実装済み**：`RgfxCounterHeap`、非 nil（descriptor が nil または `count==0` のときだけ nil） | 実機パッケージに `RgfxCounterHeap.mm` がある：driver 所有の `count * 8B` 共有バッファ、エントリ初期値 0（「誰も書いていないエントリは invalidate 済みの resolve 値 0 に等しい」）、`resolveCounterRange:` と `invalidateCounterRange:` は実際に動作。旧記述「Metal 4 counter heap コマンドが線上にない」は GPU 側でエントリを書くコマンドがないことを指し、入口自体は拒否しない |
-| `newCounterSampleBufferWithDescriptor:error:` | **12-14 実装済み**：`RgfxCounterSampleBuffer`、非 nil | `RgfxMetalDevice+Resources.mm:640` が実際に構築。`RgfxCounterSampleBuffer.mm` は `counterSet.counters`（空集合も 1 と数える）から stride を求め、Shared `MTLBuffer` を作り、`memset(0xFF)` する——どのサンプルも `MTLCounterErrorValue` として読める（実カウントではない）。descriptor が nil か `sampleCount==0` のときだけ `MTLCounterErrorDomain`/`Invalid` |
+| `newCounterSampleBufferWithDescriptor:error:` | **12-14 実装済み**：`RgfxCounterSampleBuffer`、非 nil | `RgfxMetalDevice+Resources.mm:640` が実際に構築。`RgfxCounterSampleBuffer.mm` は `counterSet.counters`（空集合も 1 と数える）から stride を求め、Shared `MTLBuffer` を作り、`memset(0xFF)` する。どのサンプルも `MTLCounterErrorValue` として読める（実カウントではない）。descriptor が nil か `sampleCount==0` のときだけ `MTLCounterErrorDomain`/`Invalid` |
 | `resolveCounters:withRange:` | **実際に resolve**：`resolveCounterRange:` に転送（Shared のみ数値、Private や範囲外は nil） | 旧記述「nil」はソースと矛盾：`Resources.mm:663` は `[buffer resolveCounterRange:range]` を返す |
 | `writeTimestampIntoHeap:atIndex:` | **黙って何も書かない**、しかも**ログも出さない** | `Unsupported.mm:674` は空本体。コメントに「このレーンはタイムスタンプ照会を運ばないのでエントリは 0 のまま」とある |
 | `resolveCounterHeap:withRange:intoBuffer:waitFence:updateFence:` | **実際に実装**：`MTL4BufferRange` の GPU アドレスを `RgfxAddressIndex` でバッファに戻し、古典バッファでコピーを発行 | 旧記述「unsupported を記録」はソースと矛盾：`Unsupported.mm:682` は真の実装 |
@@ -99,7 +99,7 @@ ASC_ENCODER: NIL
 
 この実機実行が暴露し修復した問題（すべて実装の一部）：
 
-1. サイズ見積りが当初 descriptor 自身の `triangleCount` だけを読み、`MTLPrimitiveAccelerationStructureDescriptor`（ジオメトリが `geometryDescriptors` 配列）では 0 になり、1000 三角形でも 4096 バイトしか報告しなかった——過小確保になる。現在は `geometryDescriptors` を合計し、インスタンス descriptor は `instanceCount` で数える（各インスタンスを 1 単位、過大見積り）。
+1. サイズ見積りが当初 descriptor 自身の `triangleCount` だけを読み、`MTLPrimitiveAccelerationStructureDescriptor`（ジオメトリが `geometryDescriptors` 配列）では 0 になり、1000 三角形でも 4096 バイトしか報告しなかった。過小確保になる。現在は `geometryDescriptors` を合計し、インスタンス descriptor は `instanceCount` で数える（各インスタンスを 1 単位、過大見積り）。
 2. `accelerationStructureCommandEncoder` / `…WithDescriptor:` は当時ドライバに実装がなく、アプリが呼ぶと `unrecognized selector` でクラッシュした。まず両セレクタを追加（nil を返す）、**その後真のエンコーダに実装**：`RgfxAccelerationStructureCommandEncoder`（`RgfxCommandObjects.mm` 1869–2118 行、250 行）が `buildAccelerationStructure:descriptor:scratchBuffer:scratchBufferOffset:`、`copyAccelerationStructure:toAccelerationStructure:`、二つの `refitAccelerationStructure:` 重載（全体構築として）、`copyAndCompactAccelerationStructure:toAccelerationStructure:`（copy として）、`endEncoding` を実装；実機で `ASC_ENCODER: NON_NIL`、`BUILD_STATUS: 4`、`HIT_DISTANCE: 1.000`。**両セレクタはもう nil を返さない。旧記述「依然 RGFX_UNSUPPORTED」は古い。**
 
 **まだ未完了の部分：**
@@ -173,9 +173,9 @@ Metal 4 下でアプリの挙動が妙なら、まずこの表を見る。この
 
 ## 四、なぜできないか：五つの根因
 
-1. **線上に対応パッケージがない。** カウンタ、ML、drawable、tensor、パイプライン集合、ビュープール——`wire.rs` でコマンド名を検索しても一つも出ない（ビュープールのオブジェクト自体は実装済みで、線コマンドだけがない）。op を一つ足すのは一行ではなく、ゲストエンコーダ、ホスト復号、Vulkan バックエンド、C ヘッダを同時に変える必要がある。
+1. **線上に対応パッケージがない。** カウンタ、ML、drawable、tensor、パイプライン集合、ビュープール。`wire.rs` でコマンド名を検索しても一つも出ない（ビュープールのオブジェクト自体は実装済みで、線コマンドだけがない）。op を一つ足すのは一行ではなく、ゲストエンコーダ、ホスト復号、Vulkan バックエンド、C ヘッダを同時に変える必要がある。
 2. **ホスト側に対応バックエンドがない。** パッケージを組んでも実行するものがない：tile パイプライン、疎ヒープ、ML 推論はいずれも既存実装がない。
-3. **Metal 4 の一部意味論は Apple の私有オブジェクトの上にある。** `MTL4Compiler`、`MTL4Archive`、`MTL4BinaryFunction`、レイアウトオブジェクト——挙動は Apple のドライバ内で定義され、バンドルは等価物しか作れない。等価物は新しい線コマンドを要するか、Apple のバイナリ形式を知り得ない。
+3. **Metal 4 の一部意味論は Apple の私有オブジェクトの上にある。** `MTL4Compiler`、`MTL4Archive`、`MTL4BinaryFunction`、レイアウトオブジェクト。挙動は Apple のドライバ内で定義され、バンドルは等価物しか作れない。等価物は新しい線コマンドを要するか、Apple のバイナリ形式を知り得ない。
 4. **古典線プロトコルとの構造的衝突。** Metal 4 は「表で束縛、スレッドでスケジュール、キューで送信」、古典線は「スロット毎束縛、グループ毎スケジュール、単一キュー」。対応できるものは対応済み（表→スロット毎、スレッド→グループ、commit→古典 commit）。対応できないもの（間接 threads-per-grid、並列レンダーエンコーダ options）は符号化しないだけで、偽装はしない。
 5. **あと一環だけのものもある。** レイトレーシングがそれで、2026-12-12 に二環進めた：ホスト Vulkan バックエンド（`rt_platform/acceleration.rs`、105,071 バイト）、六つの線コマンド、ホスト復号、ゲスト束縛、ゲスト `MTLAccelerationStructure` オブジェクトクラスと四つの生成入口、**そして構築エンコーダ（`RgfxAccelerationStructureCommandEncoder`、実際に BUILD/COPY を送り、実機 `HIT_DISTANCE: 1.000`）**まで完了。インスタンス構築、ヒープ上生成、圧縮サイズ書き戻しも実機パッケージで通る（後述「二回目の実機実測」）。残る環はもう相交関数表ではない（パイプライン状態側で通し、実機 `RESULT: PASS`）。今も開いているのは 8.16 だけ。加えて BUILD を制御リング即時メッセージからコマンドストリーム op へ移す最適化項目が残る。
 
@@ -321,7 +321,7 @@ xcrun clang -fobjc-arc -O0 -framework Foundation -framework Metal -o mtas_heap m
 | ③ スナップショットが実機パッケージに遅れる | インスタンス構築、ヒープ上生成、自身バッファ上生成、圧縮サイズ書き戻し、相交関数表以外の AS 入口 | 実機パッケージで全通（「二回目の実機実測」参照）。リポジトリのスナップショットではまだスタブ |
 | ④ 条件付きスタブで欠落ではない | `residency sets` の 10 箇所すべてが `#if RgfxMakesResidencySets` 内、`kNoMeshes` の 27 箇所は「このエンコーダに mesh パイプラインがない」ガード、`function pointers, where the host makes none` は `supportsFunctionPointers` が決める | プラットフォーム分支／前置検査。未実装として補うべきではない |
 
-監査中に見つけ修復した**偽の欠落**が一つ：ゲストの `supportsRaytracing` が常に NO を答えていた——ホスト `rt_platform/answers.rs` が `Some(false)` に固定していたのに、加速構造はずっと通っていた。実機実測（修正前）：
+監査中に見つけ修復した**偽の欠落**が一つ：ゲストの `supportsRaytracing` が常に NO を答えていた。ホスト `rt_platform/answers.rs` が `Some(false)` に固定していたのに、加速構造はずっと通っていた。実機実測（修正前）：
 
 ```
 DEVICE: AMD - GeForce RTX 5060 Ti
@@ -335,7 +335,7 @@ device 級の `newIntersectionFunctionTableWithDescriptor:` は nil のまま：
 修正は二箇所、どちらか一方だけでは効かない：
 
 1. `rt_platform/answers.rs`：`Facts` に `raytracing` を追加し、値は RT のデバイス生成後に `VK_KHR_acceleration_structure` が実際に有効か（`device.extensions()` に含まれる場合のみ）、`identity` の `supports_raytracing` は固定 `Some(false)` からそれに従うようにし、単体テストを追加。
-2. `graphics/device_info.rs` の `lane()`：そこは `supports_raytracing`（および `supportsRaytracingFromRender`、`primitiveMotionBlur` など）を**再び `Some(false)` に強制していた**——旧実験段階の保守的記述。第一の修正後も効かなかったのはここのため。修正前はホストログに真と偽の二行が出る：
+2. `graphics/device_info.rs` の `lane()`：そこは `supports_raytracing`（および `supportsRaytracingFromRender`、`primitiveMotionBlur` など）を**再び `Some(false)` に強制していた**。旧実験段階の保守的記述。第一の修正後も効かなかったのはここのため。修正前はホストログに真と偽の二行が出る：
 
 ```
 REIMS_RT: acceleration_structure_enabled true        <- プラットフォームは正しく計算
@@ -428,7 +428,7 @@ newRenderPipelineStateWithDescriptor:error:: metal2vulkan-runtime refused it
 
 同じプローブでシェーダから表パラメータを外し束縛だけ残すと `RENDER_PIPELINE: OK`、`COMMIT: COMPLETED`。境界は明確：**レンダー段の表オブジェクトと束縛は実装済み、表を読む件は翻訳層のレンダー入力スロットで止まる**。
 
-*（2026-12-14 再確認：この項は**既に修復済み**、8.15 参照——ランタイムがレンダー入力を建てるとき `kind == BufferKind::Buffer` の通常バッファだけを受け入れるのをやめ、三種の BufferKind すべてを読み取り専用バッファとして記述子に入れる。上の段落とエラー原文は履歴として残し、「レンダーで表を読めない」と判断しないこと。）*
+*（2026-12-14 再確認：この項は**既に修復済み**、8.15 参照。ランタイムがレンダー入力を建てるとき `kind == BufferKind::Buffer` の通常バッファだけを受け入れるのをやめ、三種の BufferKind すべてを読み取り専用バッファとして記述子に入れる。上の段落とエラー原文は履歴として残し、「レンダーで表を読めない」と判断しないこと。）*
 
 相交関数引数（`setBuffer:offset:atIndex:`）はゲスト側でログ一回だけ、外へは送らない：ホストに相交関数引数の経路がなく、送っても拒否される。書いておく方が偽装より良い。
 
@@ -454,10 +454,10 @@ k_noop.air     -> DECODE OK: entries=1
 **これは「復号できる、登録できる」までで、まだヒットしない。** ランタイムディスパッチは一行も書かれておらず、挙動は 8.3 と完全に同じ。ドキュメントの口径は不変。実際に走らせるには三つ必要：
 
 1. `lower/raytracing/emit.rs` の `traverse()` で AABB 候補（型 1）は現在そのまま飛ばす。候補ボックスを取り、相交関数を呼び、受け入れたら `OpRayQueryGenerateIntersectionKHR(t)` を発行するよう変更する。
-2. 相交関数の呼び出しは canon 層で合成する必要がある——`intersect()` は intrinsic で AIR に表項目への間接呼び出しはなく、`devirt` の「間接呼び出しを書き換える」路は空。`link.rs` の `Candidate { word, def }` と `LinkedName.handle` が「表項目語 → インポート済み関数」を用意済みで、欠けるのはブロック、呼び出し、戻り値選択の生成。
+2. 相交関数の呼び出しは canon 層で合成する必要がある。`intersect()` は intrinsic で AIR に表項目への間接呼び出しはなく、`devirt` の「間接呼び出しを書き換える」路は空。`link.rs` の `Candidate { word, def }` と `LinkedName.handle` が「表項目語 → インポート済み関数」を用意済みで、欠けるのはブロック、呼び出し、戻り値選択の生成。
 3. 相交関数が追加バッファを読む（`setBuffer:offset:atIndex:`）件はゲスト側がまだ外へ送らず、ホストにも経路がない。
 
-これが現在の欠落の正確な形：**「AIR フロントエンドに相交関数が全くない」のではなく「フロントエンドはある、ディスパッチがない」**。AIR の來源も記す：ゲストに `metal` コマンドラインコンパイラはなく、`MTLBinaryArchive` の直列化は 102 B の空檔しか出さない。使えるのは同層の私有 SPI `-bitcodeData`（プローブ二行：protocol 宣言、次に `[(id<SPIProbe>)fn bitcodeData]`）。
+これが現在の欠落の正確な形：**AIR フロントエンドには相交関数がもうある。欠けているのはディスパッチだ**。AIR の來源も記す：ゲストに `metal` コマンドラインコンパイラはなく、`MTLBinaryArchive` の直列化は 102 B の空檔しか出さない。使えるのは同層の私有 SPI `-bitcodeData`（プローブ二行：protocol 宣言、次に `[(id<SPIProbe>)fn bitcodeData]`）。
 
 ### 8.5 相交関数シグネチャを復号、ディスパッチの残範囲が狭まる（2026-12-12 深夜、コミット `6ebc59b`）
 
@@ -469,7 +469,7 @@ k_noop.air     -> DECODE OK: entries=1
 
 ### 8.6 署名を AIR から真に読む、`Stage::Intersection` を通す（2026-12-12）
 
-8.5 の「`layout()` が kind と引数個数から五項を返す」は**推論**だった：個数は正しい、kind も正しい、順序は Apple 文書からの仮定。現在は**真に読む**：五つの引数 id と結果フィールドは `!air.intersection` ノードの子リストにある（結果リストが先：`air.accept_intersection`、`air.distance`；引数リストが後：`air.origin`、`air.direction`、`air.min_distance`、`air.max_distance`、`air.primitive_id`、各項に `air.arg_type_name`、`air.arg_name`、`air.arg_unused`）。これらは関数引数属性には**ない**——先に属性で読むと実測 `attrs=[]` で、前版の仮定にデータの裏付けはなかった。
+8.5 の「`layout()` が kind と引数個数から五項を返す」は**推論**だった：個数は正しい、kind も正しい、順序は Apple 文書からの仮定。現在は**真に読む**：五つの引数 id と結果フィールドは `!air.intersection` ノードの子リストにある（結果リストが先：`air.accept_intersection`、`air.distance`；引数リストが後：`air.origin`、`air.direction`、`air.min_distance`、`air.max_distance`、`air.primitive_id`、各項に `air.arg_type_name`、`air.arg_name`、`air.arg_unused`）。これらは関数引数属性には**ない**。先に属性で読むと実測 `attrs=[]` で、前版の仮定にデータの裏付けはなかった。
 
 修正：`abi/module.rs` の `intersection_signature()` がこのノードを辿り、`params_roles` と `result` を `IntersectionFunction` に記録；`layout()` は「先頭五 id がちょうど Apple の五つで順序一致」のときだけ `Some` を返し、並べ替え、欠項、タグなしは一律 `None`（拒否を続け、誤引数で呼ばない）。実測 `box_isect.air` は `layout=Some(... Origin, Direction, MinDistance, MaxDistance, PrimitiveId ...)`、新規単体テスト 3 本（並べ替え拒否、タグなし拒否、四引数拒否）が逐条カバー。
 
@@ -481,7 +481,7 @@ k_noop.air     -> DECODE OK: entries=1
 
 8.5/8.6 の残した一文は「`emit_module` は入口の body 一つだけを編む」。これを三手で解体した：
 
-1. **canon 側**：`Entry::function_entry(func, ep)`（`canon/mod.rs:337` 付近）が同じモジュール、同じ structs/samplers/facts を使い、`func` 自身の body のためだけに `cfg`/`dom` を再計算し、独立単位として lower 可能な `Entry` ビューを返す。「モジュールはちょうど一つ定義関数を持つ」旧不変式には**触らない**——それは `Entry` 構築への制約でビューへの制約ではない。
+1. **canon 側**：`Entry::function_entry(func, ep)`（`canon/mod.rs:337` 付近）が同じモジュール、同じ structs/samplers/facts を使い、`func` 自身の body のためだけに `cfg`/`dom` を再計算し、独立単位として lower 可能な `Entry` ビューを返す。「モジュールはちょうど一つ定義関数を持つ」旧不変式には**触らない**。それは `Entry` 構築への制約でビューへの制約ではない。
 2. **select 側**：`Plan` に `intersector: Option<Intersector>`（`intersector = def + 相交 EntryPoint + 自身の Plan`）。`select()` は入口計画の後、`e.intersector` が指す関数に再帰的に `select` を走らせ、二部目の `Plan` を `Box` に入れる。再帰は自転しない：`function_entry` がビューの `intersector` を `None` にする。
 3. **emit 側**：`emit_module` は `declare()` の後、入口関数の前に `emit_intersection_function()` で二部目 body を SPIR-V 関数に構造化して `finish()` し、得た `FuncId` を `EmitCx::intersector` に保存。入口の `traverse` は以後ここから被呼関数を取る。被呼者を先に編み呼び出し者を後に編むことで builder の `UnfinishedFunction` 制限を回避し、`declare()` はモジュール級宣言（型、グローバル、共有ルーチン）で二関数が共有し重複宣言しない。
 
@@ -493,7 +493,7 @@ k_noop.air     -> DECODE OK: entries=1
 2. **候補での呼び出し**。`traverse()` の AABB 分支は `OpRayQueryGetIntersectionPrimitiveIndexKHR(query, Candidate)` を `primitive_id` として取り、クエリ自身の `origin/direction/tmin/tmax` で `EmitCx::intersector` を呼び、`accept` が真なら `OpRayQueryGenerateIntersectionKHR(distance)` を発行して `Proceed`。
 3. **拒否を外す**。`lower/raytracing/mod.rs:1265` の `refuse(Feature::IntersectionFunctionTable)` を「`plan.intersector` があれば通す」に変える。
 
-検証結論を一つ加える（回り道を避けるため）：**AABB 候補の primitive id は取れる**。`SPV_KHR_ray_query` の `OpRayQueryGetIntersectionPrimitiveIndexKHR` への規定は一つだけで——`ProceedKHR` が true を返していないとき未定義——`GetIntersectionBarycentricsKHR` / `FrontFaceKHR` のように候補型が Triangle であることを追加要求しない。したがって「バウンディングボックス intersector の `primitive_id` を `Candidate` から取る」は Vulkan 側で合法で、この路は可能。「自家走査に内联するしかない」に変える必要はない。
+検証結論を一つ加える（回り道を避けるため）：**AABB 候補の primitive id は取れる**。`SPV_KHR_ray_query` の `OpRayQueryGetIntersectionPrimitiveIndexKHR` への規定は一つだけで（`ProceedKHR` が true を返していないとき未定義）`GetIntersectionBarycentricsKHR` / `FrontFaceKHR` のように候補型が Triangle であることを追加要求しない。したがって「バウンディングボックス intersector の `primitive_id` を `Candidate` から取る」は Vulkan 側で合法で、この路は可能。「自家走査に内联するしかない」に変える必要はない。
 
 ### 8.8 残る三件をすべて完了：署名、候補での呼び出し、拒否撤去（2026-12-12）
 
@@ -513,7 +513,7 @@ k_noop.air     -> DECODE OK: entries=1
 - 全量 air テスト 619 本：617 passed / 1 failed / 1 ignored。唯一の失敗は `metal2vulkan-validation/fixtures` 欠落の旧ケース `container::tests::committed_air_fixtures_parse_and_link` で本変更と無関係。
 - `metal2vulkan` の `engine_intersector` 三本は全通過だが、本機に profiles がないため**明示的に skip**、証拠として扱わない。
 
-**「実際に呼ばれる」に何が足りないか**：今回は発行側と表項目ゲートが通った。実行時に読む語があるためには「表にこの `word` が実際に書かれている」必要がある——ゲストの `MTLIntersectionFunctionTable setFunction:atIndex:` は可視表の `FUNCTION_TABLE_CREATE` + `function_table_set` を通り、書くのは `FunctionHandle` の語。ホストの `RtFunctionTable` は `rt::VisibleFunctionTable` を包み、両鎖の語表口径は一致（`pipeline::table::FunctionHandle`）。次の段階は実機プローブ：ゲストで `[[intersection(bounding_box)]]` 付きカーネルを編み、`functionHandleWithFunction:` でその相交関数の handle を取り、`setFunction:atIndex:0` で相交表に束縛し、バウンディングボックスのみの加速構造に `intersect()` を打ち、ホストログと読み戻しが本当に `OpRayQueryGenerateIntersectionKHR` に到達するか見る。プローブが通るまで、この項目を「通った」と書かない。
+**「実際に呼ばれる」に何が足りないか**：今回は発行側と表項目ゲートが通った。実行時に読む語があるためには「表にこの `word` が実際に書かれている」必要がある。ゲストの `MTLIntersectionFunctionTable setFunction:atIndex:` は可視表の `FUNCTION_TABLE_CREATE` + `function_table_set` を通り、書くのは `FunctionHandle` の語。ホストの `RtFunctionTable` は `rt::VisibleFunctionTable` を包み、両鎖の語表口径は一致（`pipeline::table::FunctionHandle`）。次の段階は実機プローブ：ゲストで `[[intersection(bounding_box)]]` 付きカーネルを編み、`functionHandleWithFunction:` でその相交関数の handle を取り、`setFunction:atIndex:0` で相交表に束縛し、バウンディングボックスのみの加速構造に `intersect()` を打ち、ホストログと読み戻しが本当に `OpRayQueryGenerateIntersectionKHR` に到達するか見る。プローブが通るまで、この項目を「通った」と書かない。
 
 ### 8.9 第一項を収口：ボックス intersector は真の AABB プリミティブを通る（2026-12-13）
 
@@ -531,9 +531,9 @@ k_noop.air     -> DECODE OK: entries=1
 - `-DSIDED=0`：`OUT_DISTANCE: 0.000000`、`OUT_CANDIDATE_TYPE: 0.0`、`INTERSECTOR_REFUSAL_HONOURED: OK`、`RESULT: PASS`。
 - 三角回帰（`tri.m`）：`D=2.0000 prim=0.0 kind=1.0 geom=0.0`、`TRIANGLE_HIT: OK`。
 
-**5）この二組が自己証明でなく証拠である理由。** ヒット距離 `1.000000` は intersector 内に書いた定数 `distance = 1.0` で、箱表面の幾何距離ではない（箱は z∈[0,1]、レイは z=-2 から出発、表面は 2.0 か 3.0 を報告すべき）。距離は intersector の戻り値からしか来られず、候補で実際に呼ばれその答えがヒットとして提出されたことを意味する。`OUT_CANDIDATE_TYPE=2.0` は Metal の `intersection_type::bounding_box`、すなわち提出された交点型は箱で三角ではない。拒否側は同一ツリー、同一レイ、同一表で定数だけ差し替え、ヒットがゼロになる——結果は intersector の `accept` が決める。
+**5）この二組が自己証明でなく証拠である理由。** ヒット距離 `1.000000` は intersector 内に書いた定数 `distance = 1.0` で、箱表面の幾何距離ではない（箱は z∈[0,1]、レイは z=-2 から出発、表面は 2.0 か 3.0 を報告すべき）。距離は intersector の戻り値からしか来られず、候補で実際に呼ばれその答えがヒットとして提出されたことを意味する。`OUT_CANDIDATE_TYPE=2.0` は Metal の `intersection_type::bounding_box`、すなわち提出された交点型は箱で三角ではない。拒否側は同一ツリー、同一レイ、同一表で定数だけ差し替え、ヒットがゼロになる。結果は intersector の `accept` が決める。
 
-**6）まだ欠けるもの（偽通の口径なし）。** 三角／曲線 intersector の署名建模（`abi::IntersectionFunction::layout()` は Triangle/Curve で依然 `None`）、相交関数自身のバッファ経路（ゲスト `setBuffer:offset:atIndex:` は依然ログのみ）、`supportsRaytracingFromRender` は依然 `false`、オブジェクト級表意味論——四項未了。殻経路は明示的フォールバックとして残す（`REIMS_BOX_AS_HULLS`）。その経路で `primitive_id` は「殻三角番号 → 箱番号」の `/12` 折り返し。
+**6）まだ欠けるもの（偽通の口径なし）。** 三角／曲線 intersector の署名モデル化（`abi::IntersectionFunction::layout()` は Triangle/Curve で依然 `None`）、相交関数自身のバッファ経路（ゲスト `setBuffer:offset:atIndex:` は依然ログのみ）、`supportsRaytracingFromRender` は依然 `false`、オブジェクト級表意味論。四項未了。殻経路は明示的フォールバックとして残す（`REIMS_BOX_AS_HULLS`）。その経路で `primitive_id` は「殻三角番号 → 箱番号」の `/12` 折り返し。
 
 ### 8.10 第二項を収口：相交関数の自身バッファ経路（2026-12-13）
 
@@ -558,13 +558,13 @@ RESULT: PASS (0 failures)
 
 **4）既知の境界。** 合成スロットは現在 index 0 のみ（`checked_sub` は index>0 を飛ばす）、ユーザが `[[buffer(30)]]` を書くと衝突し検出もない。両方をここに記し、無かったことにしない。
 
-### 8.11 第三項を収口：三角 intersector の署名建模と実機呼び出し（2026-12-13）
+### 8.11 第三項を収口：三角 intersector の署名モデル化と実機呼び出し（2026-12-13）
 
-一点だけ：**`[[intersection(triangle, triangle_data)]]` の相交関数が、署名建模、パイプライン選択、発行、各三角候補での真の呼び出しまで、全連鎖が実機で通る。**
+一点だけ：**`[[intersection(triangle, triangle_data)]]` の相交関数が、署名モデル化、パイプライン選択、発行、各三角候補での真の呼び出しまで、全連鎖が実機で通る。**
 
-**1）公式口径を先に確認（ユーザ要求「先に調べてから書く」）。** 三角 intersector の署名は `bool f(uint primitive_id [[primitive_id]], uint geometry_id [[geometry_id]], float2 barycentric [[barycentric_coord]], device X *bufs [[buffer(0)]])` で `bool`（受入／拒否）を返し、**distance 出力はない**——距離はクエリ自身が持つ。箱だけが `BoundingBoxResult { bool accept [[accept_intersection]]; float distance [[distance]] }`。`[[geometry_id]]` は省略可能（実測 AIR メタデータは `params=3, roles=[PrimitiveId, Barycentric]`）。付記：`opaque=YES` のジオメトリは Metal が**相交関数を飛ばし**直接ヒット扱い（`MTLAccelerationStructureGeometryDescriptor.opaque` 公式文書原文）。出典：WWDC20 10012、WWDC21 10149、Apple 文書 `opaque`、`MTLAccelerationStructureGeometryDescriptor`。
+**1）公式口径を先に確認（ユーザ要求「先に調べてから書く」）。** 三角 intersector の署名は `bool f(uint primitive_id [[primitive_id]], uint geometry_id [[geometry_id]], float2 barycentric [[barycentric_coord]], device X *bufs [[buffer(0)]])` で `bool`（受入／拒否）を返し、**distance 出力はない**。距離はクエリ自身が持つ。箱だけが `BoundingBoxResult { bool accept [[accept_intersection]]; float distance [[distance]] }`。`[[geometry_id]]` は省略可能（実測 AIR メタデータは `params=3, roles=[PrimitiveId, Barycentric]`）。付記：`opaque=YES` のジオメトリは Metal が**相交関数を飛ばし**直接ヒット扱い（`MTLAccelerationStructureGeometryDescriptor.opaque` 公式文書原文）。出典：WWDC20 10012、WWDC21 10149、Apple 文書 `opaque`、`MTLAccelerationStructureGeometryDescriptor`。
 
-**2）ABI 建模（`metal2vulkan-air/src/abi`）。** `IntersectionParam` に `GeometryId`、`Barycentric` を追加；`IntersectionFunction::layout()` は kind で分派：BoundingBox は旧論理を維持；Triangle は **stated roles が `[PrimitiveId, GeometryId, Barycentric]` の厳密増加部分列**（`geometry_id` の飛ばしは許容）、`params >= stated.len()`、結果は `accept=true && distance=false` を要求、そうでなければ `None`。`abi/module.rs::intersection_signature` は `air.geometry_id`、`air.barycentric_coord` も解析。途中で実際の誤りを踏んだ：初版は「厳密前置」を要求し、実機で `layout=false`、plan が intersector を選ばず三角候補は `table_accepts` で直接 confirm——兜底形態（`INTERSECTOR_RAN: FAIL` / `OUT_ISECT_COUNT: 0`、ただし `TRIANGLE_HIT: OK`）。`RT isect plan:` 診断を足して実際の roles が `[PrimitiveId, Barycentric]` と分かり、部分列モデルに変えて `layout=true`、`chosen=true`。
+**2）ABI モデル化（`metal2vulkan-air/src/abi`）。** `IntersectionParam` に `GeometryId`、`Barycentric` を追加；`IntersectionFunction::layout()` は kind で分派：BoundingBox は旧論理を維持；Triangle は **stated roles が `[PrimitiveId, GeometryId, Barycentric]` の厳密増加部分列**（`geometry_id` の飛ばしは許容）、`params >= stated.len()`、結果は `accept=true && distance=false` を要求、そうでなければ `None`。`abi/module.rs::intersection_signature` は `air.geometry_id`、`air.barycentric_coord` も解析。途中で実際の誤りを踏んだ：初版は「厳密前置」を要求し、実機で `layout=false`、plan が intersector を選ばず三角候補は `table_accepts` で直接 confirm。フォールバック時の形（`INTERSECTOR_RAN: FAIL` / `OUT_ISECT_COUNT: 0`、ただし `TRIANGLE_HIT: OK`）。`RT isect plan:` 診断を足して実際の roles が `[PrimitiveId, Barycentric]` と分かり、部分列モデルに変えて `layout=true`、`chosen=true`。
 
 **3）発行と呼び出し。** `lower/emit.rs::emit_intersection_function` は「5 引数＋1 fat pointer」の固定をやめ `i.ep.params` を走査：`IntersectionArgument` は役割で型を取る（Origin/Direction→`vec3<f32>`、Min/MaxDistance→`f32`、PrimitiveId/GeometryId→`u32`、Barycentric→`vec2<f32>`）、`IntersectorArgument` は自身引数個数を数え（各 `vec2<u32>` fat pointer）、戻り型は `i.result.distance` で `{bool,f32}` か `bool`。`lower/raytracing/emit.rs::traverse` は kind で分岐：三角 intersector は三角候補でのみ入り、`RayQueryGetIntersectionPrimitiveIndexKHR` / `GeometryIndex` / `Barycentrics`（`vec2<f32>`）を順に取り、`ids` 順で引数を組み末尾に fat pointer、呼び出し後は戻りの `bool` で `confirm` を決める。`lower/select.rs` の `Intersector` は `kind` / `result` を持ち、`EmitCx` が発行側と呼び出し側へ運ぶ。
 
@@ -587,11 +587,11 @@ RESULT: PASS (0 failures)
 
 ホストログは全連鎖に対応：`RT isect plan … kind=Triangle params=3 roles=[PrimitiveId, Barycentric] accept=true distance=false layout=true` → `RT plan … chosen=true` → `RT isect: merged=Some(f4)` → `RT isect: emitted` → `RT traverse: call=true table=true`。計数 2／拒否ゼロは intersector 自身の実行からしか来られない。
 
-**6）まだ欠けるもの。** `IntersectionKind::Curve` は仍未建模（`layout()` は `None`、曲線ジオメトリと `geometry_type` が必要で、ゲスト側には曲線ジオメトリ記述子すらない）；`supportsRaytracingFromRender` は依然 `false`；オブジェクト級表意味論は未了。三项とも下の一覧に残る。
+**6）まだ欠けるもの。** `IntersectionKind::Curve` は仍未モデル化（`layout()` は `None`、曲線ジオメトリと `geometry_type` が必要で、ゲスト側には曲線ジオメトリ記述子すらない）；`supportsRaytracingFromRender` は依然 `false`；オブジェクト級表意味論は未了。三項目とも下の一覧に残る。
 
 ### 8.12 第四項を収口：レンダーパイプライン内のレイ（`supportsRaytracingFromRender` が真に true）（2026-12-13）
 
-本項は：**フラグメントシェーダが render pass 内で自らレイを放ちヒットを読む**こと、そして `supportsRaytracingFromRender` が 0 から 1 になること——「フラグを開けて偽装」ではなく、先にプローブ証拠があってから答を変えた。
+本項は：**フラグメントシェーダが render pass 内で自らレイを放ちヒットを読む**こと、そして `supportsRaytracingFromRender` が 0 から 1 になること。答はプローブ証拠が出た後に変えた。フラグを開けて偽装したのではない。
 
 **1）能力を先に証明し、後でフラグを変える。** フラグメントプローブ `fragrt.m`：全画面三角で 1×1 ピクセルを描き、フラグメント関数 `fragment float4 f_ray(primitive_acceleration_structure accel [[buffer(0)]])` が `intersector<triangle_data>` で三角 BLAS に `(0.25,0.25,-2)` から `+z` 向きのレイを打ち、ヒット距離をカラーアタッチメントに書き、blit で読み戻す。**フラグがまだ 0 の旧 exe** でも既に通っていた：
 
@@ -603,7 +603,7 @@ RESULT: PASS (0 failures)
 
 つまりフラグメント側 `setFragmentAccelerationStructure:atBufferIndex:`（ゲスト `RgfxCommandObjects.mm:5796`）→ フラグメントシェーダの `[[buffer(0)]]` 構造 → 照会 → ヒット読み戻しの連鎖は元から通っており、止まっていたのは答えだけ。
 
-**2）答えを変えたのは二箇所、いずれも「プラットフォームが答える通りに答える」。** `crates/reims-vgpu-vulkan/src/rt_platform/answers.rs`：`supports_raytracing_from_render` を `Some(false)` から `Some(facts.raytracing)` へ、`supports_raytracing` と同値であることを単体テストで断言。`crates/reims-vgpu/src/graphics/device_info.rs::lane()`：`supports_raytracing_from_render` を強制 off リストから外す（元コメントが「フラグメントレイが探測されたら開ける」と書いており、今それが済んだ）。残り四项（`primitive_motion_blur`、`function_pointers_from_render`、`render_dynamic_libraries`、`placement_sparse`）は `false` 強制のまま、触っていない。
+**2）答えを変えたのは二箇所、いずれも「プラットフォームが答える通りに答える」。** `crates/reims-vgpu-vulkan/src/rt_platform/answers.rs`：`supports_raytracing_from_render` を `Some(false)` から `Some(facts.raytracing)` へ、`supports_raytracing` と同値であることを単体テストで断言。`crates/reims-vgpu/src/graphics/device_info.rs::lane()`：`supports_raytracing_from_render` を強制 off リストから外す（元コメントが「フラグメントレイが探査されたら開ける」と書いており、今それが済んだ）。残り四項目（`primitive_motion_blur`、`function_pointers_from_render`、`render_dynamic_libraries`、`placement_sparse`）は `false` 強制のまま、触っていない。
 
 **3）実機証拠（`fragrt.m`、exe 257,691,648 バイト、ゲストバンドル 2,491,536 バイト）。**
 
@@ -628,7 +628,7 @@ triisect           OUT_ISECT_COUNT 2.0 OUT_BARY 0.25/0.25 七断言全 OK       
 fragrt             SUPPORTS_RAYTRACING_FROM_RENDER 1  PIXEL R=1 G=255                 RESULT PASS
 ```
 
-**5）まだ欠けるもの。** オブジェクト級表意味論、`function_pointers_from_render` など四项は閉じたまま；レンダー側は「フラグメント発レイ＋三角構造」だけを探測し、フラグメント側の相交関数表（ゲスト接口は存在するが未実行）は未探測。`IntersectionKind::Curve` は 8.13 で補った。
+**5）まだ欠けるもの。** オブジェクト級表意味論、`function_pointers_from_render` など四項目は閉じたまま；レンダー側は「フラグメント発レイ＋三角構造」だけを探査し、フラグメント側の相交関数表（ゲストインターフェースは存在するが未実行）は未探査。`IntersectionKind::Curve` は 8.13 で補った。
 
 ### 8.13 第五項を収口：曲線プリミティブ＋曲線 intersector（2026-12-13）
 
@@ -636,13 +636,13 @@ Metal 3.1 の曲線には二つの独立した欠落がある：**ジオメト�
 
 **1）公式口径を精確に読む。** 記述子フィールドは `controlPointBuffer(+Offset)`、`controlPointCount`、`controlPointFormat`（Float3=30、Float=28、Float4=31）、`controlPointStride`（0 はコンパクト）、`radiusBuffer(+Offset)`、`radiusFormat`、`radiusStride`（0 は 4）、`indexBuffer(+Offset)`、`indexType`、`segmentCount`、`segmentControlPointCount`（2/3/4）、`curveType`（Round=0/Flat=1）、`curveBasis`（BSpline=0/CatmullRom=1/Linear=2/Bezier=3）、`curveEndCaps`（None=0/Disk=1/Sphere=2）。曲線 intersector の署名は `accept_intersection` のみ（**distance なし**）、入力に `curve_parameter`（float、Metal が計算して渡す）が増え、`intersection_type::curve` の値は **3**（none 0 / triangle 1 / box 2）。
 
-**2）ゲスト側：SDK が古く、名前でクラスを取る。** ゲストヘッダに `MTLCurveBasis`、`MTLCurveGeometryDescriptor` はゼロヒット。よって記述子は `NSClassFromString(@"MTLAccelerationStructureCurveGeometryDescriptor")` + KVC でフィールド充填。エンコーダは `respondsToSelector:@selector(controlPointBuffer)` で曲線ジオメトリを認識。`RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_CURVES 0x224` を追加（7 個 u64 + 11 個 u32 + 明示 `reserved`、計 112 バイト。さもないと末尾 44 バイトの 8 バイト整列パディングで `IntoBytes` が E0277）。`RgfxMetalDevice+Queries.mm::rgfxASTriangles` に `segmentCount * 256` の計上を追加——追加しないと曲線記述子は 0 三角形として 1 ページ 4096 バイトしか得られ、ホストの細分が収まらない（`CURVE sizes=4198400` の兜底値として現れる）。
+**2）ゲスト側：SDK が古く、名前でクラスを取る。** ゲストヘッダに `MTLCurveBasis`、`MTLCurveGeometryDescriptor` はゼロヒット。よって記述子は `NSClassFromString(@"MTLAccelerationStructureCurveGeometryDescriptor")` + KVC でフィールド充填。エンコーダは `respondsToSelector:@selector(controlPointBuffer)` で曲線ジオメトリを認識。`RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_CURVES 0x224` を追加（7 個 u64 + 11 個 u32 + 明示 `reserved`、計 112 バイト。さもないと末尾 44 バイトの 8 バイト整列パディングで `IntoBytes` が E0277）。`RgfxMetalDevice+Queries.mm::rgfxASTriangles` に `segmentCount * 256` の計上を追加。追加しないと曲線記述子は 0 三角形として 1 ページ 4096 バイトしか得られ、ホストの細分が収まらない（`CURVE sizes=4198400` のフォールバック値として現れる）。
 
 **3）ホスト側：曲線を管状三角メッシュにテッセレーション。** 新規 `rt_platform/curve.rs`：`SAMPLES=9`、`SIDES=6`、每段 96 三角形、Linear/Bezier(3,4)/CatmullRom(4)/uniform BSpline(3,4) 重み、半径は同じ基底関数で補間、数値微分で接線を取り直交枠、出力は**三角形頂点展開**（triangle soup、頂点数 = 3×三角形数）。ここで実際のバグを踏んだ：初版は毎リング 54 頂点しか出さず 96×3=288 頂点と宣言、インデックスなし Vulkan 三角ジオメトリは先頭 54 のみを覆い残りはゼロで、レイが空振り（`OUT_HIT=0`）。triangle soup に変えて `OUT_DIST=1.7500`。
 
-**4）曲線 intersector：ABI 建模＋候補での呼び出し＋上流の三箇所の拒否を開放。** `abi/mod.rs`：`IntersectionParam::CurveParameter`；`layout()` に `CURVE = [PrimitiveId, GeometryId, CurveParameter]`、ルールは三角と同じ（厳密増加部分列、結果 `accept && !distance`）；`abi/module.rs::intersection_signature` が `air.curve_parameter` を認識。`lower/emit.rs::emit_intersection_function`：`CurveParameter => f32t`。`lower/raytracing/emit.rs`：`curve_candidate()` が候補三角を `(segment, t)` に変換——`seg = prim/96`、`rem = prim%96`、`quad = rem>>1`、`ring = quad/6`、`half = rem&1`、`f = half==0 ? bary.y : bary.x+bary.y`、`t = (ring+f)/8`；`traverse` に curve 分支（三角候補でのみ呼び、署名順で seg/geom/t を渡し、`intersector_own` で fat pointer を補い、`bool` 受入なら `ray_query_confirm`）。上流に**明示的に「曲線非対応」と書かれた二箇所**があり、両方を対応に変えないとコンパイルできない：`lower/raytracing/mod.rs` の `if t.curve_data { return Err(...) }` の一括拒否、`canon/intersector.rs::plan` の `matches!(kind, BoundingBox | Triangle)` フィルタ（これで曲線 intersector は選ばれず `chosen=false`）。変えない場合のエラーはそれぞれ `curve tags refused` と `Internal(Invariant)`。
+**4）曲線 intersector：ABI モデル化＋候補での呼び出し＋上流の三箇所の拒否を開放。** `abi/mod.rs`：`IntersectionParam::CurveParameter`；`layout()` に `CURVE = [PrimitiveId, GeometryId, CurveParameter]`、ルールは三角と同じ（厳密増加部分列、結果 `accept && !distance`）；`abi/module.rs::intersection_signature` が `air.curve_parameter` を認識。`lower/emit.rs::emit_intersection_function`：`CurveParameter => f32t`。`lower/raytracing/emit.rs`：`curve_candidate()` が候補三角を `(segment, t)` に変換。`seg = prim/96`、`rem = prim%96`、`quad = rem>>1`、`ring = quad/6`、`half = rem&1`、`f = half==0 ? bary.y : bary.x+bary.y`、`t = (ring+f)/8`；`traverse` に curve 分支（三角候補でのみ呼び、署名順で seg/geom/t を渡し、`intersector_own` で fat pointer を補い、`bool` 受入なら `ray_query_confirm`）。上流に**明示的に「曲線非対応」と書かれた二箇所**があり、両方を対応に変えないとコンパイルできない：`lower/raytracing/mod.rs` の `if t.curve_data { return Err(...) }` の一括拒否、`canon/intersector.rs::plan` の `matches!(kind, BoundingBox | Triangle)` フィルタ（これで曲線 intersector は選ばれず `chosen=false`）。変えない場合のエラーはそれぞれ `curve tags refused` と `Internal(Invariant)`。
 
-**5）実際の二バグ（いずれもプローブでしか捕れなかった）。** `committed()` の Type が curve で無条件に定数 3 を書き、**未ヒット**でも `type=3` を報告し拒否路が効いていないように見えた——「クエリが真に committed（非 0）のときだけ 3、否则 0」に変更。`committed()` の PrimitiveId が Vulkan の三角番号（47）を直接返し、Metal の曲線ヒットが求めるのは**段番号**（0）——curve では 96 で割るよう変更。さらに隠れたもの：呼び出し点が候補を `ray_query_get(..., true)`（committed 意味論）で読み、候補段階では 0 のため intersector の `curve_parameter` が常に 0。三角分支は `false` を使っており、それを写せば直る。修復後 intersector が受ける段引数は 0.5。
+**5）実際の二バグ（いずれもプローブでしか捕れなかった）。** `committed()` の Type が curve で無条件に定数 3 を書き、**未ヒット**でも `type=3` を報告し拒否路が効いていないように見えた（「クエリが真に committed（非 0）のときだけ 3、そうでなければ 0」に変更。`committed()` の PrimitiveId が Vulkan の三角番号（47）を直接返し、Metal の曲線ヒットが求めるのは**段番号**（0））curve では 96 で割るよう変更。さらに隠れたもの：呼び出し点が候補を `ray_query_get(..., true)`（committed 意味論）で読み、候補段階では 0 のため intersector の `curve_parameter` が常に 0。三角分支は `false` を使っており、それを写せば直る。修復後 intersector が受ける段引数は 0.5。
 
 **6）実機証拠（exe 257,728,512 バイト、ゲストバンドル 2,495,872 バイト）。** `curvebuild.m`（ジオメトリ）：`CURVE sizes=20480`、`RGXCURVE posted=1 segments=1 points=2 components=3 basis=2`、`OUT_HIT=1.0 OUT_DIST=1.7500 OUT_PRIM=47.0`、`CURVE_BUILD PASS`。ホストログ `RT curves: segments=1 basis=2 points=2 tris=96 bytes=648`。`curveisect.m`（intersector）：一本の Linear 曲線（二制御点 `(0,0,0)-(1,0,0)`、半径 0.25、uint16 インデックス）、`intersector<curve_data>` が `(0.5,-2,0)` から `+y` へ；intersector 自身 `[[intersection(curve, curve_data)]]` が `primitive_id`/`curve_parameter` ＋自身 `[[buffer(0)]]` を受け、`tparam >= ctl[0]` で受け入れる：
 
@@ -661,11 +661,11 @@ INTERSECTOR_REFUSAL_HONOURED 全 OK        RESULT: PASS (0 failures)
 
 ### 8.14 第六項を収口：オブジェクト級表意味論（表索引の二半、空項目は呼ばない）（2026-12-13）
 
-第六項の欠落は「intersector を呼べるか」ではなく**どの項目で呼ぶか**。両側の公式口径を同時に読む必要がある：**Metal**（Apple 文書 `intersectionFunctionTableOffset`）は表索引 = インスタンスの offset + ジオメトリの offset、原文 "Metal adds this offset to the instance offset … The sum of these offsets provides an index"；**Vulkan**（GLSL `gl_RayQueryCandidateIntersection` / SPIR-V ray query の `InstanceShaderBindingTableRecordOffset`）は ray query がインスタンスの半だけを返し、原文 "for ray queries this member has no functional effect, but is provided for completeness"。ジオメトリの半は**翻訳層が自分で足さねばならない**。
+第六項の欠落は**どの項目で呼ぶか**。呼べるかどうかはもう整理済み。両側の公式口径を同時に読む必要がある：**Metal**（Apple 文書 `intersectionFunctionTableOffset`）は表索引 = インスタンスの offset + ジオメトリの offset、原文 "Metal adds this offset to the instance offset … The sum of these offsets provides an index"；**Vulkan**（GLSL `gl_RayQueryCandidateIntersection` / SPIR-V ray query の `InstanceShaderBindingTableRecordOffset`）は ray query がインスタンスの半だけを返し、原文 "for ray queries this member has no functional effect, but is provided for completeness"。ジオメトリの半は**翻訳層が自分で足さねばならない**。
 
 **1）ホスト側：二半を足してインスタンス記録偏移に書く。** `rt_platform/acceleration.rs`：`AccelerationStructure` に `table_offset: AtomicU32` と `table_offset()` / `set_table_offset()`；`build_triangles` / `build_aabbs` の末引数でジオメトリ offset を受け記録；`build_instances` に `tables: &[u32]`、各インスタンスに `table = instance_offset + geometry_table`、`0x00ff_ffff` 超は拒否（24 ビットに収まらない）、`instance_shader_binding_table_record_offset_and_flags = Packed24_8::new(table, flags)`。`rt_platform/device.rs` 三層透伝（`CurveBuild` に `table_offset`、三つの build trait メソッドに `_table_offset`、instances に `_tables`）。wire：三角記録の `_pad` を `intersection_table_offset` に改名（依然 80 バイト）、箱記録 40→48 バイト、曲線記録 13→14 u32；`decode/mod.rs` 三箇所の透伝＋`PendingBuild.table_offset`＋共有 `geometry_tables: Mutex<HashMap<u64,u32>>`（ゲスト AS オブジェクト id でジオメトリ offset を記録し、インスタンス構築時に取る。「遅延構築がまだ走り終えず 0 を読む」のを回避）。ゲスト：`RgfxSerializer.cpp/.hpp` の三つの符号化関数が引数を取り書き込む、`RgfxAccelerationStructureEncoder.mm` 三箇所が `intersectionFunctionTableOffset` を渡す（曲線は `respondsToSelector` 保護、旧 SDK に属性がない）、`RgfxCurveGeometryDescriptor` プロトコルに属性属主を補う（補わないと `-Werror` が通らない）。
 
-**2）オブジェクト級意味論：表項目が呼ぶか否かを決める。** 欠落：`lower/raytracing/emit.rs::traverse()` の三角 intersector 分支（`else` 分支）は候補が三角なら**無条件に** `fb.call`。`intersector_bound()`（476–505 行）という「この entry が本当に本 intersector を持つか」判定関数は**書かれており全ファイルで呼び出し点ゼロ**。結果、表の entry 0 に何も設定していなくても呼ばれる——これは Metal では起きるべきでない（未設定 entry はこの相交を無視し候補を提出しない）。修法：`reached = triangle && intersector_bound(fb, query, table, c.word)`；表がないとき（`table.is_none()`）は「各三角候補が intersector に到達する」旧挙動を保持（表がなければ判定すべき「項目」がない）。`intersector_bound` は `InstanceShaderBindingTableRecordOffset` を index として読み、`SIZE_WORD`/`FIRST_ENTRY_WORD` で界内の entry を取り、越界は 0、最後に intersector 自身の `FunctionHandle` 語と比較（`NULL_WORD`/`RESERVED_WORD` は自明に不等）。
+**2）オブジェクト級意味論：表項目が呼ぶか否かを決める。** 欠落：`lower/raytracing/emit.rs::traverse()` の三角 intersector 分支（`else` 分支）は候補が三角なら**無条件に** `fb.call`。`intersector_bound()`（476–505 行）という「この entry が本当に本 intersector を持つか」判定関数は**書かれており全ファイルで呼び出し点ゼロ**。結果、表の entry 0 に何も設定していなくても呼ばれる。これは Metal では起きるべきでない（未設定 entry はこの相交を無視し候補を提出しない）。修法：`reached = triangle && intersector_bound(fb, query, table, c.word)`；表がないとき（`table.is_none()`）は「各三角候補が intersector に到達する」旧挙動を保持（表がなければ判定すべき「項目」がない）。`intersector_bound` は `InstanceShaderBindingTableRecordOffset` を index として読み、`SIZE_WORD`/`FIRST_ENTRY_WORD` で界内の entry を取り、越界は 0、最後に intersector 自身の `FunctionHandle` 語と比較（`NULL_WORD`/`RESERVED_WORD` は自明に不等）。
 
 **3）実機証拠。** プローブ `insttable.m` を**各構造につき一回の単一サイト dispatch**へ再構成（`k_b` 三連発、A/B/C 各一例）、各 trace を単独 dispatch し多サイト干渉を避ける：
 
@@ -683,7 +683,7 @@ A はインスタンスの半が有効（entry=1 が呼ばれる）、B はジ�
 
 同 exe 全量回帰（回帰なし）：`boxone -DSIDED=1`（`INTERSECTOR_RAN`＋`HIT_IS_BOUNDING_BOX`）、`-DSIDED=0`（`INTERSECTOR_REFUSAL_HONOURED`）、`boxbuf`（3.0/7.0＋`INTERSECTOR_BUFFER_READ`）、`triisect`（prim/bary/refusal 五条）、`fragrt`（`PIXEL R=1 G=255`）、`curveisect`（引数/段番号/refusal 五条）、`curvebuild`（`OUT_HIT=1.0 OUT_DIST=1.7500`）すべて `RESULT: PASS`。
 
-**4）同ラウンドで見つけた別の制限（早前の誤判を更正し、如実に記録、兜底しない）。** 早前に「同一 invocation 内で最初の intersect サイトだけが実際に intersector を呼ぶ」と記録したが、**これは誤判で撤回**。「各サイトが各自の表、各自のカウンタ」プローブ（`insttable.m` の `k_two` / `k_miss_hit`）で再測：各サイト前に確かに 8 引数の `OpRayQueryInitializeKHR` がある（SPIR-V の三つの `OpFunctionCall` はすべて intersector を指す）。実機データ：
+**4）同ラウンドで見つけた別の制限（以前の誤判を更正し、如実に記録、ごまかさない）。** 以前に「同一 invocation 内で最初の intersect サイトだけが実際に intersector を呼ぶ」と記録したが、**これは誤判で撤回**。「各サイトが各自の表、各自のカウンタ」プローブ（`insttable.m` の `k_two` / `k_miss_hit`）で再測：各サイト前に確かに 8 引数の `OpRayQueryInitializeKHR` がある（SPIR-V の三つの `OpFunctionCall` はすべて intersector を指す）。実機データ：
 
 ```
 MISS_THEN_HIT: miss -1.00 hit 2.00 calls 1.0     （先に miss、後に hit：後続サイトも呼ぶ）
@@ -692,7 +692,7 @@ TWO_SITES: first 2.00/0.0 second 2.00/2.0        （二表：二回の呼び出�
 TWO_SITES_SWAPPED: 計数が束縛順に従い新たな末尾表へ
 ```
 
-結論：**後続サイトは抑制されない**、多サイト呼び出しは起きている。真の問題は argument buffer のスロット——一回の dispatch に合成 intersector argument slot は一つ（`INTERSECTOR_ARGUMENT_SLOT_BASE = 30`、かつ `< BUFFER_SLOTS = 31`）しかなく、複数の相交関数表を同時に束縛すると後から束縛したものが前を上書きし、intersector は末尾表の `[[buffer(n)]]` を受ける。これは**単一合成スロットの設計制限**で、「呼ばれない」ではない。一回の dispatch で複数表が各自の引数を持つには、合成スロットを「単一 30」から「30 + k」に拡張し表 id で分派、`BUFFER_SLOTS` を上げ、ゲスト `setBuffer:offset:atIndex:` に表 id を持たせる必要がある——wire とスロット予算に触れる独立項目で、本ラウンドで勝手に変えていない。
+結論：**後続サイトは抑制されない**、多サイト呼び出しは起きている。真の問題は argument buffer のスロット（一回の dispatch に合成 intersector argument slot は一つ（`INTERSECTOR_ARGUMENT_SLOT_BASE = 30`、かつ `< BUFFER_SLOTS = 31`）しかなく、複数の相交関数表を同時に束縛すると後から束縛したものが前を上書きし、intersector は末尾表の `[[buffer(n)]]` を受ける。これは**単一合成スロットの設計制限**で、「呼ばれない」ではない。一回の dispatch で複数表が各自の引数を持つには、合成スロットを「単一 30」から「30 + k」に拡張し表 id で分派、`BUFFER_SLOTS` を上げ、ゲスト `setBuffer:offset:atIndex:` に表 id を持たせる必要がある）wire とスロット予算に触れる独立項目で、本ラウンドで勝手に変えていない。
 
 ### 8.15 第二項を収口：レンダー段で可視関数表を読む（2026-12-13）
 
@@ -715,7 +715,7 @@ PIXEL R=255 G=0 B=0 A=255
 TABLE_READ: OK
 ```
 
-要点：`is_null_visible_function_table` は実表が束縛されていると false を返し、フラグメントは「非空」分支で赤を出力——これが「表を読んだ」こと。変更前は同じプローブが `RENDER_PIPELINE` で拒否された。
+要点：`is_null_visible_function_table` は実表が束縛されていると false を返し、フラグメントは「非空」分支で赤を出力。これが「表を読んだ」こと。変更前は同じプローブが `RENDER_PIPELINE` で拒否された。
 
 同一起動内で続けて `insttable` を走らせ、六項回帰は影響なし：`A_INSTANCE_OFFSET` 2.0/1 OK、`B_GEOMETRY_OFFSET` 2.0/1 OK、`C_NO_OFFSET` -1/0 OK。残るは二表引数の二条（第八項、別述）。
 
@@ -729,15 +729,15 @@ Metal の意味論は「引数は相交関数表のオブジェクトに束縛�
 
 **試法二｜ホストだけ 29 に束縛**：実機 `ERROR_DEVICE_LOST at vkQueueSubmit2`、`BLAS_BUILD_* FAILED … victim of GPU error/recovery`。
 
-**試法三｜計装**：ホストが `RT isectroot: table_slot=Some(3) slot=27` を印字するが `RT table bind` は一度も印字されない——「スロット番号はレイアウト／計画に実際に存在しなければならない」ことを証明。
+**試法三｜計装**：ホストが `RT isectroot: table_slot=Some(3) slot=27` を印字するが `RT table bind` は一度も印字されない。「スロット番号はレイアウト／計画に実際に存在しなければならない」ことを証明。
 
-**試法四｜偏移判別**：呼び出し点のポインタ偏移を 0 から 16 バイトに変えると、A/B の `calls` が 1→0、C は元々 0——intersector は呼び出し点が渡した base+offset を使う（偏移が認められる）のであり、固定の根番号ではないことを証明。
+**試法四｜偏移判別**：呼び出し点のポインタ偏移を 0 から 16 バイトに変えると、A/B の `calls` が 1→0、C は元々 0。intersector は呼び出し点が渡した base+offset を使う（偏移が認められる）のであり、固定の根番号ではないことを証明。
 
-**試法五｜パッキングバッファ**：根番号は 30 のまま、`表スロット × 4096` 偏移、ホストが各表の引数を一塊のホスト側 scratch バッファにコピーし 30 に一括束縛。コンパイル通過、実機 A/B/C 全 `calls 0`。原因は引数バッファがゲストメモリなのに、intersector がホスト側パッキングバッファへ書き、ゲスト自身の `ctl` が書き戻しを見られない——方向性の誤り。
+**試法五｜パッキングバッファ**：根番号は 30 のまま、`表スロット × 4096` 偏移、ホストが各表の引数を一塊のホスト側 scratch バッファにコピーし 30 に一括束縛。コンパイル通過、実機 A/B/C 全 `calls 0`。原因は引数バッファがゲストメモリなのに、intersector がホスト側パッキングバッファへ書き、ゲスト自身の `ctl` が書き戻しを見られない。方向性の誤り。
 
 **試法六｜8 個の合成引数スロット**：ABI で intersector 用に 7 個の `ParamBinding` を追加（偽の AIR 引数番号）、呼び出し点の根は `slot_root(slot_root(30 - table_slot))`、ホストは `30 - (s+index)` で束縛。パイプラインは建つ（`COMPUTE_PIPELINE: OK`、`FUNCTION_HANDLE: OK`、`INTERSECTION_TABLE: OK`）が `BLAS_BUILD_0/1` 全 `FAILED`、ホスト `device … was lost at vkWaitSemaphores`。原因：`memory/plan.rs` は「実際に参照される」引数にだけスロットを建てる（`if !u.referenced { continue; }`）。偽の引数番号は参照されず関数署名とも合わず、スロットが存在しない。
 
-**試法七｜その引数を 8 要素表として建模**（`provenance::BufferTable` に `selectable`、全範囲読み、計画層が表頭でスロットを建て、呼び出し点が表スロットで要素を取る、ホストが表スロットで束縛）：コンパイル通過、レンダー／計算パイプラインは直接拒否、ホストログが正確な位置を示す：
+**試法七｜その引数を 8 要素表としてモデル化**（`provenance::BufferTable` に `selectable`、全範囲読み、計画層が表頭でスロットを建て、呼び出し点が表スロットで要素を取る、ホストが表スロットで束縛）：コンパイル通過、レンダー／計算パイプラインは直接拒否、ホストログが正確な位置を示す：
 
 ```
 cause: ArgumentTable
@@ -746,7 +746,7 @@ location: Function { func: "tri_isect", block: 0, inst: 0 }
 
 すなわち相交関数の最初の命令。原因は同じく二半の矛盾：計画層は「引数 = 8 個の要素根」を要し、下降層（`lower/access/buffer_table.rs::table_operand`）は「表要素アクセスは必ず要素索引を伴う」しか許さず、相交関数は通常のポインタ参照解釈で索引がない。
 
-**結論**：この翻訳層の `[[buffer(n)]]` 建模は「一引数 ↔ 一スロット、参照引数にだけスロット」で、`count != 1` は `AccessCause::BufferArray` で直接拒否。真に通すには「一引数が複数記述子を写像し、実行時番号で選ぶ」新しいポインタ表現が必要で、計画層と下降層の両方を変える——新機能であって修復ではない。文書に記し、以後上記七回を繰り返さない。既知の二つの正しい長期方向：① `VK_KHR_buffer_device_address`（`PhysicalStorageBuffer` 直接参照解釈、ただし全デバイスポインタの表現を「スロット＋偏移」から「ホスト 64 ビットアドレス」へ変える必要があり、訪存／原子／コピー／ICB 回放と通済み六項に波及）；② ホスト側合併区＋コピーイン／コピーアウト同期（ゲスト可視の合併バッファと引数読み書き集合の識別が新たに必要）。
+**結論**：この翻訳層の `[[buffer(n)]]` モデル化は「一引数 ↔ 一スロット、参照引数にだけスロット」で、`count != 1` は `AccessCause::BufferArray` で直接拒否。真に通すには「一引数が複数記述子を写像し、実行時番号で選ぶ」新しいポインタ表現が必要で、計画層と下降層の両方を変える。新機能であって修復ではない。文書に記し、以後上記七回を繰り返さない。既知の二つの正しい長期方向：① `VK_KHR_buffer_device_address`（`PhysicalStorageBuffer` 直接参照解釈、ただし全デバイスポインタの表現を「スロット＋偏移」から「ホスト 64 ビットアドレス」へ変える必要があり、訪存／原子／コピー／ICB 回放と通済み六項に波及）；② ホスト側合併区＋コピーイン／コピーアウト同期（ゲスト可視の合併バッファと引数読み書き集合の識別が新たに必要）。
 
 ## 九、2026-12-15 文書とソースの突き合わせ：直した誤り
 

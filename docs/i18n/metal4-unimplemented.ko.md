@@ -4,7 +4,7 @@
 
 이 문서는 세 가지를 답한다: 게스트 번들 안에서 어느 `MTL4` 클래스가 진짜 구현인지, 어느 진입점이 직접 거절인지, 어느 것이 "받되 일을 하지 않는지", 그리고 각각이 어디에서 막히는지. 모든 결론은 코드와 대응한다: `overlay/guest/bundle/src/RgfxMetalDevice+Unsupported.mm`(행 번호는 이 overlay 기준).
 
-> **적용 범위(중요)**: 이 문서의 모든 내용 — 구현 상태 판단, 프로브 출력, 성능 수치, 재현 명령, 결론 — 은 **저자가 직접 구성한 단 한 대의 환경에서만 실측한 것**이다: Windows 호스트 + x86_64 macOS 게스트(QEMU + reims-vgpu), 게스트 측 GPU는 실측 보고 기준 `AMD - GeForce RTX 5060 Ti`, 드라이버와 번들은 본문 각 항목 날짜 시점의 버전. **다른 기기, 다른 GPU, 다른 드라이버 버전, 다른 호스트/게스트 플랫폼에서는 동작과 동일한 결과를 모두 보장하지 않는다.** 이 문서는 타인의 환경을 보증하지 않는다. 자기 환경의 실측을 기준으로 삼아야 한다.
+> **적용 범위(중요)**: 이 문서의 모든 내용 (구현 상태 판단, 프로브 출력, 성능 수치, 재현 명령, 결론) 은 **저자가 직접 구성한 단 한 대의 환경에서만 실측한 것**이다: Windows 호스트 + x86_64 macOS 게스트(QEMU + reims-vgpu), 게스트 측 GPU는 실측 보고 기준 `AMD - GeForce RTX 5060 Ti`, 드라이버와 번들은 본문 각 항목 날짜 시점의 버전. **다른 기기, 다른 GPU, 다른 드라이버 버전, 다른 호스트/게스트 플랫폼에서는 동작과 동일한 결과를 모두 보장하지 않는다.** 이 문서는 타인의 환경을 보증하지 않는다. 자기 환경의 실측을 기준으로 삼아야 한다.
 
 ## 一、진짜 구현된 MTL4 클래스: 고전 여섯 + 컴파일러 둘(2026-12-15 재확인)
 
@@ -19,13 +19,13 @@ Metal 4의 `MTL4` 객체 중 우리가 구현한 것은 여섯 개이며, 모두
 | `RgfxMTL4ComputeEncoder` | `MTL4ComputeCommandEncoder` | 파이프라인 설정, `setArgumentTable:` 슬롯별 해석·바인딩, 스레드그룹 메모리, `dispatchThreadgroups:…`, `dispatchThreads:…`(스레드를 그룹으로 올림 변환), GPU 주소 기준 간접 dispatch(먼저 buffer+offset으로 해석), `endEncoding` | `setImageblockWidth:height:`는 빈 op; `dispatchThreadsWithIndirectBuffer:…`는 인코딩하지 않음 |
 | `RgfxMTL4RenderEncoder` | `MTL4RenderCommandEncoder` | `MTL4RenderPassDescriptor`를 통째로 고전 pass로 복사(어태치먼트, 클리어 값, load/store, 크기, `visibilityResultBuffer` 모두 포함), `setArgumentTable:atStages:`를 vertex/fragment/tile 세 단계로 나눠 고전 슬롯별 호출로 변환, `endEncoding` 마무리 | 나머지 셀렉터는 `forwardingTargetForSelector:`로 고전 인코더에 전달되고, 전달되지 않는 것은 독립 구현이 없다 |
 
-자주 오해되는 지점 하나: 파일 앞부분 주석(약 471–485행)에 "Metal 4 인코더는 아직 여기 없고 `renderCommandEncoderWithDescriptor:`와 `computeCommandEncoder`는 여전히 nil을 돌려준다"고 적혀 있는데, **그 주석은 더 이른 시기의 것이고 이미 낡았다**. 두 진입점은 지금 모두 진짜 인코더를 돌려준다.
+자주 오해되는 지점 하나: 파일 앞부분 주석(약 471: 485행)에 "Metal 4 인코더는 아직 여기 없고 `renderCommandEncoderWithDescriptor:`와 `computeCommandEncoder`는 여전히 nil을 돌려준다"고 적혀 있는데, **그 주석은 더 이른 시기의 것이고 이미 낡았다**. 두 진입점은 지금 모두 진짜 인코더를 돌려준다.
 
 두 개의 사설 셀렉터도 연결했다: `newCommandQueue4`는 일반 `MTL4CommandQueue`를, `newDevicePoolAliasedCommandAllocator`는 일반 할당자를 돌려준다(이 할당자는 원래 메모리를 차지하지 않으므로 별칭이 별칭 아님이 된다).
 
 ## 二、직접 거절하는 진입점: nil 반환, 오류 또는 unsupported 로그 한 줄
 
-> **2026-12-14 재검토(게스트 `~/r/guest/bundle/src`, 223 파일, 최신 12-14 기준)**: 이 절의 8개 항목은 이미 "거절"이 아니다. 회선 패키지에 구현 클래스와 구현체가 있고, 아래 표에서 항목별로 「**12-14 구현됨**」으로 표시하고 파일 행 번호를 준다. 저장소의 `overlay/guest/bundle/src`는 12-08의 18 파일 스냅샷이라 여전히 거절 버전에 머문다 — 이 절이 전에 틀렸던 근본 원인이지 구현이 퇴행한 것이 아니다. 카운터 클래스의 구현은 "객체와 storage가 실제로 존재하고, 샘플 값은 `MTLCounterErrorValue`(0xFF…) 또는 0으로 채운다"는 뜻이다: 진입점은 nil이 아니지만 값은 여전히 진짜 GPU 카운트가 아니므로 둘을 나눠 말해야 한다.
+> **2026-12-14 재검토(게스트 `~/r/guest/bundle/src`, 223 파일, 최신 12-14 기준)**: 이 절의 8개 항목은 이미 "거절"이 아니다. 회선 패키지에 구현 클래스와 구현체가 있고, 아래 표에서 항목별로 「**12-14 구현됨**」으로 표시하고 파일 행 번호를 준다. 저장소의 `overlay/guest/bundle/src`는 12-08의 18 파일 스냅샷이라 여전히 거절 버전에 머문다: 이 절이 전에 틀렸던 근본 원인이지 구현이 퇴행한 것이 아니다. 카운터 클래스의 구현은 "객체와 storage가 실제로 존재하고, 샘플 값은 `MTLCounterErrorValue`(0xFF…) 또는 0으로 채운다"는 뜻이다: 진입점은 nil이 아니지만 값은 여전히 진짜 GPU 카운트가 아니므로 둘을 나눠 말해야 한다.
 
 ### 컴파일러와 파이프라인 데이터
 
@@ -42,7 +42,7 @@ Metal 4의 `MTL4` 객체 중 우리가 구현한 것은 여섯 개이며, 모두
 | 진입점 | 반환 | 이유 |
 | --- | --- | --- |
 | `newCounterHeapWithDescriptor:error:` | **12-14 구현됨**: `RgfxCounterHeap`, 비-nil(descriptor nil 또는 `count==0`일 때만 nil) | 회선 패키지에 `RgfxCounterHeap.mm`이 있다: driver-owned `count * 8B` 공유 buffer, 항목 초기값 0("아무도 쓰지 않았다는 것은 무효화된 resolve 값 0과 같다"), `resolveCounterRange:` / `invalidateCounterRange:` 모두 진짜로 한다. 예전의 "회선에 Metal 4 counter heap 명령이 없다"는 GPU 측 항목 쓰기 명령이 없다는 뜻이고 진입점 자체는 거절하지 않는다 |
-| `newCounterSampleBufferWithDescriptor:error:` | **12-14 구현됨**: `RgfxCounterSampleBuffer`, 비-nil | `RgfxMetalDevice+Resources.mm:640`이 진짜 객체를 만들고, `RgfxCounterSampleBuffer.mm`이 `counterSet.counters`(빈 집합도 1로 계산)로 stride를 잡고 Shared `MTLBuffer`를 만든 뒤 `memset(0xFF)`한다 — 모든 샘플이 `MTLCounterErrorValue`로 읽힌다(진짜 카운트 아님). descriptor가 nil이거나 `sampleCount==0`일 때만 `MTLCounterErrorDomain`/`Invalid` |
+| `newCounterSampleBufferWithDescriptor:error:` | **12-14 구현됨**: `RgfxCounterSampleBuffer`, 비-nil | `RgfxMetalDevice+Resources.mm:640`이 진짜 객체를 만들고, `RgfxCounterSampleBuffer.mm`이 `counterSet.counters`(빈 집합도 1로 계산)로 stride를 잡고 Shared `MTLBuffer`를 만든 뒤 `memset(0xFF)`한다: 모든 샘플이 `MTLCounterErrorValue`로 읽힌다(진짜 카운트 아님). descriptor가 nil이거나 `sampleCount==0`일 때만 `MTLCounterErrorDomain`/`Invalid` |
 | `resolveCounters:withRange:` | **진짜 resolve**: `resolveCounterRange:`로 전달(Shared만 값을 주고, Private 또는 범위 초과는 nil) | 예전의 "nil"은 소스와 불일치: `Resources.mm:663`이 그대로 `return [buffer resolveCounterRange:range]` |
 | `writeTimestampIntoHeap:atIndex:` | **조용히 쓰지 않고**, **로그도 남기지 않는다** | `Unsupported.mm:674`는 본문이 비어 있고, 주석에 "이 lane은 타임스탬프 질의를 나르지 않으며 항목은 0으로 남는다"고 적혀 있다 |
 | `resolveCounterHeap:withRange:intoBuffer:waitFence:updateFence:` | **진짜 구현**: `MTL4BufferRange`의 GPU 주소를 `RgfxAddressIndex`로 buffer로 해석하고 고전 buffer로 copy를 보낸다 | 예전의 "unsupported 기록"은 소스와 불일치: `Unsupported.mm:682`가 진짜 구현 |
@@ -101,8 +101,8 @@ ASC_ENCODER: NIL
 
 이 라운드에서 드러나 고친 문제(모두 구현의 일부):
 
-1. 크기 추정이 원래 descriptor 자체의 `triangleCount`만 읽어서, `MTLPrimitiveAccelerationStructureDescriptor`(기하가 `geometryDescriptors` 배열에 있다)를 읽을 때 0을 얻고 1000 삼각형에 4096 바이트만 보고했다 — 과소 할당. 지금은 `geometryDescriptors`를 합산하고, 인스턴스 descriptor는 `instanceCount`로 센다(인스턴스마다 한 단위로 추정, 넉넉함).
-2. `accelerationStructureCommandEncoder` / `…WithDescriptor:`가 당시 드라이버에 구현이 없어 App이 호출하면 `unrecognized selector`로 죽었다. 먼저 두 셀렉터를 채우고(nil 반환), **이어서 진짜 인코더로 구현**: `RgfxAccelerationStructureCommandEncoder`(`RgfxCommandObjects.mm` 1869–2118행, 250행), `buildAccelerationStructure:descriptor:scratchBuffer:scratchBufferOffset:` / `copyAccelerationStructure:toAccelerationStructure:` / 두 개의 `refitAccelerationStructure:` 오버로드(전체 재빌드로 구현) / `copyAndCompactAccelerationStructure:toAccelerationStructure:`(copy로 구현) / `endEncoding`; 실기에서 `ASC_ENCODER: NON_NIL`, `BUILD_STATUS: 4`, `HIT_DISTANCE: 1.000`. **이 두 셀렉터는 이제 nil이 아니며, 예전의 "여전히 RGFX_UNSUPPORTED"는 낡은 서술이다.**
+1. 크기 추정이 원래 descriptor 자체의 `triangleCount`만 읽어서, `MTLPrimitiveAccelerationStructureDescriptor`(기하가 `geometryDescriptors` 배열에 있다)를 읽을 때 0을 얻고 1000 삼각형에 4096 바이트만 보고했다: 과소 할당. 지금은 `geometryDescriptors`를 합산하고, 인스턴스 descriptor는 `instanceCount`로 센다(인스턴스마다 한 단위로 추정, 넉넉함).
+2. `accelerationStructureCommandEncoder` / `…WithDescriptor:`가 당시 드라이버에 구현이 없어 App이 호출하면 `unrecognized selector`로 죽었다. 먼저 두 셀렉터를 채우고(nil 반환), **이어서 진짜 인코더로 구현**: `RgfxAccelerationStructureCommandEncoder`(`RgfxCommandObjects.mm` 1869: 2118행, 250행), `buildAccelerationStructure:descriptor:scratchBuffer:scratchBufferOffset:` / `copyAccelerationStructure:toAccelerationStructure:` / 두 개의 `refitAccelerationStructure:` 오버로드(전체 재빌드로 구현) / `copyAndCompactAccelerationStructure:toAccelerationStructure:`(copy로 구현) / `endEncoding`; 실기에서 `ASC_ENCODER: NON_NIL`, `BUILD_STATUS: 4`, `HIT_DISTANCE: 1.000`. **이 두 셀렉터는 이제 nil이 아니며, 예전의 "여전히 RGFX_UNSUPPORTED"는 낡은 서술이다.**
 
 **아직 하지 않은 부분:**
 
@@ -133,7 +133,7 @@ ASC_ENCODER: NIL
 | --- | --- | --- |
 | `newDynamicLibrary:error:` | **진짜 구현**: `MTLLibrary.type == MTLLibraryTypeDynamic`을 요구하고 `RgfxDynamicLibrary` + `createDynamicLibrary`로 가서 호스트가 OK를 돌려줘야 객체 반환; 비-dynamic은 `MTLBinaryArchiveDomain` 5(x86 Mac에서 측정된 같은 문장) | `RgfxMetalDevice+Pipelines.mm:680`; `RgfxSerializer.cpp:1530`; `wire.rs:1478`의 `RGFX_CMD_DYNAMIC_LIBRARY_CREATE = 0x239` |
 | `newDynamicLibraryWithURL:error:` | **진짜 구현**: 파일의 `.metallib`을 읽고 x86 Mac의 답대로 오류 보고(nil URL, 파일 읽기 실패, AIR slice 누락, 타입이 dynamic 아님) | 같은 파일 725행부터 |
-| `newDynamicLibrary:computeDescriptor:error:`, `newDynamicLibraryWithDescriptor:error:`, `newDynamicLibraryFromURL:error:`, `newDynamicLibraryWithURL:options:error:` | 여전히 nil, `MTLDynamicLibraryDomain` / `MTLDynamicLibraryErrorUnsupported` | `RgfxMetalDevice+Unsupported.mm:303–334` |
+| `newDynamicLibrary:computeDescriptor:error:`, `newDynamicLibraryWithDescriptor:error:`, `newDynamicLibraryFromURL:error:`, `newDynamicLibraryWithURL:options:error:` | 여전히 nil, `MTLDynamicLibraryDomain` / `MTLDynamicLibraryErrorUnsupported` | `RgfxMetalDevice+Unsupported.mm:303: 334` |
 
 쓸 수 있는지는 호스트에도 달렸다: 능력 비트 `RGFX_FEATURE_DYNAMIC_LIBRARIES`가 서지 않으면 `setCarriesDynamicLibraries(false)`이고 앞 두 개도 unsupported를 돌려준다(`RgfxMetalDevice.mm:1356`). 그래서 정확한 표현은 "프로토콜과 게스트 측 모두 있고, 호스트가 이 능력을 보고해야 통과"다.
 
@@ -162,7 +162,7 @@ ASC_ENCODER: NIL
 
 | 진입점 | 실제 |
 | --- | --- |
-| `setAddress:attributeStride:atIndex:` | **12-14부터 stride를 잃지 않는다**: 주소와 함께 stride도 `_bufferStrides` 사전에 기록하고, 렌더 인코더가 슬롯을 소비할 때 진짜로 `setVertexBuffer:offset:attributeStride:atIndex:`를 보낸다(`RgfxMetalDevice+Unsupported.mm:987–995` 기록, `:1364` 사용). 예전의 "stride 폐기"는 12-08 스냅샷 동작 |
+| `setAddress:attributeStride:atIndex:` | **12-14부터 stride를 잃지 않는다**: 주소와 함께 stride도 `_bufferStrides` 사전에 기록하고, 렌더 인코더가 슬롯을 소비할 때 진짜로 `setVertexBuffer:offset:attributeStride:atIndex:`를 보낸다(`RgfxMetalDevice+Unsupported.mm:987: 995` 기록, `:1364` 사용). 예전의 "stride 폐기"는 12-08 스냅샷 동작 |
 | `renderCommandEncoderWithDescriptor:options:` | 인코더는 진짜로 만들고(options 없는 쪽으로 전달), options는 폐기: Metal 4의 병렬/일시중단 분할이 고전 회선에 없다(`Unsupported.mm:550`) |
 | `MTL4CommandBuffer.useResidencySet:` / `useResidencySets:count:`, `MTL4Queue`의 add/remove residency | 게스트 측은 **진짜로 추적한다**: `RgfxResidencySet` 클래스가 구현되어 있고(`RgfxResidencySet.mm:57`), `RGFX_RESIDENCY_SETS_ON_X86 = 1`(`RgfxResidencySet.h:62`), NSCountedSet으로 사용 횟수를, 제출 순서로 allocations를 기록하고 제출 시 IOSurface를 명명한다; 회선에 상주 명령을 보내지 않는 것은 호스트가 이 할당을 생성부터 해제까지 계속 상주시키므로 의미가 이미 성립하기 때문 |
 
@@ -175,11 +175,11 @@ ASC_ENCODER: NIL
 
 ## 四、왜 안 되는가: 다섯 가지 근본 원인
 
-1. **회선에 대응 패킷이 없다.** 카운터, ML, drawable, tensor, 파이프라인 집합, 뷰 풀 — `wire.rs`에서 명령 이름을 찾아도 하나도 나오지 않는다. op 하나를 더하는 것은 한 줄 코드가 아니라 게스트 인코더, 호스트 디코드, Vulkan 백엔드, 그리고 그 C 헤더를 동시에 고치는 일이다.
+1. **회선에 대응 패킷이 없다.** 카운터, ML, drawable, tensor, 파이프라인 집합, 뷰 풀: `wire.rs`에서 명령 이름을 찾아도 하나도 나오지 않는다. op 하나를 더하는 것은 한 줄 코드가 아니라 게스트 인코더, 호스트 디코드, Vulkan 백엔드, 그리고 그 C 헤더를 동시에 고치는 일이다.
 2. **호스트 측에 대응 백엔드가 없다.** 패킷을 만들어도 호스트가 실행할 것이 있어야 한다: tile 파이프라인, sparse 힙, ML 추론에 모두 기성 구현이 없다.
-3. **Metal 4의 일부 의미는 Apple 사설 객체 위에 자란다.** `MTL4Compiler`, `MTL4Archive`, `MTL4BinaryFunction`, layout 객체 — 이 객체들의 동작은 Apple 드라이버 안에 정의되어 있고 bundle은 등가물을 만들 수밖에 없는데, 등가물은 새 회선 명령을 요구하거나 Apple의 바이너리 형식을 모른다.
+3. **Metal 4의 일부 의미는 Apple 사설 객체 위에 자란다.** `MTL4Compiler`, `MTL4Archive`, `MTL4BinaryFunction`, layout 객체: 이 객체들의 동작은 Apple 드라이버 안에 정의되어 있고 bundle은 등가물을 만들 수밖에 없는데, 등가물은 새 회선 명령을 요구하거나 Apple의 바이너리 형식을 모른다.
 4. **고전 회선 프로토콜과 구조적으로 충돌한다.** Metal 4는 "표로 바인딩, 스레드로 스케줄, 큐로 제출"이고 고전 회선은 "슬롯별 바인딩, 그룹으로 스케줄, 단일 큐"다. 맞출 수 있는 것은 다 맞췄고(표→슬롯, 스레드→그룹, commit→고전 commit), 맞출 수 없는 것(간접 threads-per-grid, 병렬 render 인코더 옵션)은 인코딩하지 않을 뿐 구현한 척하지 않는다.
-5. **마지막 한 고리만 남은 것도 있다.** 광선 추적이 여기 속하고 2026-12-12에 두 고리를 연달아 밀었다: 호스트 Vulkan 백엔드(`rt_platform/acceleration.rs`, 105,071 바이트), 네 회선 명령, 호스트 디코드, 게스트 바인딩, 게스트 `MTLAccelerationStructure` 객체 클래스와 생성 진입점 4개, **그리고 빌드 인코더(`RgfxAccelerationStructureCommandEncoder`, 진짜 BUILD/COPY 발행, 실기 `HIT_DISTANCE: 1.000`)까지 완료**; 인스턴스 빌드, 힙 위 생성, 압축 크기 되쓰기도 회선 패키지에서 통과했다. 남은 고리는 하나 — 교차 함수 표 — 과 BUILD를 제어 링 즉시 메시지에서 명령 흐름 op로 바꾸는 최적화 항목이다.
+5. **마지막 한 고리만 남은 것도 있다.** 광선 추적이 여기 속하고 2026-12-12에 두 고리를 연달아 밀었다: 호스트 Vulkan 백엔드(`rt_platform/acceleration.rs`, 105,071 바이트), 네 회선 명령, 호스트 디코드, 게스트 바인딩, 게스트 `MTLAccelerationStructure` 객체 클래스와 생성 진입점 4개, **그리고 빌드 인코더(`RgfxAccelerationStructureCommandEncoder`, 진짜 BUILD/COPY 발행, 실기 `HIT_DISTANCE: 1.000`)까지 완료**; 인스턴스 빌드, 힙 위 생성, 압축 크기 되쓰기도 회선 패키지에서 통과했다. 남은 고리는 하나 (교차 함수 표) 과 BUILD를 제어 링 즉시 메시지에서 명령 흐름 op로 바꾸는 최적화 항목이다.
 
 ## 五、계속하려면 각각 무엇이 빠진가
 
@@ -323,7 +323,7 @@ xcrun clang -fobjc-arc -O0 -framework Foundation -framework Metal -o mtas_heap m
 | ③ 스냅샷이 회선 패키지보다 뒤짐 | 인스턴스 빌드, 힙 위 생성, 자체 buffer 생성, 압축 크기 되쓰기, 교차 함수 표 이외의 AS 진입점 | 회선 패키지 실측은 모두 통과("두 번째 실측"); 저장소 스냅샷에는 아직 스텁 |
 | ④ 조건부 스텁, 구멍 아님 | `residency sets` 10곳 모두 `#if RgfxMakesResidencySets` 안, `kNoMeshes` 27곳은 "이 인코더에 mesh 파이프라인이 없다"는 가드, `function pointers, where the host makes none`은 `supportsFunctionPointers`가 결정 | 플랫폼 분기/사전 검사라 미구현으로 보고 보충하지 말 것 |
 
-감사 중 발견해 이미 고친 **거짓 구멍** 하나: 게스트 `supportsRaytracing`이 계속 NO를 답했다 — 호스트 `rt_platform/answers.rs`가 `Some(false)`로 못박았는데 가속 구조는 오래전에 통과했다. 실기 실측(수정 전):
+감사 중 발견해 이미 고친 **거짓 구멍** 하나: 게스트 `supportsRaytracing`이 계속 NO를 답했다: 호스트 `rt_platform/answers.rs`가 `Some(false)`로 못박았는데 가속 구조는 오래전에 통과했다. 실기 실측(수정 전):
 
 ```
 DEVICE: AMD - GeForce RTX 5060 Ti
@@ -337,7 +337,7 @@ device 수준 `newIntersectionFunctionTableWithDescriptor:`는 nil을 유지한�
 수정은 두 곳이고 하나만 고치면 효과가 없다:
 
 1. `rt_platform/answers.rs`: `Facts`에 `raytracing`을 더하고, 값은 rt 디바이스 생성 후 `VK_KHR_acceleration_structure`가 실제 활성인지(`device.extensions()`에 있어야 참)로 정하며, `identity`의 `supports_raytracing`을 못박은 `Some(false)`에서 그것을 따르게 바꾸고 단위 테스트를 보탠다.
-2. `graphics/device_info.rs`의 `lane()`: 여기서 `supports_raytracing`(과 `supportsRaytracingFromRender`, `primitiveMotionBlur` 등)을 **다시 `Some(false)`로 강제**하고 있었고 그건 이른 실험 단계의 보수적写法이었다. 첫 번째만 고치면 여전히 효과가 없는 이유가 이것이다 — 수정 전 호스트 로그에 참과 거짓 두 줄이 나온다:
+2. `graphics/device_info.rs`의 `lane()`: 여기서 `supports_raytracing`(과 `supportsRaytracingFromRender`, `primitiveMotionBlur` 등)을 **다시 `Some(false)`로 강제**하고 있었고 그건 이른 실험 단계의 보수적写法이었다. 첫 번째만 고치면 여전히 효과가 없는 이유가 이것이다: 수정 전 호스트 로그에 참과 거짓 두 줄이 나온다:
 
 ```
 REIMS_RT: acceleration_structure_enabled true        <- 플랫폼은 맞게 계산
@@ -430,7 +430,7 @@ newRenderPipelineStateWithDescriptor:error:: metal2vulkan-runtime refused it
 
 같은 프로브에서 셰이더가 표 인자를 빼고 바인딩만 남기면 `RENDER_PIPELINE: OK`, `COMMIT: COMPLETED`. 경계는 분명하다: **렌더 단계의 표 객체와 바인딩은 구현되었고, 표를 읽는 것은 번역 계층의 렌더 입력 슬롯에서 막힌다**.
 
-*（2026-12-14 재확인: 이 항목은 **이미 고쳤다**, 8.15 참조 — 런타임이 렌더 입력을 세울 때 `kind == BufferKind::Buffer`인 일반 버퍼만 받던 것을 그만두고 세 가지 BufferKind를 모두 읽기 전용 버퍼로 descriptor에 넣는다. 위 단락과 오류 원문은 이력으로 남기며 "렌더에서 표를 못 읽는다"고 판단하지 말 것。）*
+*（2026-12-14 재확인: 이 항목은 **이미 고쳤다**, 8.15 참조: 런타임이 렌더 입력을 세울 때 `kind == BufferKind::Buffer`인 일반 버퍼만 받던 것을 그만두고 세 가지 BufferKind를 모두 읽기 전용 버퍼로 descriptor에 넣는다. 위 단락과 오류 원문은 이력으로 남기며 "렌더에서 표를 못 읽는다"고 판단하지 말 것。）*
 
 교차 함수 인자(`setBuffer:offset:atIndex:`)는 게스트 측에서 로그 한 번만 남기고 밖으로 보내지 않는다: 호스트에 교차 함수 인자 경로가 없어 보내면 거절된다. 적어 두는 편이 위장보다 낫다.
 
@@ -456,10 +456,10 @@ k_noop.air     -> DECODE OK: entries=1
 **이것은 "복호되고 등록된다"까지이고 아직 히트하지 않는다.** 런타임 디스패치는 한 줄도 쓰이지 않았고 동작은 8.3과 완전히 같다. 문서의 입장은 불변. 실제로 돌리려면 셋이 필요하다:
 
 1. `lower/raytracing/emit.rs`의 `traverse()`에서 AABB 후보(타입 1)는 지금 그대로 건너뛴다. 후보 박스를 가져와 교차 함수를 호출하고 받아들이면 `OpRayQueryGenerateIntersectionKHR(t)`를 내도록 바꾼다.
-2. 교차 함수 호출은 canon 계층에서 합성해야 한다 — `intersect()`는 intrinsic이라 AIR에 표 항목 간접 호출이 없고, `devirt`의 "간접 호출을 고쳐 쓰는" 길이 비어 있다. `link.rs`의 `Candidate { word, def }`와 `LinkedName.handle`이 "표 항목 어휘 → 임포트된 함수"를 준비했고, 빠진 것은 블록, 호출, 반환값 선택의 생성이다.
+2. 교차 함수 호출은 canon 계층에서 합성해야 한다: `intersect()`는 intrinsic이라 AIR에 표 항목 간접 호출이 없고, `devirt`의 "간접 호출을 고쳐 쓰는" 길이 비어 있다. `link.rs`의 `Candidate { word, def }`와 `LinkedName.handle`이 "표 항목 어휘 → 임포트된 함수"를 준비했고, 빠진 것은 블록, 호출, 반환값 선택의 생성이다.
 3. 교차 함수가 추가 버퍼를 읽는 것(`setBuffer:offset:atIndex:`)은 게스트 측이 아직 밖으로 보내지 않고 호스트에도 경로가 없다.
 
-이것이 지금 구멍의 정확한 형태다: **"AIR 프런트엔드에 교차 함수가 전혀 없다"가 아니라 "프런트엔드는 있고 디스패치가 없다"**. AIR의 출처도 적어 둔다: 게스트에 `metal` 커맨드라인 컴파일러가 없고 `MTLBinaryArchive` 직렬화는 102 B의 빈 파일만 낸다. 쓸 수 있는 것은 같은 계층의 사설 SPI `-bitcodeData`다(프로브 두 줄: protocol 선언, 이어서 `[(id<SPIProbe>)fn bitcodeData]`).
+이것이 지금 구멍의 정확한 형태다: **AIR 프런트엔드에 교차 함수는 이미 있다. 없는 것은 디스패치다**. AIR의 출처도 적어 둔다: 게스트에 `metal` 커맨드라인 컴파일러가 없고 `MTLBinaryArchive` 직렬화는 102 B의 빈 파일만 낸다. 쓸 수 있는 것은 같은 계층의 사설 SPI `-bitcodeData`다(프로브 두 줄: protocol 선언, 이어서 `[(id<SPIProbe>)fn bitcodeData]`).
 
 ### 8.5 교차 함수 서명을 복호해 디스패치의 남은 범위가 좁아짐(2026-12-12 심야, 커밋 `6ebc59b`)
 
@@ -471,7 +471,7 @@ k_noop.air     -> DECODE OK: entries=1
 
 ### 8.6 서명을 AIR에서 진짜로 읽고 `Stage::Intersection`을 통과시킴(2026-12-12)
 
-8.5의 "`layout()`이 kind와 인자 개수로 다섯 항목을 돌려준다"는 **추론**이었다: 개수는 맞고 kind도 맞고 순서는 Apple 문서에서 온 가정이다. 지금은 **진짜로 읽는다**: 다섯 인자 id와 결과 필드는 `!air.intersection` 노드의 자식 목록에 있다(결과 목록이 먼저: `air.accept_intersection`, `air.distance`; 인자 목록이 뒤: `air.origin`, `air.direction`, `air.min_distance`, `air.max_distance`, `air.primitive_id`, 각 항목에 `air.arg_type_name`, `air.arg_name`, `air.arg_unused`). 이것들은 함수 인자 속성에 **없다** — 먼저 속성에서 읽으면 실측 `attrs=[]`이고 앞판의 가정에는 데이터 근거가 없었다.
+8.5의 "`layout()`이 kind와 인자 개수로 다섯 항목을 돌려준다"는 **추론**이었다: 개수는 맞고 kind도 맞고 순서는 Apple 문서에서 온 가정이다. 지금은 **진짜로 읽는다**: 다섯 인자 id와 결과 필드는 `!air.intersection` 노드의 자식 목록에 있다(결과 목록이 먼저: `air.accept_intersection`, `air.distance`; 인자 목록이 뒤: `air.origin`, `air.direction`, `air.min_distance`, `air.max_distance`, `air.primitive_id`, 각 항목에 `air.arg_type_name`, `air.arg_name`, `air.arg_unused`). 이것들은 함수 인자 속성에 **없다**: 먼저 속성에서 읽으면 실측 `attrs=[]`이고 앞판의 가정에는 데이터 근거가 없었다.
 
 수정: `abi/module.rs`의 `intersection_signature()`가 이 노드를 따라 `params_roles`와 `result`를 `IntersectionFunction`에 기록하고, `layout()`은 "앞 다섯 id가 정확히 Apple의 다섯이고 순서가 맞을" 때만 `Some`을 돌려주며, 재배열, 결항, 태그 없음은 일괄 `None`(계속 거절해 틀린 인자로 호출하지 않는다). 실측 `box_isect.air`는 `layout=Some(... Origin, Direction, MinDistance, MaxDistance, PrimitiveId ...)`, 새 단위 테스트 3개(재배열 거절, 태그 없음 거절, 네 인자 거절)가 항목별로 커버.
 
@@ -483,7 +483,7 @@ k_noop.air     -> DECODE OK: entries=1
 
 8.5/8.6이 남긴 한 문장은 "`emit_module`은 진입점 body 하나만 컴파일한다". 이것을 세 손으로 풀었다:
 
-1. **canon 측**: `Entry::function_entry(func, ep)`(`canon/mod.rs:337` 근처)가 같은 모듈, 같은 structs/samplers/facts를 쓰고 `func` 자체 body만 위해 `cfg`/`dom`을 다시 계산해 독립 단위로 lower 가능한 `Entry` 뷰를 돌려준다. "모듈은 정확히 하나의 정의 함수를 가진다"는 옛 불변식에는 **손대지 않는다** — 그것은 `Entry` 구성에 대한 제약이고 뷰에 대한 제약이 아니다.
+1. **canon 측**: `Entry::function_entry(func, ep)`(`canon/mod.rs:337` 근처)가 같은 모듈, 같은 structs/samplers/facts를 쓰고 `func` 자체 body만 위해 `cfg`/`dom`을 다시 계산해 독립 단위로 lower 가능한 `Entry` 뷰를 돌려준다. "모듈은 정확히 하나의 정의 함수를 가진다"는 옛 불변식에는 **손대지 않는다**: 그것은 `Entry` 구성에 대한 제약이고 뷰에 대한 제약이 아니다.
 2. **select 측**: `Plan`에 `intersector: Option<Intersector>`(`intersector = def + 교차 EntryPoint + 자체 Plan`). `select()`는 진입점 계획 뒤에 `e.intersector`가 가리키는 함수로 재귀 `select`를 돌려 두 번째 `Plan`을 `Box`에 넣는다. 재귀는 자전하지 않는다: `function_entry`가 뷰의 `intersector`를 `None`으로 만든다.
 3. **emit 측**: `emit_module`은 `declare()` 뒤, 진입점 함수 앞에 `emit_intersection_function()`으로 두 번째 body를 SPIR-V 함수로 구조화하고 `finish()`해 얻은 `FuncId`를 `EmitCx::intersector`에 저장. 진입점의 `traverse`는 이후 여기서 피호출 함수를 가져온다. 피호출자를 먼저 컴파일하고 호출자를 나중에 컴파일해 builder의 `UnfinishedFunction` 제한을 피하고, `declare()`는 모듈 수준 선언(타입, 글로벌, 공유 루틴)이라 두 함수가 공유하고 중복 선언하지 않는다.
 
@@ -495,7 +495,7 @@ k_noop.air     -> DECODE OK: entries=1
 2. **후보에서의 호출**. `traverse()`의 AABB 분기는 `OpRayQueryGetIntersectionPrimitiveIndexKHR(query, Candidate)`를 `primitive_id`로 가져오고, 쿼리 자체의 `origin/direction/tmin/tmax`로 `EmitCx::intersector`를 호출하며, `accept`가 참이면 `OpRayQueryGenerateIntersectionKHR(distance)`를 내고 `Proceed`.
 3. **거절 해제**. `lower/raytracing/mod.rs:1265`의 `refuse(Feature::IntersectionFunctionTable)`를 "`plan.intersector`가 있으면 통과"로 바꾼다.
 
-검증 결론 하나를 더한다(우회를 피하려고): **AABB 후보의 primitive id는 얻을 수 있다**. `SPV_KHR_ray_query`의 `OpRayQueryGetIntersectionPrimitiveIndexKHR`에 대한 규정은 하나뿐이고 — `ProceedKHR`가 true를 돌려주지 않았을 때 미정의 — `GetIntersectionBarycentricsKHR` / `FrontFaceKHR`처럼 후보 타입이 Triangle일 것을 추가로 요구하지 않는다. 따라서 "바운딩 박스 intersector의 `primitive_id`를 `Candidate`에서 얻는" 것은 Vulkan 측에서 적법하고 이 길은 가능하다. "자체 순회에 인라인할 수밖에 없다"로 바꿀 필요가 없다.
+검증 결론 하나를 더한다(우회를 피하려고): **AABB 후보의 primitive id는 얻을 수 있다**. `SPV_KHR_ray_query`의 `OpRayQueryGetIntersectionPrimitiveIndexKHR`에 대한 규정은 하나뿐이고 (`ProceedKHR`가 true를 돌려주지 않았을 때 미정의) `GetIntersectionBarycentricsKHR` / `FrontFaceKHR`처럼 후보 타입이 Triangle일 것을 추가로 요구하지 않는다. 따라서 "바운딩 박스 intersector의 `primitive_id`를 `Candidate`에서 얻는" 것은 Vulkan 측에서 적법하고 이 길은 가능하다. "자체 순회에 인라인할 수밖에 없다"로 바꿀 필요가 없다.
 
 ### 8.8 남은 셋을 모두 완료: 서명, 후보에서의 호출, 거절 철거(2026-12-12)
 
@@ -515,7 +515,7 @@ k_noop.air     -> DECODE OK: entries=1
 - 전체 air 테스트 619개: 617 passed / 1 failed / 1 ignored. 유일한 실패는 `metal2vulkan-validation/fixtures` 누락의 오래된 케이스 `container::tests::committed_air_fixtures_parse_and_link`로 이번 변경과 무관.
 - `metal2vulkan`의 `engine_intersector` 세 개는 모두 통과했지만 본机에 profiles가 없어 **명시적으로 skip**하고 근거로 쓰지 않는다.
 
-**"실제로 호출된다"에 무엇이 빠졌나**: 이번에 발행 측과 표 항목 게이트는 통과했다. 실행 시 읽을 어휘가 있으려면 "표에 이 `word`가 실제로 쓰여 있어야" 한다 — 게스트 `MTLIntersectionFunctionTable setFunction:atIndex:`는 가시 표의 `FUNCTION_TABLE_CREATE` + `function_table_set`을 지나고 쓰는 것은 `FunctionHandle`의 어휘다. 호스트 `RtFunctionTable`은 `rt::VisibleFunctionTable`을 감싸고 두 사슬의 어휘 표 입장은 일치한다(`pipeline::table::FunctionHandle`). 다음 단계는 실기 프로브: 게스트에서 `[[intersection(bounding_box)]]`가 붙은 커널을 컴파일하고 `functionHandleWithFunction:`으로 그 교차 함수의 handle을 얻어 `setFunction:atIndex:0`으로 교차 표에 바인딩하고 바운딩 박스만 있는 가속 구조에 `intersect()`를 쏘아 호스트 로그와 읽기 되돌림이 정말로 `OpRayQueryGenerateIntersectionKHR`에 도달하는지 본다. 프로브가 통과할 때까지 이 항목을 "통과했다"고 쓰지 않는다.
+**"실제로 호출된다"에 무엇이 빠졌나**: 이번에 발행 측과 표 항목 게이트는 통과했다. 실행 시 읽을 어휘가 있으려면 "표에 이 `word`가 실제로 쓰여 있어야" 한다: 게스트 `MTLIntersectionFunctionTable setFunction:atIndex:`는 가시 표의 `FUNCTION_TABLE_CREATE` + `function_table_set`을 지나고 쓰는 것은 `FunctionHandle`의 어휘다. 호스트 `RtFunctionTable`은 `rt::VisibleFunctionTable`을 감싸고 두 사슬의 어휘 표 입장은 일치한다(`pipeline::table::FunctionHandle`). 다음 단계는 실기 프로브: 게스트에서 `[[intersection(bounding_box)]]`가 붙은 커널을 컴파일하고 `functionHandleWithFunction:`으로 그 교차 함수의 handle을 얻어 `setFunction:atIndex:0`으로 교차 표에 바인딩하고 바운딩 박스만 있는 가속 구조에 `intersect()`를 쏘아 호스트 로그와 읽기 되돌림이 정말로 `OpRayQueryGenerateIntersectionKHR`에 도달하는지 본다. 프로브가 통과할 때까지 이 항목을 "통과했다"고 쓰지 않는다.
 
 ### 8.9 첫 항목 마감: 박스 intersector가 진짜 AABB 프리미티브를 지난다(2026-12-13)
 
@@ -533,9 +533,9 @@ k_noop.air     -> DECODE OK: entries=1
 - `-DSIDED=0`: `OUT_DISTANCE: 0.000000`, `OUT_CANDIDATE_TYPE: 0.0`, `INTERSECTOR_REFUSAL_HONOURED: OK`, `RESULT: PASS`.
 - 삼각 회귀(`tri.m`): `D=2.0000 prim=0.0 kind=1.0 geom=0.0`, `TRIANGLE_HIT: OK`.
 
-**5) 왜 이 두 벌이 자기증명이 아니라 근거인가.** 히트 거리 `1.000000`은 intersector 안에 쓴 상수 `distance = 1.0`이고 박스 표면의 기하 거리가 아니다(박스는 z∈[0,1], 광선은 z=-2에서 출발, 표면은 2.0이나 3.0을 보고해야 한다). 거리는 intersector의 반환값에서만 올 수 있고, 후보에서 실제로 호출되어 그 답이 히트로 제출되었음을 뜻한다. `OUT_CANDIDATE_TYPE=2.0`은 Metal의 `intersection_type::bounding_box`, 즉 제출된 교점 타입이 박스이지 삼각이 아니다. 거절 쪽은 같은 트리, 같은 광선, 같은 표에서 상수만 바꿔 끼우면 히트가 0이 된다 — 결과는 intersector의 `accept`가 정한다.
+**5) 왜 이 두 벌이 자기증명이 아니라 근거인가.** 히트 거리 `1.000000`은 intersector 안에 쓴 상수 `distance = 1.0`이고 박스 표면의 기하 거리가 아니다(박스는 z∈[0,1], 광선은 z=-2에서 출발, 표면은 2.0이나 3.0을 보고해야 한다). 거리는 intersector의 반환값에서만 올 수 있고, 후보에서 실제로 호출되어 그 답이 히트로 제출되었음을 뜻한다. `OUT_CANDIDATE_TYPE=2.0`은 Metal의 `intersection_type::bounding_box`, 즉 제출된 교점 타입이 박스이지 삼각이 아니다. 거절 쪽은 같은 트리, 같은 광선, 같은 표에서 상수만 바꿔 끼우면 히트가 0이 된다: 결과는 intersector의 `accept`가 정한다.
 
-**6) 아직 빠진 것(거짓 통과의 입장 없음).** 삼각/커브 intersector의 서명 모델링(`abi::IntersectionFunction::layout()`은 Triangle/Curve에서 여전히 `None`), 교차 함수 자체의 버퍼 경로(게스트 `setBuffer:offset:atIndex:`는 여전히 로그만), `supportsRaytracingFromRender`는 여전히 `false`, 객체 수준 표 의미 — 네 항목 미완. 껍데기 경로는 명시적 폴백으로 남긴다(`REIMS_BOX_AS_HULLS`). 그 경로에서 `primitive_id`는 "껍데기 삼각 번호 → 박스 번호"의 `/12` 되접기다.
+**6) 아직 빠진 것(거짓 통과의 입장 없음).** 삼각/커브 intersector의 서명 모델링(`abi::IntersectionFunction::layout()`은 Triangle/Curve에서 여전히 `None`), 교차 함수 자체의 버퍼 경로(게스트 `setBuffer:offset:atIndex:`는 여전히 로그만), `supportsRaytracingFromRender`는 여전히 `false`, 객체 수준 표 의미: 네 항목 미완. 껍데기 경로는 명시적 폴백으로 남긴다(`REIMS_BOX_AS_HULLS`). 그 경로에서 `primitive_id`는 "껍데기 삼각 번호 → 박스 번호"의 `/12` 되접기다.
 
 ### 8.10 둘째 항목 마감: 교차 함수의 자체 버퍼 경로(2026-12-13)
 
@@ -564,9 +564,9 @@ RESULT: PASS (0 failures)
 
 한 가지다: **`[[intersection(triangle, triangle_data)]]` 교차 함수가 서명 모델링, 파이프라인 선택, 발행, 각 삼각 후보에서의 진짜 호출까지 전 사슬이 실기에서 통과한다.**
 
-**1) 공식 입장을 먼저 확인(사용자 요구 "먼저 조사한 뒤 쓰라").** 삼각 intersector의 서명은 `bool f(uint primitive_id [[primitive_id]], uint geometry_id [[geometry_id]], float2 barycentric [[barycentric_coord]], device X *bufs [[buffer(0)]])`이고 `bool`(수락/거절)을 돌려주며 **distance 출력이 없다** — 거리는 쿼리 자체가 가진다. 박스만 `BoundingBoxResult { bool accept [[accept_intersection]]; float distance [[distance]] }`다. `[[geometry_id]]`는 생략 가능(실측 AIR 메타데이터는 `params=3, roles=[PrimitiveId, Barycentric]`). 부기: `opaque=YES`인 지오메트리는 Metal이 **교차 함수를 건너뛰고** 직접 히트로 처리한다(`MTLAccelerationStructureGeometryDescriptor.opaque` 공식 문서 원문). 출처: WWDC20 10012, WWDC21 10149, Apple 문서 `opaque`, `MTLAccelerationStructureGeometryDescriptor`.
+**1) 공식 입장을 먼저 확인(사용자 요구 "먼저 조사한 뒤 쓰라").** 삼각 intersector의 서명은 `bool f(uint primitive_id [[primitive_id]], uint geometry_id [[geometry_id]], float2 barycentric [[barycentric_coord]], device X *bufs [[buffer(0)]])`이고 `bool`(수락/거절)을 돌려주며 **distance 출력이 없다**: 거리는 쿼리 자체가 가진다. 박스만 `BoundingBoxResult { bool accept [[accept_intersection]]; float distance [[distance]] }`다. `[[geometry_id]]`는 생략 가능(실측 AIR 메타데이터는 `params=3, roles=[PrimitiveId, Barycentric]`). 부기: `opaque=YES`인 지오메트리는 Metal이 **교차 함수를 건너뛰고** 직접 히트로 처리한다(`MTLAccelerationStructureGeometryDescriptor.opaque` 공식 문서 원문). 출처: WWDC20 10012, WWDC21 10149, Apple 문서 `opaque`, `MTLAccelerationStructureGeometryDescriptor`.
 
-**2) ABI 모델링(`metal2vulkan-air/src/abi`).** `IntersectionParam`에 `GeometryId`, `Barycentric` 추가; `IntersectionFunction::layout()`은 kind로 분기: BoundingBox는 옛 논리를 유지; Triangle은 **stated roles가 `[PrimitiveId, GeometryId, Barycentric]`의 엄격 증가 부분수열**(`geometry_id` 건너뛰기 허용), `params >= stated.len()`, 결과는 `accept=true && distance=false`를 요구하고 아니면 `None`. `abi/module.rs::intersection_signature`는 `air.geometry_id`, `air.barycentric_coord`도 해석. 도중에 실제 오류를 밟았다: 초판은 "엄격 접두"를 요구해 실기에서 `layout=false`, plan이 intersector를 고르지 않아 삼각 후보는 `table_accepts`로 직접 confirm — 폴백 형태(`INTERSECTOR_RAN: FAIL` / `OUT_ISECT_COUNT: 0`, 단 `TRIANGLE_HIT: OK`). `RT isect plan:` 진단을 더해 실제 roles가 `[PrimitiveId, Barycentric]`임을 알고 부분수열 모델로 바꿔 `layout=true`, `chosen=true`.
+**2) ABI 모델링(`metal2vulkan-air/src/abi`).** `IntersectionParam`에 `GeometryId`, `Barycentric` 추가; `IntersectionFunction::layout()`은 kind로 분기: BoundingBox는 옛 논리를 유지; Triangle은 **stated roles가 `[PrimitiveId, GeometryId, Barycentric]`의 엄격 증가 부분수열**(`geometry_id` 건너뛰기 허용), `params >= stated.len()`, 결과는 `accept=true && distance=false`를 요구하고 아니면 `None`. `abi/module.rs::intersection_signature`는 `air.geometry_id`, `air.barycentric_coord`도 해석. 도중에 실제 오류를 밟았다: 초판은 "엄격 접두"를 요구해 실기에서 `layout=false`, plan이 intersector를 고르지 않아 삼각 후보는 `table_accepts`로 직접 confirm: 폴백 형태(`INTERSECTOR_RAN: FAIL` / `OUT_ISECT_COUNT: 0`, 단 `TRIANGLE_HIT: OK`). `RT isect plan:` 진단을 더해 실제 roles가 `[PrimitiveId, Barycentric]`임을 알고 부분수열 모델로 바꿔 `layout=true`, `chosen=true`.
 
 **3) 발행과 호출.** `lower/emit.rs::emit_intersection_function`은 "5 인자 + fat pointer 하나" 고정을 그만두고 `i.ep.params`를 순회: `IntersectionArgument`는 역할로 타입을 정하고(Origin/Direction→`vec3<f32>`, Min/MaxDistance→`f32`, PrimitiveId/GeometryId→`u32`, Barycentric→`vec2<f32>`), `IntersectorArgument`는 자체 인자 개수를 세며(각 `vec2<u32>` fat pointer), 반환 타입은 `i.result.distance`로 `{bool,f32}` 또는 `bool`. `lower/raytracing/emit.rs::traverse`는 kind로 분기: 삼각 intersector는 삼각 후보에서만 들어가 `RayQueryGetIntersectionPrimitiveIndexKHR` / `GeometryIndex` / `Barycentrics`(`vec2<f32>`)를 차례로 뽑아 `ids` 순서로 인자를 구성하고 끝에 fat pointer를 붙인 뒤 호출하며, 반환 `bool`로 `confirm`을 정한다. `lower/select.rs`의 `Intersector`는 `kind` / `result`를 가지고 `EmitCx`가 발행 측과 호출 측으로 나른다.
 
@@ -593,7 +593,7 @@ RESULT: PASS (0 failures)
 
 ### 8.12 넷째 항목 마감: 렌더 파이프라인 안의 광선(`supportsRaytracingFromRender`가 진짜 true)(2026-12-13)
 
-이 항목은: **프래그먼트 셰이더가 render pass 안에서 스스로 광선을 쏘고 히트를 읽는 것**, 그리고 `supportsRaytracingFromRender`가 0에서 1이 되는 것 — "플래그를 열어 위장"이 아니라 먼저 프로브 근거가 있고 나서 답을 바꾼 것이다.
+이 항목은: **프래그먼트 셰이더가 render pass 안에서 스스로 광선을 쏘고 히트를 읽는 것**, 그리고 `supportsRaytracingFromRender`가 0에서 1이 되는 것. 프로브 근거가 나온 뒤에 답을 바꾼 것이고, 플래그를 열어 위장한 것이 아니다.
 
 **1) 능력을 먼저 증명하고 나중에 플래그를 바꾼다.** 프래그먼트 프로브 `fragrt.m`: 전체 화면 삼각으로 1×1 픽셀을 그리고, 프래그먼트 함수 `fragment float4 f_ray(primitive_acceleration_structure accel [[buffer(0)]])`가 `intersector<triangle_data>`로 삼각 BLAS에 `(0.25,0.25,-2)`에서 `+z` 방향 광선을 쏘고 히트 거리를 컬러 어태치먼트에 쓰며 blit로 읽어 돌린다. **플래그가 아직 0이던 옛 exe**에서도 이미 통과했다:
 
@@ -638,13 +638,13 @@ Metal 3.1의 커브에는 두 개의 독립된 구멍이 있다: **지오메트�
 
 **1) 공식 입장을 정확히 읽는다.** descriptor 필드는 `controlPointBuffer(+Offset)`, `controlPointCount`, `controlPointFormat`(Float3=30, Float=28, Float4=31), `controlPointStride`(0은 컴팩트), `radiusBuffer(+Offset)`, `radiusFormat`, `radiusStride`(0은 4), `indexBuffer(+Offset)`, `indexType`, `segmentCount`, `segmentControlPointCount`(2/3/4), `curveType`(Round=0/Flat=1), `curveBasis`(BSpline=0/CatmullRom=1/Linear=2/Bezier=3), `curveEndCaps`(None=0/Disk=1/Sphere=2). 커브 intersector의 서명은 `accept_intersection`만(**distance 없음**), 입력에 `curve_parameter`(float, Metal이 계산해 넘긴다)가 늘고, `intersection_type::curve`의 값은 **3**(none 0 / triangle 1 / box 2).
 
-**2) 게스트 측: SDK가 오래되어 이름으로 클래스를 얻는다.** 게스트 헤더에 `MTLCurveBasis`, `MTLCurveGeometryDescriptor`는 0 히트. 그래서 descriptor는 `NSClassFromString(@"MTLAccelerationStructureCurveGeometryDescriptor")` + KVC로 필드를 채운다. 인코더는 `respondsToSelector:@selector(controlPointBuffer)`로 커브 지오메트리를 인식. `RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_CURVES 0x224` 추가(7개 u64 + 11개 u32 + 명시 `reserved`, 총 112 바이트. 아니면 끝 44 바이트의 8바이트 정렬 패딩으로 `IntoBytes`가 E0277). `RgfxMetalDevice+Queries.mm::rgfxASTriangles`에 `segmentCount * 256` 계상을 더했다 — 더하지 않으면 커브 descriptor가 0 삼각으로 1 페이지 4096 바이트만 받아 호스트의 세분화가 들어가지 못한다(`CURVE sizes=4198400`의 폴백 값으로 나타난다).
+**2) 게스트 측: SDK가 오래되어 이름으로 클래스를 얻는다.** 게스트 헤더에 `MTLCurveBasis`, `MTLCurveGeometryDescriptor`는 0 히트. 그래서 descriptor는 `NSClassFromString(@"MTLAccelerationStructureCurveGeometryDescriptor")` + KVC로 필드를 채운다. 인코더는 `respondsToSelector:@selector(controlPointBuffer)`로 커브 지오메트리를 인식. `RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_CURVES 0x224` 추가(7개 u64 + 11개 u32 + 명시 `reserved`, 총 112 바이트. 아니면 끝 44 바이트의 8바이트 정렬 패딩으로 `IntoBytes`가 E0277). `RgfxMetalDevice+Queries.mm::rgfxASTriangles`에 `segmentCount * 256` 계상을 더했다: 더하지 않으면 커브 descriptor가 0 삼각으로 1 페이지 4096 바이트만 받아 호스트의 세분화가 들어가지 못한다(`CURVE sizes=4198400`의 폴백 값으로 나타난다).
 
 **3) 호스트 측: 커브를 관형 삼각 메시로 테셀레이션.** `rt_platform/curve.rs` 신설: `SAMPLES=9`, `SIDES=6`, 세그먼트마다 96 삼각, Linear/Bezier(3,4)/CatmullRom(4)/uniform BSpline(3,4) 가중치, 반지름은 같은 기저 함수로 보간, 수치 미분으로 접선을 얻어 직교 프레임, 출력은 **삼각 정점 전개**(triangle soup, 정점 수 = 3×삼각 수). 여기서 실제 버그를 밟았다: 초판은 링마다 54 정점만 내고 96×3=288 정점을 선언했으며, 인덱스 없는 Vulkan 삼각 지오메트리는 앞 54만 덮고 나머지는 0이라 광선이 헛돌았다(`OUT_HIT=0`). triangle soup으로 바꿔 `OUT_DIST=1.7500`.
 
-**4) 커브 intersector: ABI 모델링 + 후보에서의 호출 + 업스트림 세 곳의 거절 개방.** `abi/mod.rs`: `IntersectionParam::CurveParameter`; `layout()`에 `CURVE = [PrimitiveId, GeometryId, CurveParameter]`, 규칙은 삼각과 같다(엄격 증가 부분수열, 결과 `accept && !distance`); `abi/module.rs::intersection_signature`가 `air.curve_parameter`를 인식. `lower/emit.rs::emit_intersection_function`: `CurveParameter => f32t`. `lower/raytracing/emit.rs`: `curve_candidate()`가 후보 삼각을 `(segment, t)`로 변환 — `seg = prim/96`, `rem = prim%96`, `quad = rem>>1`, `ring = quad/6`, `half = rem&1`, `f = half==0 ? bary.y : bary.x+bary.y`, `t = (ring+f)/8`; `traverse`에 curve 분기(삼각 후보에서만 호출, 서명 순서로 seg/geom/t를 넘기고 `intersector_own`으로 fat pointer를 보태며 `bool` 수락이면 `ray_query_confirm`). 업스트림에 **명시적으로 "커브 미지원"이라 적힌 두 곳**이 있고 둘 다 대응으로 바꾸지 않으면 컴파일되지 않는다: `lower/raytracing/mod.rs`의 `if t.curve_data { return Err(...) }` 일괄 거절, `canon/intersector.rs::plan`의 `matches!(kind, BoundingBox | Triangle)` 필터(그래서 커브 intersector가 선택되지 않고 `chosen=false`). 안 바꾸면 오류는 각각 `curve tags refused`와 `Internal(Invariant)`.
+**4) 커브 intersector: ABI 모델링 + 후보에서의 호출 + 업스트림 세 곳의 거절 개방.** `abi/mod.rs`: `IntersectionParam::CurveParameter`; `layout()`에 `CURVE = [PrimitiveId, GeometryId, CurveParameter]`, 규칙은 삼각과 같다(엄격 증가 부분수열, 결과 `accept && !distance`); `abi/module.rs::intersection_signature`가 `air.curve_parameter`를 인식. `lower/emit.rs::emit_intersection_function`: `CurveParameter => f32t`. `lower/raytracing/emit.rs`: `curve_candidate()`가 후보 삼각을 `(segment, t)`로 변환: `seg = prim/96`, `rem = prim%96`, `quad = rem>>1`, `ring = quad/6`, `half = rem&1`, `f = half==0 ? bary.y : bary.x+bary.y`, `t = (ring+f)/8`; `traverse`에 curve 분기(삼각 후보에서만 호출, 서명 순서로 seg/geom/t를 넘기고 `intersector_own`으로 fat pointer를 보태며 `bool` 수락이면 `ray_query_confirm`). 업스트림에 **명시적으로 "커브 미지원"이라 적힌 두 곳**이 있고 둘 다 대응으로 바꾸지 않으면 컴파일되지 않는다: `lower/raytracing/mod.rs`의 `if t.curve_data { return Err(...) }` 일괄 거절, `canon/intersector.rs::plan`의 `matches!(kind, BoundingBox | Triangle)` 필터(그래서 커브 intersector가 선택되지 않고 `chosen=false`). 안 바꾸면 오류는 각각 `curve tags refused`와 `Internal(Invariant)`.
 
-**5) 실제 두 버그(모두 프로브로만 잡혔다).** `committed()`의 Type이 curve에서 무조건 상수 3을 써서 **미히트**여도 `type=3`을 보고해 거절 경로가 안 먹는 것처럼 보였다 — "쿼리가 진짜 committed(비 0)일 때만 3, 아니면 0"으로 변경. `committed()`의 PrimitiveId가 Vulkan의 삼각 번호(47)를 그대로 돌려줬는데 Metal의 커브 히트가 요구하는 것은 **세그먼트 번호**(0) — curve에서는 96으로 나누도록 변경. 더 숨은 것: 호출 지점이 후보를 `ray_query_get(..., true)`(committed 의미)로 읽어 후보 단계에서는 0이라 intersector의 `curve_parameter`가 항상 0. 삼각 분기가 `false`를 쓰고 있었으므로 그대로 베끼면 고쳐진다. 수정 후 intersector가 받는 세그먼트 인자는 0.5.
+**5) 실제 두 버그(모두 프로브로만 잡혔다).** `committed()`의 Type이 curve에서 무조건 상수 3을 써서 **미히트**여도 `type=3`을 보고해 거절 경로가 안 먹는 것처럼 보였다 ("쿼리가 진짜 committed(비 0)일 때만 3, 아니면 0"으로 변경. `committed()`의 PrimitiveId가 Vulkan의 삼각 번호(47)를 그대로 돌려줬는데 Metal의 커브 히트가 요구하는 것은 **세그먼트 번호**(0)) curve에서는 96으로 나누도록 변경. 더 숨은 것: 호출 지점이 후보를 `ray_query_get(..., true)`(committed 의미)로 읽어 후보 단계에서는 0이라 intersector의 `curve_parameter`가 항상 0. 삼각 분기가 `false`를 쓰고 있었으므로 그대로 베끼면 고쳐진다. 수정 후 intersector가 받는 세그먼트 인자는 0.5.
 
 **6) 실기 근거(exe 257,728,512 바이트, 게스트 번들 2,495,872 바이트).** `curvebuild.m`(지오메트리): `CURVE sizes=20480`, `RGXCURVE posted=1 segments=1 points=2 components=3 basis=2`, `OUT_HIT=1.0 OUT_DIST=1.7500 OUT_PRIM=47.0`, `CURVE_BUILD PASS`. 호스트 로그 `RT curves: segments=1 basis=2 points=2 tris=96 bytes=648`. `curveisect.m`(intersector): Linear 커브 하나(제어점 `(0,0,0)-(1,0,0)`, 반지름 0.25, uint16 인덱스), `intersector<curve_data>`가 `(0.5,-2,0)`에서 `+y`로; intersector 자체 `[[intersection(curve, curve_data)]]`가 `primitive_id`/`curve_parameter` + 자체 `[[buffer(0)]]`를 받고 `tparam >= ctl[0]`으로 받아들인다:
 
@@ -663,11 +663,11 @@ INTERSECTOR_REFUSAL_HONOURED 모두 OK        RESULT: PASS (0 failures)
 
 ### 8.14 여섯째 항목 마감: 객체 수준 표 의미(표 색인의 두 절반, 빈 항목은 호출하지 않음)(2026-12-13)
 
-여섯째 항목의 구멍은 "intersector를 호출할 수 있느냐"가 아니라 **어느 항목으로 호출하느냐**다. 양쪽의 공식 입장을 함께 읽어야 한다: **Metal**(Apple 문서 `intersectionFunctionTableOffset`)은 표 색인 = 인스턴스의 offset + 지오메트리의 offset, 원문 "Metal adds this offset to the instance offset … The sum of these offsets provides an index"; **Vulkan**(GLSL `gl_RayQueryCandidateIntersection` / SPIR-V ray query의 `InstanceShaderBindingTableRecordOffset`)은 ray query가 인스턴스의 절반만 돌려주고 원문 "for ray queries this member has no functional effect, but is provided for completeness". 지오메트리의 절반은 **번역 계층이 스스로 더해야 한다**.
+여섯째 항목의 구멍은 **어느 항목으로 호출하느냐**다. 호출할 수 있느냐는 이미 정리됐다. 양쪽의 공식 입장을 함께 읽어야 한다: **Metal**(Apple 문서 `intersectionFunctionTableOffset`)은 표 색인 = 인스턴스의 offset + 지오메트리의 offset, 원문 "Metal adds this offset to the instance offset … The sum of these offsets provides an index"; **Vulkan**(GLSL `gl_RayQueryCandidateIntersection` / SPIR-V ray query의 `InstanceShaderBindingTableRecordOffset`)은 ray query가 인스턴스의 절반만 돌려주고 원문 "for ray queries this member has no functional effect, but is provided for completeness". 지오메트리의 절반은 **번역 계층이 스스로 더해야 한다**.
 
 **1) 호스트 측: 두 절반을 더해 인스턴스 레코드 오프셋에 쓴다.** `rt_platform/acceleration.rs`: `AccelerationStructure`에 `table_offset: AtomicU32`와 `table_offset()` / `set_table_offset()`; `build_triangles` / `build_aabbs`의 끝 인자로 지오메트리 offset을 받아 기록; `build_instances`에 `tables: &[u32]`, 인스턴스마다 `table = instance_offset + geometry_table`, `0x00ff_ffff` 초과는 거절(24비트에 안 들어감), `instance_shader_binding_table_record_offset_and_flags = Packed24_8::new(table, flags)`. `rt_platform/device.rs` 세 층 투과(`CurveBuild`에 `table_offset`, 세 build trait 메서드에 `_table_offset`, instances에 `_tables`). wire: 삼각 레코드의 `_pad`를 `intersection_table_offset`으로 개칭(여전히 80 바이트), 박스 레코드 40→48 바이트, 커브 레코드 13→14 u32; `decode/mod.rs` 세 곳 투과 + `PendingBuild.table_offset` + 공유 `geometry_tables: Mutex<HashMap<u64,u32>>`(게스트 AS 객체 id로 지오메트리 offset을 기록하고 인스턴스 구축 시 꺼낸다. "지연 구축이 아직 끝나지 않아 0을 읽는" 것을 피함). 게스트: `RgfxSerializer.cpp/.hpp`의 세 인코딩 함수가 인자를 받아 쓰고, `RgfxAccelerationStructureEncoder.mm` 세 곳이 `intersectionFunctionTableOffset`을 넘기며(커브는 `respondsToSelector` 보호, 옛 SDK에 속성이 없다), `RgfxCurveGeometryDescriptor` 프로토콜에 속성 소유자를 보탠다(안 보태면 `-Werror`가 통과하지 않는다).
 
-**2) 객체 수준 의미: 표 항목이 호출 여부를 정한다.** 구멍: `lower/raytracing/emit.rs::traverse()`의 삼각 intersector 분기(`else` 분기)는 후보가 삼각이면 **무조건** `fb.call`. `intersector_bound()`(476–505행)라는 "이 entry가 정말 본 intersector를 갖는지" 판정 함수는 **작성되어 있고 전체 파일에서 호출 지점이 0**. 결과, 표의 entry 0에 아무것도 설정하지 않아도 호출된다 — Metal에서는 일어나면 안 되는 일이다(미설정 entry는 이 교차를 무시하고 후보를 제출하지 않는다). 수정: `reached = triangle && intersector_bound(fb, query, table, c.word)`; 표가 없을 때(`table.is_none()`)는 "각 삼각 후보가 intersector에 도달하는" 옛 동작을 유지(표가 없으면 판정할 "항목"이 없다). `intersector_bound`는 `InstanceShaderBindingTableRecordOffset`을 index로 읽고 `SIZE_WORD`/`FIRST_ENTRY_WORD`로 범위 안 entry를 얻으며, 범위 밖은 0, 마지막에 intersector 자체의 `FunctionHandle` 어휘와 비교(`NULL_WORD`/`RESERVED_WORD`는 자명하게 불일치).
+**2) 객체 수준 의미: 표 항목이 호출 여부를 정한다.** 구멍: `lower/raytracing/emit.rs::traverse()`의 삼각 intersector 분기(`else` 분기)는 후보가 삼각이면 **무조건** `fb.call`. `intersector_bound()`(476-505행)라는 "이 entry가 정말 본 intersector를 갖는지" 판정 함수는 **작성되어 있고 전체 파일에서 호출 지점이 0**. 결과, 표의 entry 0에 아무것도 설정하지 않아도 호출된다: Metal에서는 일어나면 안 되는 일이다(미설정 entry는 이 교차를 무시하고 후보를 제출하지 않는다). 수정: `reached = triangle && intersector_bound(fb, query, table, c.word)`; 표가 없을 때(`table.is_none()`)는 "각 삼각 후보가 intersector에 도달하는" 옛 동작을 유지(표가 없으면 판정할 "항목"이 없다). `intersector_bound`는 `InstanceShaderBindingTableRecordOffset`을 index로 읽고 `SIZE_WORD`/`FIRST_ENTRY_WORD`로 범위 안 entry를 얻으며, 범위 밖은 0, 마지막에 intersector 자체의 `FunctionHandle` 어휘와 비교(`NULL_WORD`/`RESERVED_WORD`는 자명하게 불일치).
 
 **3) 실기 근거.** 프로브 `insttable.m`을 **구조마다 한 번의 단일 사이트 dispatch**로 재구성(`k_b` 세 연발, A/B/C 각 한 예), 각 trace를 단독 dispatch해 다중 사이트 간섭을 피함:
 
@@ -694,7 +694,7 @@ TWO_SITES: first 2.00/0.0 second 2.00/2.0        (두 표: 두 번의 호출이 
 TWO_SITES_SWAPPED: 계수가 바인딩 순서를 따르며 새 끝 표로
 ```
 
-결론: **후속 사이트는 억제되지 않는다**, 다중 사이트 호출은 일어난다. 진짜 문제는 argument buffer 슬롯 — 한 dispatch에 합성 intersector argument slot은 하나(`INTERSECTOR_ARGUMENT_SLOT_BASE = 30`, 그리고 `< BUFFER_SLOTS = 31`)뿐이고, 여러 교차 함수 표를 동시에 바인딩하면 나중 것이 앞을 덮어 intersector는 끝 표의 `[[buffer(n)]]`을 받는다. 이것은 **단일 합성 슬롯의 설계 제약**이지 "호출되지 않음"이 아니다. 한 dispatch에서 여러 표가 각자 인자를 가지려면 합성 슬롯을 "단일 30"에서 "30 + k"로 늘려 표 id로 분기하고, `BUFFER_SLOTS`를 올리고, 게스트 `setBuffer:offset:atIndex:`에 표 id를 실어야 한다 — wire와 슬롯 예산에 닿는 독립 항목이라 이번 라운드에 함부로 바꾸지 않았다.
+결론: **후속 사이트는 억제되지 않는다**, 다중 사이트 호출은 일어난다. 진짜 문제는 argument buffer 슬롯 (한 dispatch에 합성 intersector argument slot은 하나(`INTERSECTOR_ARGUMENT_SLOT_BASE = 30`, 그리고 `< BUFFER_SLOTS = 31`)뿐이고, 여러 교차 함수 표를 동시에 바인딩하면 나중 것이 앞을 덮어 intersector는 끝 표의 `[[buffer(n)]]`을 받는다. 이것은 **단일 합성 슬롯의 설계 제약**이지 "호출되지 않음"이 아니다. 한 dispatch에서 여러 표가 각자 인자를 가지려면 합성 슬롯을 "단일 30"에서 "30 + k"로 늘려 표 id로 분기하고, `BUFFER_SLOTS`를 올리고, 게스트 `setBuffer:offset:atIndex:`에 표 id를 실어야 한다) wire와 슬롯 예산에 닿는 독립 항목이라 이번 라운드에 함부로 바꾸지 않았다.
 
 ### 8.15 둘째 항목 마감: 렌더 단계에서 가시 함수 표 읽기(2026-12-13)
 
@@ -717,7 +717,7 @@ PIXEL R=255 G=0 B=0 A=255
 TABLE_READ: OK
 ```
 
-요점: `is_null_visible_function_table`은 실표가 바인딩되어 있으면 false를 돌려주고 프래그먼트는 "비어 있지 않음" 분기로 빨강을 출력 — 이것이 "표를 읽었다"는 뜻이다. 변경 전에는 같은 프로브가 `RENDER_PIPELINE`에서 거절되었다.
+요점: `is_null_visible_function_table`은 실표가 바인딩되어 있으면 false를 돌려주고 프래그먼트는 "비어 있지 않음" 분기로 빨강을 출력: 이것이 "표를 읽었다"는 뜻이다. 변경 전에는 같은 프로브가 `RENDER_PIPELINE`에서 거절되었다.
 
 같은 기동 안에서 이어서 `insttable`을 돌려 여섯 항목 회귀에 영향이 없음을 확인: `A_INSTANCE_OFFSET` 2.0/1 OK, `B_GEOMETRY_OFFSET` 2.0/1 OK, `C_NO_OFFSET` -1/0 OK. 남은 것은 두 표 인자 두 항목(여덟째 항목, 별도).
 
@@ -731,11 +731,11 @@ Metal의 의미는 "인자가 교차 함수 표의 객체에 바인딩된다"이
 
 **시도 2｜호스트만 29로 바인딩**: 실기 `ERROR_DEVICE_LOST at vkQueueSubmit2`, `BLAS_BUILD_* FAILED … victim of GPU error/recovery`.
 
-**시도 3｜계측**: 호스트가 `RT isectroot: table_slot=Some(3) slot=27`을 찍지만 `RT table bind`는 한 번도 찍히지 않음 — "슬롯 번호는 레이아웃/계획에 실제로 존재해야 한다"를 증명.
+**시도 3｜계측**: 호스트가 `RT isectroot: table_slot=Some(3) slot=27`을 찍지만 `RT table bind`는 한 번도 찍히지 않음: "슬롯 번호는 레이아웃/계획에 실제로 존재해야 한다"를 증명.
 
-**시도 4｜오프셋 판별**: 호출 지점의 포인터 오프셋을 0에서 16 바이트로 바꾸면 A/B의 `calls`가 1→0, C는 원래 0 — intersector는 호출 지점이 넘긴 base+offset을 쓴다(오프셋이 허용된다)는 것이지 고정 루트 번호가 아님을 증명.
+**시도 4｜오프셋 판별**: 호출 지점의 포인터 오프셋을 0에서 16 바이트로 바꾸면 A/B의 `calls`가 1→0, C는 원래 0: intersector는 호출 지점이 넘긴 base+offset을 쓴다(오프셋이 허용된다)는 것이지 고정 루트 번호가 아님을 증명.
 
-**시도 5｜패킹 버퍼**: 루트 번호는 30 그대로, `표 슬롯 × 4096` 오프셋, 호스트가 각 표의 인자를 한 덩어리 호스트 측 scratch 버퍼에 복사해 30에 일괄 바인딩. 컴파일 통과, 실기 A/B/C 모두 `calls 0`. 원인은 인자 버퍼가 게스트 메모리인데 intersector가 호스트 측 패킹 버퍼에 쓰고 게스트 자신의 `ctl`이 되쓰기를 보지 못함 — 방향의 오류.
+**시도 5｜패킹 버퍼**: 루트 번호는 30 그대로, `표 슬롯 × 4096` 오프셋, 호스트가 각 표의 인자를 한 덩어리 호스트 측 scratch 버퍼에 복사해 30에 일괄 바인딩. 컴파일 통과, 실기 A/B/C 모두 `calls 0`. 원인은 인자 버퍼가 게스트 메모리인데 intersector가 호스트 측 패킹 버퍼에 쓰고 게스트 자신의 `ctl`이 되쓰기를 보지 못함: 방향의 오류.
 
 **시도 6｜합성 인자 슬롯 8개**: ABI에 intersector용 `ParamBinding` 7개 추가(가짜 AIR 인자 번호), 호출 지점의 루트는 `slot_root(slot_root(30 - table_slot))`, 호스트는 `30 - (s+index)`로 바인딩. 파이프라인은 서지만(`COMPUTE_PIPELINE: OK`, `FUNCTION_HANDLE: OK`, `INTERSECTION_TABLE: OK`) `BLAS_BUILD_0/1` 모두 `FAILED`, 호스트 `device … was lost at vkWaitSemaphores`. 원인: `memory/plan.rs`는 "실제로 참조되는" 인자에만 슬롯을 세운다(`if !u.referenced { continue; }`). 가짜 인자 번호는 참조되지 않고 함수 서명과도 맞지 않아 슬롯이 존재하지 않는다.
 
@@ -748,7 +748,7 @@ location: Function { func: "tri_isect", block: 0, inst: 0 }
 
 즉 교차 함수의 첫 명령. 원인은 같은 두 절반의 모순: 계획 계층은 "인자 = 8개 요소 루트"를 요구하고, 하강 계층(`lower/access/buffer_table.rs::table_operand`)은 "표 요소 접근은 반드시 요소 색인을 동반한다"만 허용하며, 교차 함수는 보통 포인터 참조 해석이라 색인이 없다.
 
-**결론**: 이 번역 계층의 `[[buffer(n)]]` 모델링은 "한 인자 ↔ 한 슬롯, 참조 인자에만 슬롯"이고 `count != 1`은 `AccessCause::BufferArray`로 직접 거절. 진짜로 통과시키려면 "한 인자가 여러 descriptor를 사상하고 실행 시 번호로 고르는" 새 포인터 표현이 필요하고 계획 계층과 하강 계층을 모두 바꿔야 한다 — 새 기능이지 수리가 아니다. 문서에 적어 두고 앞으로 위 일곱 번을 반복하지 않는다. 알려진 두 개의 올바른 장기 방향: ① `VK_KHR_buffer_device_address`(`PhysicalStorageBuffer` 직접 참조 해석, 다만 모든 디바이스 포인터 표현을 "슬롯+오프셋"에서 "호스트 64비트 주소"로 바꿔야 하고 방문/원자/복사/ICB 재생과 통과한 여섯 항목에 파급); ② 호스트 측 병합 구역 + copy-in/copy-out 동기(게스트 가시 병합 버퍼와 인자 읽기·쓰기 집합의 식별이 새로 필요).
+**결론**: 이 번역 계층의 `[[buffer(n)]]` 모델링은 "한 인자 ↔ 한 슬롯, 참조 인자에만 슬롯"이고 `count != 1`은 `AccessCause::BufferArray`로 직접 거절. 진짜로 통과시키려면 "한 인자가 여러 descriptor를 사상하고 실행 시 번호로 고르는" 새 포인터 표현이 필요하고 계획 계층과 하강 계층을 모두 바꿔야 한다: 새 기능이지 수리가 아니다. 문서에 적어 두고 앞으로 위 일곱 번을 반복하지 않는다. 알려진 두 개의 올바른 장기 방향: ① `VK_KHR_buffer_device_address`(`PhysicalStorageBuffer` 직접 참조 해석, 다만 모든 디바이스 포인터 표현을 "슬롯+오프셋"에서 "호스트 64비트 주소"로 바꿔야 하고 방문/원자/복사/ICB 재생과 통과한 여섯 항목에 파급); ② 호스트 측 병합 구역 + copy-in/copy-out 동기(게스트 가시 병합 버퍼와 인자 읽기·쓰기 집합의 식별이 새로 필요).
 
 ## 九、2026-12-15 문서 대 소스 대조: 고친 오류
 

@@ -4,7 +4,7 @@ Languages: **中文** · [English](README.en.md) · [日本語](README.ja.md) ·
 
 [reims-vgpu](https://github.com/steelbrain/reims-vgpu) 是个虚拟 GPU。它拿宿主显卡的 Vulkan 驱动，加上一套自己写的 macOS 驱动，让 QEMU 里的 x86-64 macOS 有硬件加速的图形。
 
-这个仓库不含上游的完整源码，放的是五样东西，每样都能自己核：我们改过的文件；改完在这台 Windows 机器上跑出来的分数；驱动这台虚拟机用的宿主脚本（那会儿没有 SSH，全靠它们）；编出来的二进制，走 Release 不进 git；还有一张光追出图，Blender Cycles 渲的 2K，命令、终端输出、屏幕实拍和哈希一起给，见 [docs/proof/raytracing-barbershop](docs/proof/raytracing-barbershop/README.md)。
+这个仓库不含上游的完整源码，放的是五样东西，每样都能自己核：我们改过的文件；改完在这台 Windows 机器上跑出来的分数；驱动这台虚拟机用的宿主脚本；编出来的二进制，走 Release 不进 git；还有一张光追出图，Blender Cycles 渲的 2K，命令、终端输出、屏幕实拍和哈希一起给，见 [docs/proof/raytracing-barbershop](docs/proof/raytracing-barbershop/README.md)。
 
 每份文档都有七种语言，中英日韩德西法，点下面任意一行进去：
 
@@ -60,7 +60,7 @@ sudo cp build/reims-graphics.bundle/Contents/MacOS/reims-graphics \
 
 这里有三个坑。库和 QEMU 要用同一份 `reims_vgpu.h` 编出来成对换，`struct_size` 是版本守卫，尺寸对不上，创建设备时就被拒。那个系统路径上 `codesign` 会报 `Operation not permitted`，不管它，unsigned 照样能加载。装完重启客户机，能进桌面，`系统信息` 里显卡写 `AMD - GeForce RTX 5060 Ti`、`Metal Support: Metal 4`，这三块才算接上。
 
-启动参数都写在 `scripts/launch-qemu.cmd` 里，照抄的时候改三处路径就行：QEMU 本体和 `-L` 指的那个 share 目录，`D:\ReimsVMs\mac` 底下的 OVMF、OpenCore 和磁盘，还有图形设备那个 option ROM。要紧的参数是 `-accel whpx`、`-smp 6`（按你的物理核心数改，改了得重新测）、`-m 8192M`、`-device reims-graphics-pci,…,resolution=2560x1440`，还有 `-display none`。`-display none` 意味着没有窗口可以点，往客户机投键鼠用 `scripts/vmclick.ps1` 和 `vmtype.ps1`，截图用 QMP 的 `screendump`，用法在下面「宿主端脚本」。客户机和宿主之间没有共享目录，取文件走客户机的 ssh 或 scp。
+启动参数都写在 `scripts/launch-qemu.cmd` 里，照抄的时候改三处路径就行：QEMU 本体和 `-L` 指的那个 share 目录，`D:\ReimsVMs\mac` 底下的 OVMF、OpenCore 和磁盘，还有图形设备那个 option ROM。要紧的参数是 `-accel whpx`、`-smp 6`（按你的物理核心数改，改了得重新测）、`-m 8192M`、`-device reims-graphics-pci,…,resolution=2560x1440`，还有 `-display none`。`-display none` 意味着没有窗口，往客户机送按键、从客户机取屏幕都走 QMP，脚本在下面「宿主端脚本」。客户机和宿主之间没有共享目录。
 
 跑个分试试。客户机里装 Geekbench，`https://cdn.geekbench.com/Geekbench-6.5.0-Mac.zip`，官网下载页在有些网络下会回 403，用这个 CDN 直链稳。先 `defaults write com.primatelabs.Geekbench6 AgreedToEULA -bool true` 把开头两个框绕过去，然后 `--compute Metal` 跑一次，差不多一分钟。分数怎么读、一次要记哪四样，见 [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md)。
 
@@ -209,18 +209,15 @@ QEMU 那边不受影响，能钉死。基线是 `c143c2f437a0c6388bc90091aab8518
 
 ## 宿主端脚本
 
-这套环境没有 SSH，`-display none` 启的 QEMU 也没有 `hostfwd`，没有共享目录，当时只能靠下面这几个脚本操作。
+`-display none` 启的 QEMU 没有 `hostfwd`，也没有共享目录，操作客户机靠下面这几个脚本。
 
 | 脚本 | 作用 |
 | --- | --- |
 | `scripts/launch-qemu.cmd` | 本机实际跑的 QEMU 命令：WHPX、6 SMP、8GB、q35、`reims-graphics-pci` 2560x1440、user 网络。里面的路径，`D:\ReimsVMs` 和 QEMU 的位置，是这台机器的，记得改。 |
 | `scripts/qmp.ps1` | 通过 unix socket 发一条 QMP 命令（`-Socket`），比如 `screendump` |
 | `scripts/qmpseq.ps1` | 一次完整 QMP 会话：截图，按 qcode 每 120ms 逐键发送，或者输入整段文本 |
-| `scripts/vmclick.ps1` | 给 QEMU 窗口投 `WM_MOUSEMOVE`、`WM_LBUTTONDOWN`、`WM_LBUTTONUP`，点客户机，坐标取客户机帧缓冲的 |
-| `scripts/vmtype.ps1` | 往客户机逐键输文本，大写字母和符号用 shift 组合 |
-| `scripts/vmdrag.ps1` | 在客户机里拖窗口 |
 
-写 `vmclick.ps1` 是因为 QMP 自带的鼠标注入在这台机器上不管用。所有带 `btn` 或者 `rel`/`abs` 的 `input-send-event` 都回 `{"return": {}}`，客户机既不动也看不到点击。键盘走 QMP 是好的，前提是一条一条发，一次塞 30 个以上就会丢键。把窗口客户区对准客户机帧缓冲做 1:1 映射（这台虚拟机 2336x1316，窗口原点在屏幕 112,24），投出去的坐标就等于客户机坐标。
+键盘走 QMP 是好的，前提是一条一条发，一次塞 30 个以上就会丢键。
 
 ## 出问题了怎么问：先把日志抓下来
 

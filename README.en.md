@@ -4,7 +4,7 @@ Languages: **中文** · [English](README.en.md) · [日本語](README.ja.md) ·
 
 [reims-vgpu](https://github.com/steelbrain/reims-vgpu) is a virtual GPU. It takes the host card's Vulkan driver and a macOS driver of its own, and gives macOS x86-64 inside QEMU hardware-accelerated graphics.
 
-This repository does not hold upstream's full source. It holds five things, each of which you can check yourself: the files we changed; the scores those changes produced on this Windows machine; the host scripts that drive this virtual machine (there was no SSH then, these were the only way in); the binaries, delivered through Releases and never committed to git; and one finished ray-traced frame, 2K from Blender Cycles, shipped with the command, the terminal output, screen captures and the hash, in [docs/proof/raytracing-barbershop](docs/proof/raytracing-barbershop/README.md).
+This repository does not hold upstream's full source. It holds five things, each of which you can check yourself: the files we changed; the scores those changes produced on this Windows machine; the host scripts that drive this virtual machine; the binaries, delivered through Releases and never committed to git; and one finished ray-traced frame, 2K from Blender Cycles, shipped with the command, the terminal output, screen captures and the hash, in [docs/proof/raytracing-barbershop](docs/proof/raytracing-barbershop/README.md).
 
 Every document exists in seven languages, Chinese, English, Japanese, Korean, German, Spanish and French. Any row below takes you there.
 
@@ -60,7 +60,7 @@ sudo cp build/reims-graphics.bundle/Contents/MacOS/reims-graphics \
 
 Three traps here. The library and QEMU have to be built from the same `reims_vgpu.h` and swapped as a pair; `struct_size` guards the version and a mismatch is rejected when the device is created. On that system path `codesign` reports `Operation not permitted`; ignore it, an unsigned build loads anyway. After a reboot the guest has to reach the desktop and System Information has to show the GPU as `AMD - GeForce RTX 5060 Ti` with `Metal Support: Metal 4`; then the three parts are connected.
 
-The launch parameters sit in `scripts/launch-qemu.cmd`. If you copy it, change three paths: the QEMU binary and the share directory its `-L` points at, the OVMF, OpenCore and disk under `D:\ReimsVMs\mac`, and the graphics device's option ROM. The parameters that matter are `-accel whpx`, `-smp 6` (set it to your physical core count, and re-measure if you change it), `-m 8192M`, `-device reims-graphics-pci,…,resolution=2560x1440`, and `-display none`. With `-display none` there is no window to click, so send keyboard and mouse with `scripts/vmclick.ps1` and `vmtype.ps1` and take screenshots with QMP `screendump`; usage is under "Host-side scripts" below. Guest and host have no shared directory, so move files out through the guest's ssh or scp.
+The launch parameters sit in `scripts/launch-qemu.cmd`. If you copy it, change three paths: the QEMU binary and the share directory its `-L` points at, the OVMF, OpenCore and disk under `D:\ReimsVMs\mac`, and the graphics device's option ROM. The parameters that matter are `-accel whpx`, `-smp 6` (set it to your physical core count, and re-measure if you change it), `-m 8192M`, `-device reims-graphics-pci,…,resolution=2560x1440`, and `-display none`. With `-display none` there is no window, so sending keys to the guest and taking screenshots both go through QMP; the scripts are under "Host-side scripts" below. Guest and host have no shared directory.
 
 Run a benchmark to see it work. Install Geekbench in the guest from `https://cdn.geekbench.com/Geekbench-6.5.0-Mac.zip`; the official download page returns 403 on some networks, this CDN link is steadier. Run `defaults write com.primatelabs.Geekbench6 AgreedToEULA -bool true` to skip the first two dialogs, then run once with `--compute Metal`, about a minute. How to read the score and the four things to record each run are in [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md).
 
@@ -208,18 +208,15 @@ Licence. Upstream code is redistributed under GPL-2.0-or-later or LGPL-3.0-or-la
 
 ## Host-side scripts
 
-There was no SSH on this setup, and the QEMU started with `-display none` had no `hostfwd` and no shared directory. These scripts were the only way to operate it.
+The QEMU started with `-display none` has no `hostfwd` and no shared directory, so operating the guest goes through these scripts.
 
 | Script | Purpose |
 | --- | --- |
 | `scripts/launch-qemu.cmd` | the QEMU command this machine actually runs: WHPX, 6 SMP, 8GB, q35, `reims-graphics-pci` 2560x1440, user networking. The paths inside, `D:\ReimsVMs` and the QEMU location, are this machine's; change them. |
 | `scripts/qmp.ps1` | sends one QMP command over the unix socket (`-Socket`), for example `screendump` |
 | `scripts/qmpseq.ps1` | a whole QMP session: screenshot, then keys one at a time by qcode every 120ms, or type a block of text |
-| `scripts/vmclick.ps1` | posts `WM_MOUSEMOVE`, `WM_LBUTTONDOWN` and `WM_LBUTTONUP` to the QEMU window to click in the guest, with coordinates from the guest framebuffer |
-| `scripts/vmtype.ps1` | types text into the guest key by key, uppercase letters and symbols via shift combinations |
-| `scripts/vmdrag.ps1` | drags a window inside the guest |
 
-`vmclick.ps1` exists because QMP's built-in mouse injection does not work here. Every `input-send-event` with `btn` or `rel`/`abs` returns `{"return": {}}`, and the guest neither moves nor sees a click. The keyboard over QMP works, as long as events go one at a time; put 30 or more in at once and keys get dropped. Line the window's client area up with the guest framebuffer one to one (this VM is 2336x1316 with the window origin at screen 112,24) and the posted coordinates equal guest coordinates.
+The keyboard over QMP works, as long as events go one at a time; put 30 or more in at once and keys get dropped.
 
 ## When something breaks: get the log first
 

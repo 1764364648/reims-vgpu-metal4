@@ -4,7 +4,7 @@ Languages: [中文](README.md) · [English](README.en.md) · [日本語](README.
 
 [reims-vgpu](https://github.com/steelbrain/reims-vgpu) ist eine virtuelle GPU. Sie nimmt den Vulkan-Treiber der Host-Grafikkarte und einen eigenen macOS-Treiber und gibt macOS x86-64 in QEMU hardwarebeschleunigte Grafik.
 
-Dieses Repository enthält nicht den vollständigen Upstream-Quellcode. Es enthält fünf Dinge, und jedes davon lässt sich selbst nachprüfen: die Dateien, die wir geändert haben; die Punkte, die diese Änderungen auf dieser Windows-Maschine ergeben haben; die Host-Skripte, mit denen diese virtuelle Maschine gefahren wird (damals gab es kein SSH, das war der einzige Zugang); die Binärdateien, über Releases verteilt und nie in git eingecheckt; und ein fertig gerendertes Raytracing-Bild, 2K aus Blender Cycles, mit dem Befehl, der Terminal-Ausgabe, Bildschirmfotos und dem Hash, in [docs/proof/raytracing-barbershop](docs/proof/raytracing-barbershop/README.md).
+Dieses Repository enthält nicht den vollständigen Upstream-Quellcode. Es enthält fünf Dinge, und jedes davon lässt sich selbst nachprüfen: die Dateien, die wir geändert haben; die Punkte, die diese Änderungen auf dieser Windows-Maschine ergeben haben; die Host-Skripte, mit denen diese virtuelle Maschine gefahren wird; die Binärdateien, über Releases verteilt und nie in git eingecheckt; und ein fertig gerendertes Raytracing-Bild, 2K aus Blender Cycles, mit dem Befehl, der Terminal-Ausgabe, Bildschirmfotos und dem Hash, in [docs/proof/raytracing-barbershop](docs/proof/raytracing-barbershop/README.md).
 
 Jedes Dokument gibt es in sieben Sprachen, Chinesisch, Englisch, Japanisch, Koreanisch, Deutsch, Spanisch und Französisch. Jede Zeile unten führt dorthin.
 
@@ -60,7 +60,7 @@ sudo cp build/reims-graphics.bundle/Contents/MacOS/reims-graphics \
 
 Drei Stolpersteine. Bibliothek und QEMU müssen aus derselben `reims_vgpu.h` gebaut und als Paar getauscht werden; `struct_size` bewacht die Version, und bei ungleicher Größe wird das Gerät beim Anlegen abgelehnt. Auf diesem Systempfad meldet `codesign` `Operation not permitted`; ignorieren, ein unsignierter Build lädt trotzdem. Nach einem Neustart muss der Gast den Schreibtisch erreichen und die Systeminformationen die GPU als `AMD - GeForce RTX 5060 Ti` mit `Metal Support: Metal 4` zeigen; dann sind die drei Teile verbunden.
 
-Die Startparameter stehen in `scripts/launch-qemu.cmd`. Wer sie kopiert, ändert drei Pfade: die QEMU-Binärdatei und das Share-Verzeichnis, auf das ihr `-L` zeigt, die Dateien OVMF, OpenCore und Disk unter `D:\ReimsVMs\mac`, und das Option-ROM des Grafikgeräts. Wichtig sind `-accel whpx`, `-smp 6` (auf die eigene physische Kernzahl setzen und danach neu messen), `-m 8192M`, `-device reims-graphics-pci,…,resolution=2560x1440` und `-display none`. Mit `-display none` gibt es kein Fenster zum Klicken, also Tastatur und Maus mit `scripts/vmclick.ps1` und `vmtype.ps1` in den Gast schicken und Bildschirmfotos mit QMP `screendump` machen; die Benutzung steht unten unter „Host-Skripte“. Gast und Host haben kein gemeinsames Verzeichnis, Dateien gehen über ssh oder scp des Gasts heraus.
+Die Startparameter stehen in `scripts/launch-qemu.cmd`. Wer sie kopiert, ändert drei Pfade: die QEMU-Binärdatei und das Share-Verzeichnis, auf das ihr `-L` zeigt, die Dateien OVMF, OpenCore und Disk unter `D:\ReimsVMs\mac`, und das Option-ROM des Grafikgeräts. Wichtig sind `-accel whpx`, `-smp 6` (auf die eigene physische Kernzahl setzen und danach neu messen), `-m 8192M`, `-device reims-graphics-pci,…,resolution=2560x1440` und `-display none`. Mit `-display none` gibt es kein Fenster, also laufen Tasten an den Gast und Bildschirmfotos beide über QMP; die Skripte stehen unten unter „Host-Skripte“. Gast und Host haben kein gemeinsames Verzeichnis.
 
 Einmal einen Benchmark laufen lassen. Geekbench im Gast von `https://cdn.geekbench.com/Geekbench-6.5.0-Mac.zip` installieren; die offizielle Downloadseite liefert in manchen Netzen 403, dieser CDN-Link ist stabiler. Mit `defaults write com.primatelabs.Geekbench6 AgreedToEULA -bool true` die ersten zwei Dialoge überspringen, dann einmal mit `--compute Metal` laufen lassen, etwa eine Minute. Wie man den Punktwert liest und welche vier Dinge pro Lauf zu notieren sind, steht in [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md).
 
@@ -208,18 +208,15 @@ Lizenz. Upstream-Code wird unter GPL-2.0-or-later oder LGPL-3.0-or-later weiterg
 
 ## Host-Skripte
 
-In diesem Aufbau gab es kein SSH, und das QEMU mit `-display none` hatte kein `hostfwd` und kein gemeinsames Verzeichnis. Diese Skripte waren der einzige Weg, es zu bedienen.
+Das QEMU mit `-display none` hat kein `hostfwd` und kein gemeinsames Verzeichnis; der Gast wird über diese Skripte bedient.
 
 | Skript | Zweck |
 | --- | --- |
 | `scripts/launch-qemu.cmd` | der QEMU-Befehl, den diese Maschine tatsächlich fährt: WHPX, 6 SMP, 8GB, q35, `reims-graphics-pci` 2560x1440, User-Netzwerk. Die Pfade darin, `D:\ReimsVMs` und der QEMU-Ort, sind die dieser Maschine; ändern. |
 | `scripts/qmp.ps1` | schickt einen QMP-Befehl über den Unix-Socket (`-Socket`), etwa `screendump` |
 | `scripts/qmpseq.ps1` | eine ganze QMP-Sitzung: Bildschirmfoto, dann Tasten einzeln nach qcode alle 120ms, oder einen Textblock tippen |
-| `scripts/vmclick.ps1` | schickt `WM_MOUSEMOVE`, `WM_LBUTTONDOWN` und `WM_LBUTTONUP` an das QEMU-Fenster, um im Gast zu klicken, Koordinaten aus dem Gast-Framebuffer |
-| `scripts/vmtype.ps1` | tippt Text Taste für Taste in den Gast, Großbuchstaben und Zeichen über Shift-Kombinationen |
-| `scripts/vmdrag.ps1` | zieht ein Fenster im Gast |
 
-`vmclick.ps1` existiert, weil die eingebaute Mausinjektion von QMP hier nicht funktioniert. Jedes `input-send-event` mit `btn` oder `rel`/`abs` gibt `{"return": {}}` zurück, und der Gast bewegt sich nicht und sieht keinen Klick. Die Tastatur über QMP geht, solange die Ereignisse einzeln kommen; 30 oder mehr auf einmal und Tasten fallen aus. Richtet man den Clientbereich des Fensters eins zu eins am Gast-Framebuffer aus (diese VM ist 2336x1316, Fensterursprung auf dem Bildschirm bei 112,24), entsprechen die geschickten Koordinaten den Gast-Koordinaten.
+Die Tastatur über QMP geht, solange die Ereignisse einzeln kommen; 30 oder mehr auf einmal und Tasten fallen aus.
 
 ## Wenn etwas kaputt ist: erst das Log holen
 

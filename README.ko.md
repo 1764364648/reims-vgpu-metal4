@@ -4,7 +4,7 @@ Languages: [中文](README.md) · [English](README.en.md) · [日本語](README.
 
 [reims-vgpu](https://github.com/steelbrain/reims-vgpu)는 가상 GPU다. 호스트 그래픽카드의 Vulkan 드라이버에 자체 제작한 macOS 드라이버를 얹어, QEMU 안의 x86-64 macOS에 하드웨어 가속 그래픽을 준다.
 
-이 저장소에는 업스트림 소스 전체가 들어 있지 않다. 다섯 가지가 들어 있고, 어느 것도 스스로 확인할 수 있다: 우리가 고친 파일, 그 수정을 이 Windows 머신에서 돌려 나온 점수, 이 가상 머신을 몰기 위한 호스트 쪽 스크립트(그때 SSH가 없어 이게 전부였다), 빌드한 바이너리(Release로 배포하고 git에는 넣지 않는다), 그리고 광선추적 결과물 한 장(Blender Cycles의 2K. 명령, 터미널 출력, 화면 실사, 해시 포함). 그림은 [docs/proof/raytracing-barbershop](docs/proof/raytracing-barbershop/README.md)에 있다.
+이 저장소에는 업스트림 소스 전체가 들어 있지 않다. 다섯 가지가 들어 있고, 어느 것도 스스로 확인할 수 있다: 우리가 고친 파일, 그 수정을 이 Windows 머신에서 돌려 나온 점수, 이 가상 머신을 몰기 위한 호스트 쪽 스크립트, 빌드한 바이너리(Release로 배포하고 git에는 넣지 않는다), 그리고 광선추적 결과물 한 장(Blender Cycles의 2K. 명령, 터미널 출력, 화면 실사, 해시 포함). 그림은 [docs/proof/raytracing-barbershop](docs/proof/raytracing-barbershop/README.md)에 있다.
 
 문서는 모두 일곱 언어로 있다. 중·영·일·한·독·서·불. 아래 어느 줄에서든 들어갈 수 있다.
 
@@ -60,7 +60,7 @@ sudo cp build/reims-graphics.bundle/Contents/MacOS/reims-graphics \
 
 여기서 걸리는 게 셋. 라이브러리와 QEMU는 같은 `reims_vgpu.h`로 빌드한 것을 한 쌍으로 바꾼다. `struct_size`가 버전을 지키는 장치라 크기가 어긋나면 장치를 만들 때 거절된다. 그 시스템 경로에서는 `codesign`이 `Operation not permitted`를 뱉지만, unsigned도 읽히니 두고 간다. 게스트를 재부팅해 바탕 화면이 나오고 `시스템 정보`의 GPU가 `AMD - GeForce RTX 5060 Ti`, `Metal Support: Metal 4`로 나오면 세 부품이 연결된 것이다.
 
-기동 인자는 `scripts/launch-qemu.cmd`에 다 적혀 있다. 베껴 쓸 때 경로 세 곳을 고친다. QEMU 본체와 `-L`이 가리키는 share 디렉터리, `D:\ReimsVMs\mac` 아래의 OVMF, OpenCore, 디스크, 그리고 그래픽 장치의 option ROM. 실제로 중요한 건 `-accel whpx`, `-smp 6`(물리 코어 수에 맞춘다. 바꾸면 다시 측정한다), `-m 8192M`, `-device reims-graphics-pci,…,resolution=2560x1440`, `-display none`이다. `-display none`이면 누를 창이 없으니 키보드와 마우스는 `scripts/vmclick.ps1`과 `vmtype.ps1`로 게스트에 보내고 화면은 QMP `screendump`로 뜬다. 쓰는 법은 아래 "호스트 쪽 스크립트"에 있다. 게스트와 호스트 사이에 공유 디렉터리가 없으니 파일은 게스트의 ssh나 scp로 빼낸다.
+기동 인자는 `scripts/launch-qemu.cmd`에 다 적혀 있다. 베껴 쓸 때 경로 세 곳을 고친다. QEMU 본체와 `-L`이 가리키는 share 디렉터리, `D:\ReimsVMs\mac` 아래의 OVMF, OpenCore, 디스크, 그리고 그래픽 장치의 option ROM. 실제로 중요한 건 `-accel whpx`, `-smp 6`(물리 코어 수에 맞춘다. 바꾸면 다시 측정한다), `-m 8192M`, `-device reims-graphics-pci,…,resolution=2560x1440`, `-display none`이다. `-display none`이면 창이 없으니 게스트로 키를 보내는 일과 화면을 뜨는 일 모두 QMP로 한다. 스크립트는 아래 "호스트 쪽 스크립트"에 있다. 게스트와 호스트 사이에 공유 디렉터리는 없다.
 
 점수를 한 번 재 본다. 게스트에 Geekbench를 설치한다. `https://cdn.geekbench.com/Geekbench-6.5.0-Mac.zip`을 쓴다. 공식 다운로드 페이지는 망에 따라 403을 주기도 하는데 이 CDN 직링크가 안정적이다. 먼저 `defaults write com.primatelabs.Geekbench6 AgreedToEULA -bool true`로 앞의 두 대화 상자를 건너뛰고 `--compute Metal`로 한 번 돌린다. 1분쯤 걸린다. 점수 읽는 법과 한 번 돌릴 때 기록할 네 가지는 [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md)에 있다.
 
@@ -208,18 +208,15 @@ QEMU 쪽은 여기 영향이 없고 못 박을 수 있다. 기준은 `c143c2f437
 
 ## 호스트 쪽 스크립트
 
-이 환경에는 SSH가 없었다. `-display none`으로 띄운 QEMU에는 `hostfwd`도 공유 디렉터리도 없다. 그때는 아래 스크립트 말고는 조작할 방법이 없었다.
+`-display none`으로 띄운 QEMU에는 `hostfwd`도 공유 디렉터리도 없다. 게스트 조작은 아래 스크립트로 한다.
 
 | 스크립트 | 역할 |
 | --- | --- |
 | `scripts/launch-qemu.cmd` | 이 머신이 실제로 돌리는 QEMU 명령. WHPX, 6 SMP, 8GB, q35, `reims-graphics-pci` 2560x1440, user 네트워크. 안의 경로, `D:\ReimsVMs`와 QEMU 위치는 이 머신 것이라 잊지 말고 고친다. |
 | `scripts/qmp.ps1` | unix socket으로 QMP 명령 하나를 보낸다(`-Socket`). 이를테면 `screendump` |
 | `scripts/qmpseq.ps1` | QMP 세션 한 번. 스크린샷, qcode로 120ms마다 키 하나씩 보내기, 또는 텍스트 한 덩어리 입력 |
-| `scripts/vmclick.ps1` | QEMU 창에 `WM_MOUSEMOVE`, `WM_LBUTTONDOWN`, `WM_LBUTTONUP`을 던져 게스트를 클릭한다. 좌표는 게스트 프레임버퍼 것 |
-| `scripts/vmtype.ps1` | 게스트에 키 하나씩 문자를 보낸다. 대문자와 기호는 shift 조합 |
-| `scripts/vmdrag.ps1` | 게스트 안에서 창을 끈다 |
 
-`vmclick.ps1`을 쓴 이유는 QMP 기본 마우스 주입이 이 머신에서 안 먹기 때문이다. `btn`이나 `rel`/`abs`가 붙은 `input-send-event`는 모두 `{"return": {}}`를 돌려주는데 게스트는 안 움직이고 클릭도 안 보인다. 키보드는 QMP로 된다. 조건은 하나씩 보내는 것. 한 번에 30개 이상 밀어 넣으면 키가 빠진다. 창의 클라이언트 영역을 게스트 프레임버퍼에 1:1로 맞추면(이 가상 머신은 2336x1316, 창 원점은 화면 112,24) 던진 좌표가 그대로 게스트 좌표가 된다.
+키보드는 QMP로 된다. 조건은 하나씩 보내는 것. 한 번에 30개 이상 밀어 넣으면 키가 빠진다.
 
 ## 고장 났을 때 묻는 법: 로그부터 잡는다
 

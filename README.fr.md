@@ -4,7 +4,7 @@ Languages: [中文](README.md) · [English](README.en.md) · [日本語](README.
 
 [reims-vgpu](https://github.com/steelbrain/reims-vgpu) est un GPU virtuel. Il prend le pilote Vulkan de la carte hôte et un pilote macOS écrit maison, et donne à macOS x86-64 dans QEMU un affichage accéléré par le matériel.
 
-Ce dépôt ne contient pas tout le code source de l'amont. Il contient cinq choses, et chacune se vérifie soi-même: les fichiers que nous avons modifiés; les points que ces modifications ont donnés sur cette machine Windows; les scripts hôte qui pilotent cette machine virtuelle (il n'y avait pas de SSH à l'époque, c'était le seul accès); les binaires, livrés par les Releases et jamais commités dans git; et une image de lancer de rayons terminée, 2K de Blender Cycles, avec la commande, la sortie du terminal, les captures d'écran et le hachage, dans [docs/proof/raytracing-barbershop](docs/proof/raytracing-barbershop/README.md).
+Ce dépôt ne contient pas tout le code source de l'amont. Il contient cinq choses, et chacune se vérifie soi-même: les fichiers que nous avons modifiés; les points que ces modifications ont donnés sur cette machine Windows; les scripts hôte qui pilotent cette machine virtuelle; les binaires, livrés par les Releases et jamais commités dans git; et une image de lancer de rayons terminée, 2K de Blender Cycles, avec la commande, la sortie du terminal, les captures d'écran et le hachage, dans [docs/proof/raytracing-barbershop](docs/proof/raytracing-barbershop/README.md).
 
 Chaque document existe en sept langues, chinois, anglais, japonais, coréen, allemand, espagnol et français. N'importe quelle ligne ci-dessous y mène.
 
@@ -60,7 +60,7 @@ sudo cp build/reims-graphics.bundle/Contents/MacOS/reims-graphics \
 
 Trois pièges ici. La bibliothèque et QEMU doivent être compilés avec le même `reims_vgpu.h` et remplacés par paire; `struct_size` garde la version et une taille qui ne correspond pas est refusée à la création du périphérique. Sur ce chemin système `codesign` signale `Operation not permitted`; ignorez, un binaire non signé se charge quand même. Après redémarrage, l'invité doit atteindre le bureau et les informations système doivent afficher le GPU comme `AMD - GeForce RTX 5060 Ti` avec `Metal Support: Metal 4`; alors les trois pièces sont reliées.
 
-Les paramètres de démarrage sont dans `scripts/launch-qemu.cmd`. Si vous le copiez, changez trois chemins: le binaire QEMU et le dossier share visé par son `-L`, les fichiers OVMF, OpenCore et disque sous `D:\ReimsVMs\mac`, et l'option ROM du périphérique graphique. Ce qui compte, c'est `-accel whpx`, `-smp 6` (mettez votre nombre de cœurs physiques, et remesurez si vous le changez), `-m 8192M`, `-device reims-graphics-pci,…,resolution=2560x1440`, et `-display none`. Avec `-display none` il n'y a pas de fenêtre où cliquer, donc envoyez clavier et souris avec `scripts/vmclick.ps1` et `vmtype.ps1` et faites les captures avec QMP `screendump`; l'usage est plus bas dans « Scripts côté hôte ». Invité et hôte n'ont pas de dossier partagé, sortez les fichiers par le ssh ou scp de l'invité.
+Les paramètres de démarrage sont dans `scripts/launch-qemu.cmd`. Si vous le copiez, changez trois chemins: le binaire QEMU et le dossier share visé par son `-L`, les fichiers OVMF, OpenCore et disque sous `D:\ReimsVMs\mac`, et l'option ROM du périphérique graphique. Ce qui compte, c'est `-accel whpx`, `-smp 6` (mettez votre nombre de cœurs physiques, et remesurez si vous le changez), `-m 8192M`, `-device reims-graphics-pci,…,resolution=2560x1440`, et `-display none`. Avec `-display none` il n'y a pas de fenêtre, donc l'envoi de touches à l'invité et les captures passent tous les deux par QMP ; les scripts sont plus bas dans « Scripts côté hôte ». Invité et hôte n'ont pas de dossier partagé.
 
 Lancez un benchmark pour le voir marcher. Installez Geekbench dans l'invité depuis `https://cdn.geekbench.com/Geekbench-6.5.0-Mac.zip`; la page officielle de téléchargement renvoie 403 sur certains réseaux, ce lien CDN est plus stable. Lancez `defaults write com.primatelabs.Geekbench6 AgreedToEULA -bool true` pour sauter les deux premières boîtes, puis une passe avec `--compute Metal`, environ une minute. Comment lire le score et quelles quatre choses noter à chaque passe sont dans [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md).
 
@@ -208,18 +208,15 @@ Licence. Le code de l'amont est redistribué sous GPL-2.0-or-later ou LGPL-3.0-o
 
 ## Scripts côté hôte
 
-Il n'y avait pas de SSH sur cette installation, et le QEMU lancé avec `-display none` n'avait ni `hostfwd` ni dossier partagé. Ces scripts étaient le seul moyen de le piloter.
+Le QEMU lancé avec `-display none` n'a ni `hostfwd` ni dossier partagé ; l'invité se pilote avec ces scripts.
 
 | Script | Rôle |
 | --- | --- |
 | `scripts/launch-qemu.cmd` | la commande QEMU que cette machine exécute vraiment: WHPX, 6 SMP, 8GB, q35, `reims-graphics-pci` 2560x1440, réseau user. Les chemins dedans, `D:\ReimsVMs` et l'emplacement de QEMU, sont ceux de cette machine; changez-les. |
 | `scripts/qmp.ps1` | envoie une commande QMP par la socket unix (`-Socket`), par exemple `screendump` |
 | `scripts/qmpseq.ps1` | une session QMP complète: capture, puis touches une à une par qcode toutes les 120ms, ou saisie d'un bloc de texte |
-| `scripts/vmclick.ps1` | poste `WM_MOUSEMOVE`, `WM_LBUTTONDOWN` et `WM_LBUTTONUP` à la fenêtre QEMU pour cliquer dans l'invité, coordonnées issues du framebuffer de l'invité |
-| `scripts/vmtype.ps1` | tape du texte dans l'invité touche par touche, majuscules et symboles par combinaisons de shift |
-| `scripts/vmdrag.ps1` | fait glisser une fenêtre dans l'invité |
 
-`vmclick.ps1` existe parce que l'injection de souris intégrée de QMP ne marche pas ici. Chaque `input-send-event` avec `btn` ou `rel`/`abs` renvoie `{"return": {}}`, et l'invité ni ne bouge ni ne voit le clic. Le clavier par QMP marche, à condition d'envoyer les événements un par un; 30 ou plus d'un coup et des touches se perdent. Alignez la zone cliente de la fenêtre sur le framebuffer de l'invité un à un (cette VM fait 2336x1316, origine de fenêtre à l'écran 112,24) et les coordonnées envoyées valent les coordonnées de l'invité.
+Le clavier par QMP marche, à condition d'envoyer les événements un par un; 30 ou plus d'un coup et des touches se perdent.
 
 ## Quand ça casse: prenez le journal d'abord
 

@@ -4,7 +4,7 @@ Languages: [中文](README.md) · [English](README.en.md) · [日本語](README.
 
 [reims-vgpu](https://github.com/steelbrain/reims-vgpu) es una GPU virtual. Toma el driver Vulkan de la tarjeta del host y un driver de macOS propio, y da a macOS x86-64 dentro de QEMU gráficos acelerados por hardware.
 
-Este repositorio no guarda el código fuente completo del upstream. Guarda cinco cosas, y cada una se puede comprobar por cuenta propia: los archivos que cambiamos; los puntos que esos cambios dieron en esta máquina Windows; los scripts de host con los que se maneja esta máquina virtual (entonces no había SSH, era la única vía); los binarios, entregados por Releases y nunca metidos en git; y un fotograma de trazado de rayos ya renderizado, 2K de Blender Cycles, con el comando, la salida de terminal, capturas de pantalla y el hash, en [docs/proof/raytracing-barbershop](docs/proof/raytracing-barbershop/README.md).
+Este repositorio no guarda el código fuente completo del upstream. Guarda cinco cosas, y cada una se puede comprobar por cuenta propia: los archivos que cambiamos; los puntos que esos cambios dieron en esta máquina Windows; los scripts de host con los que se maneja esta máquina virtual; los binarios, entregados por Releases y nunca metidos en git; y un fotograma de trazado de rayos ya renderizado, 2K de Blender Cycles, con el comando, la salida de terminal, capturas de pantalla y el hash, en [docs/proof/raytracing-barbershop](docs/proof/raytracing-barbershop/README.md).
 
 Cada documento existe en siete idiomas, chino, inglés, japonés, coreano, alemán, español y francés. Cualquier fila de abajo lleva allí.
 
@@ -60,7 +60,7 @@ sudo cp build/reims-graphics.bundle/Contents/MacOS/reims-graphics \
 
 Tres trampas aquí. La biblioteca y QEMU tienen que compilarse con el mismo `reims_vgpu.h` y cambiarse en pareja; `struct_size` vigila la versión y una discrepancia de tamaño se rechaza al crear el dispositivo. En esa ruta del sistema `codesign` reporta `Operation not permitted`; ignóralo, un build sin firmar carga igual. Tras reiniciar, el invitado tiene que llegar al escritorio y la información del sistema tiene que mostrar la GPU como `AMD - GeForce RTX 5060 Ti` con `Metal Support: Metal 4`; entonces las tres piezas están conectadas.
 
-Los parámetros de arranque están en `scripts/launch-qemu.cmd`. Si lo copias, cambia tres rutas: el binario de QEMU y el directorio share al que apunta su `-L`, los archivos OVMF, OpenCore y disco bajo `D:\ReimsVMs\mac`, y la option ROM del dispositivo gráfico. Los que importan son `-accel whpx`, `-smp 6` (ponlo al número de núcleos físicos que tengas, y vuelve a medir si lo cambias), `-m 8192M`, `-device reims-graphics-pci,…,resolution=2560x1440` y `-display none`. Con `-display none` no hay ventana donde hacer clic, así que manda teclado y ratón con `scripts/vmclick.ps1` y `vmtype.ps1` y haz capturas con QMP `screendump`; el uso está abajo en «Scripts del host». Invitado y host no comparten directorio, saca archivos por el ssh o scp del invitado.
+Los parámetros de arranque están en `scripts/launch-qemu.cmd`. Si lo copias, cambia tres rutas: el binario de QEMU y el directorio share al que apunta su `-L`, los archivos OVMF, OpenCore y disco bajo `D:\ReimsVMs\mac`, y la option ROM del dispositivo gráfico. Los que importan son `-accel whpx`, `-smp 6` (ponlo al número de núcleos físicos que tengas, y vuelve a medir si lo cambias), `-m 8192M`, `-device reims-graphics-pci,…,resolution=2560x1440` y `-display none`. Con `-display none` no hay ventana, así que tanto mandar teclas al invitado como hacer capturas van por QMP; los scripts están abajo en «Scripts del host». Invitado y host no comparten directorio.
 
 Lanza un benchmark para verlo funcionar. Instala Geekbench en el invitado desde `https://cdn.geekbench.com/Geekbench-6.5.0-Mac.zip`; la página oficial de descarga devuelve 403 en algunas redes, este enlace del CDN es más estable. Ejecuta `defaults write com.primatelabs.Geekbench6 AgreedToEULA -bool true` para saltar los dos primeros diálogos, luego una pasada con `--compute Metal`, alrededor de un minuto. Cómo se lee la puntuación y qué cuatro cosas anotar en cada pasada está en [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md).
 
@@ -208,18 +208,15 @@ Licencia. El código del upstream se redistribuye bajo GPL-2.0-or-later o LGPL-3
 
 ## Scripts del host
 
-No había SSH en esta instalación, y el QEMU arrancado con `-display none` no tenía `hostfwd` ni directorio compartido. Estos scripts eran la única forma de manejarlo.
+El QEMU arrancado con `-display none` no tiene `hostfwd` ni directorio compartido; el invitado se maneja con estos scripts.
 
 | Script | Función |
 | --- | --- |
 | `scripts/launch-qemu.cmd` | el comando de QEMU que esta máquina corre de verdad: WHPX, 6 SMP, 8GB, q35, `reims-graphics-pci` 2560x1440, red user. Las rutas de dentro, `D:\ReimsVMs` y la ubicación de QEMU, son las de esta máquina; cámbialas. |
 | `scripts/qmp.ps1` | envía un comando QMP por el socket unix (`-Socket`), por ejemplo `screendump` |
 | `scripts/qmpseq.ps1` | una sesión QMP completa: captura, luego teclas una a una por qcode cada 120ms, o escribir un bloque de texto |
-| `scripts/vmclick.ps1` | manda `WM_MOUSEMOVE`, `WM_LBUTTONDOWN` y `WM_LBUTTONUP` a la ventana de QEMU para hacer clic en el invitado, con coordenadas del framebuffer del invitado |
-| `scripts/vmtype.ps1` | escribe texto en el invitado tecla a tecla, mayúsculas y símbolos por combinaciones de shift |
-| `scripts/vmdrag.ps1` | arrastra una ventana dentro del invitado |
 
-`vmclick.ps1` existe porque la inyección de ratón integrada de QMP no funciona aquí. Cada `input-send-event` con `btn` o `rel`/`abs` devuelve `{"return": {}}`, y el invitado ni se mueve ni ve el clic. El teclado por QMP funciona, siempre que los eventos vayan de uno en uno; 30 o más de golpe y se pierden teclas. Alinea el área cliente de la ventana con el framebuffer del invitado uno a uno (esta VM es 2336x1316, origen de ventana en pantalla 112,24) y las coordenadas enviadas equivalen a las del invitado.
+El teclado por QMP funciona, siempre que los eventos vayan de uno en uno; 30 o más de golpe y se pierden teclas.
 
 ## Cuando algo se rompe: saca el log primero
 

@@ -4,7 +4,7 @@ Languages: [中文](README.md) · [English](README.en.md) · **日本語** · [�
 
 [reims-vgpu](https://github.com/steelbrain/reims-vgpu) は仮想 GPU だ。ホスト側グラフィックスの Vulkan ドライバに、自前の macOS ドライバを組み合わせて、QEMU の中の x86-64 macOS にハードウェア加速の描画を与える。
 
-このリポジトリは上流のソース一式を抱えていない。置いてあるのは五つで、どれも自分で確かめられる：我々が変えたファイル、それをこの Windows マシンで走らせて出たスコア、この仮想マシンを動かすためのホスト側スクリプト（当時 SSH が無く、これしか手段がなかった）、ビルドしたバイナリ（Release で配り、git には入れない）、それに光追の出画一枚（Blender Cycles の 2K。コマンド、端末出力、画面実拍、ハッシュ付き）。絵は [docs/proof/raytracing-barbershop](docs/proof/raytracing-barbershop/README.md) にある。
+このリポジトリは上流のソース一式を抱えていない。置いてあるのは五つで、どれも自分で確かめられる：我々が変えたファイル、それをこの Windows マシンで走らせて出たスコア、この仮想マシンを動かすためのホスト側スクリプト、ビルドしたバイナリ（Release で配り、git には入れない）、それに光追の出画一枚（Blender Cycles の 2K。コマンド、端末出力、画面実拍、ハッシュ付き）。絵は [docs/proof/raytracing-barbershop](docs/proof/raytracing-barbershop/README.md) にある。
 
 文書はどれも七言語そろっている。中・英・日・韓・独・西・仏。下のどの行からでも入れる。
 
@@ -60,7 +60,7 @@ sudo cp build/reims-graphics.bundle/Contents/MacOS/reims-graphics \
 
 ここで引っかかる所が三つ。ライブラリと QEMU は同じ `reims_vgpu.h` でビルドしたものを対で入れ替える。`struct_size` が版の見張りをしていて、サイズが食い違うとデバイス作成時に拒否される。そのシステムパスでは `codesign` が `Operation not permitted` を出すが、unsigned でも読み込まれるので放っておく。ゲストを再起動してデスクトップが出て、`システム情報` の GPU が `AMD - GeForce RTX 5060 Ti`、`Metal Support: Metal 4` になっていれば、三つの部品はつながっている。
 
-起動パラメータは `scripts/launch-qemu.cmd` に全部書いてある。写して使うときは三つのパスを変える。QEMU 本体と `-L` が指す share ディレクトリ、`D:\ReimsVMs\mac` の下の OVMF、OpenCore、ディスク、それからグラフィックスデバイスの option ROM。効いてくるのは `-accel whpx`、`-smp 6`（物理コア数に合わせる。変えたら測り直す）、`-m 8192M`、`-device reims-graphics-pci,…,resolution=2560x1440`、`-display none`。`-display none` だとクリックできる窓が無いので、キーボードとマウスは `scripts/vmclick.ps1` と `vmtype.ps1` でゲストに送り、画面は QMP の `screendump` で撮る。使い方は下の「ホスト側スクリプト」にある。ゲストとホストに共有ディレクトリは無いので、ファイルはゲストの ssh か scp で出す。
+起動パラメータは `scripts/launch-qemu.cmd` に全部書いてある。写して使うときは三つのパスを変える。QEMU 本体と `-L` が指す share ディレクトリ、`D:\ReimsVMs\mac` の下の OVMF、OpenCore、ディスク、それからグラフィックスデバイスの option ROM。効いてくるのは `-accel whpx`、`-smp 6`（物理コア数に合わせる。変えたら測り直す）、`-m 8192M`、`-device reims-graphics-pci,…,resolution=2560x1440`、`-display none`。`-display none` だと窓が無いので、ゲストへのキー送信も画面の取得も QMP 経由で行う。スクリプトは下の「ホスト側スクリプト」にある。ゲストとホストに共有ディレクトリは無い。
 
 スコアを一度測ってみる。ゲストに Geekbench を入れる。`https://cdn.geekbench.com/Geekbench-6.5.0-Mac.zip` を使う。公式のダウンロード頁は回線によっては 403 を返すが、この CDN の直リンクは安定している。まず `defaults write com.primatelabs.Geekbench6 AgreedToEULA -bool true` で最初の二つのダイアログを飛ばし、`--compute Metal` で一度走らせる。一分ほど。スコアの読み方と、一度ごとに記録する四項目は [docs/benchmarks-windows/method.md](docs/benchmarks-windows/method.md) に書いた。
 
@@ -208,18 +208,15 @@ QEMU 側はこれに影響されず、釘で打てる。基線は `c143c2f437a0c
 
 ## ホスト側スクリプト
 
-この環境に SSH は無かった。`-display none` で起動した QEMU には `hostfwd` も共有ディレクトリも無い。当時は下のスクリプトしか操作手段がなかった。
+`-display none` で起動した QEMU には `hostfwd` も共有ディレクトリも無い。ゲストの操作は下のスクリプトで行う。
 
 | スクリプト | 役割 |
 | --- | --- |
 | `scripts/launch-qemu.cmd` | このマシンが実際に走らせる QEMU コマンド。WHPX、6 SMP、8GB、q35、`reims-graphics-pci` 2560x1440、user ネットワーク。中のパス、`D:\ReimsVMs` と QEMU の場所はこのマシンのものなので、忘れず変える。 |
 | `scripts/qmp.ps1` | unix socket で QMP コマンドを一本送る（`-Socket`）。たとえば `screendump` |
 | `scripts/qmpseq.ps1` | 一回分の QMP セッション。スクリーンショット、qcode で 120ms ごとに一鍵ずつ送る、あるいはテキストをまとめて入力する |
-| `scripts/vmclick.ps1` | QEMU のウィンドウに `WM_MOUSEMOVE`、`WM_LBUTTONDOWN`、`WM_LBUTTONUP` を投げてゲストをクリックする。座標はゲストのフレームバッファのもの |
-| `scripts/vmtype.ps1` | ゲストに一鍵ずつ文字を送る。大文字と記号は shift の組み合わせ |
-| `scripts/vmdrag.ps1` | ゲストの中でウィンドウをドラッグする |
 
-`vmclick.ps1` を書いたのは、QMP 標準のマウス注入がこのマシンで効かないから。`btn` や `rel`、`abs` を伴う `input-send-event` はどれも `{"return": {}}` を返すのに、ゲストは動かないしクリックも見えない。キーボードは QMP で効く。ただし一本ずつ送ること。一度に 30 以上詰めると鍵が落ちる。ウィンドウのクライアント領域をゲストのフレームバッファに 1:1 で合わせれば（この仮想マシンは 2336x1316、ウィンドウの原点は画面の 112,24）、投げた座標がそのままゲストの座標になる。
+キーボードは QMP で効く。ただし一本ずつ送ること。一度に 30 以上詰めると鍵が落ちる。
 
 ## 壊れたときの聞き方：まずログを取る
 

@@ -36,27 +36,27 @@ Si vous voulez le reproduire depuis les sources, trois étapes.
 
 1. Compiler la bibliothèque hôte:
 
-``powershell
+```powershell
 pwsh -File scripts\build-lib.ps1 -SrcDir <votre dossier source reims-vgpu>
-``
+```
 
 Les produits arrivent dans `target\dist-vulkan\`: `lib\libreims_vgpu.a`, `lib\libreims_vgpu.dll`, `include\reims_vgpu.h`, `lib\pkgconfig\reims-vgpu.pc`.
 
 2. Compiler QEMU:
 
-``bash
+```bash
 /c/msys64/usr/bin/bash.exe scripts/build-qemu.sh
-``
+```
 
 Le code de QEMU est intact, le script ne fait que lier la bibliothèque qu'on vient de compiler. `--disable-werror` est obligatoire, sinon une variable inutilisée dans `util/rcu.c` tue la compilation.
 
 3. Installer le pilote dans l'invité:
 
-``bash
+```bash
 cd guest/bundle && make bundle
 sudo cp build/reims-graphics.bundle/Contents/MacOS/reims-graphics \
   /System/Volumes/Data/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/ai.aneesiqbal.reims-graphics/reims-graphics.bundle/Contents/MacOS/reims-graphics
-``
+```
 
 Trois pièges ici. La bibliothèque et QEMU doivent être compilés avec le même `reims_vgpu.h` et remplacés par paire; `struct_size` garde la version et une taille qui ne correspond pas est refusée à la création du périphérique. Sur ce chemin système `codesign` signale `Operation not permitted`; ignorez, un binaire non signé se charge quand même. Après redémarrage, l'invité doit atteindre le bureau et les informations système doivent afficher le GPU comme `AMD - GeForce RTX 5060 Ti` avec `Metal Support: Metal 4`; alors les trois pièces sont reliées.
 
@@ -152,20 +152,20 @@ Une chose doit être dite clairement. Le code de l'invité dans `overlay/guest` 
 
 `overlay/` reproduit l'arbre de l'amont un à un: 93 fichiers, 8,02 Mo, soit modifiés par nous soit repris de l'amont le 2026-12-12, voir la section 7 de `docs/build.md`. Copiez-le sur un checkout de l'amont et compilez comme le dit le README de l'amont.
 
-``sh
+```sh
 git clone https://github.com/steelbrain/reims-vgpu
 cd reims-vgpu
 git submodule update --init vendor/qemu     # la compilation de QEMU, 194MB
 cp -R /path/to/this/repo/overlay/. .
-``
+```
 
-``powershell
+```powershell
 # la même chose sous Windows
 git clone https://github.com/steelbrain/reims-vgpu
 Set-Location reims-vgpu
 git submodule update --init vendor/qemu
 robocopy D:\path\to\this\repo\overlay . /E
-``
+```
 
 Ce sont des remplacements de fichier entier, pas des patches. Là où une modification a atterri dans un fichier, ce fichier diffère de l'amont, donc copier le fichier entier applique la modification.
 
@@ -226,33 +226,33 @@ Ne décrivez pas le symptôme d'abord, donnez le journal d'abord. Avec un journa
 
 Étape un, le journal de l'hôte. Une commande sous Windows suffit. Le script de démarrage redirige déjà stdout et stderr de QEMU vers `D:\ReimsGo\qemu-launch.log`, donc le journal est toujours là. Pour des lignes de pilote plus fines, mettez une variable d'environnement avant de démarrer:
 
-``powershell
+```powershell
 $env:REIMS_VGPU_LOG = 'error,reims_vgpu::graphics=info'   # trace est le plus complet, mais énorme
 .\scripts\launch-qemu.cmd
 Get-Content D:\ReimsGo\qemu-launch.log -Tail 200 | Set-Content host-tail.log
-``
+```
 
 Joignez `host-tail.log`. Si le temps entre reproduire et échouer est court, le `qemu-launch.log` entier est mieux.
 
 Étape deux, le journal de l'invité, choisissez l'un des deux. Le moins d'effort, un fichier à envoyer, demande le mot de passe admin:
 
-``bash
+```bash
 sudo log collect --last 10m --output ~/Desktop/rgfx.logarchive
-``
+```
 
 Texte seul, sans paquet:
 
-``bash
+```bash
 sudo log show --last 10m --style compact | grep -Ei 'Rgfx|Metal|GPU|WindowServer' | tail -300 > ~/rgfx-client.log
-``
+```
 
 `rgfx.logarchive` est un fichier unique, envoyez-le en pièce jointe. `rgfx-client.log` est du texte brut, facile à coller dans le message.
 
 Étape trois, la commande que vous avez lancée. Pour toute commande de rendu, de sonde ou de reproduction d'app, ajoutez `2>&1 | tee run.log` pour que le journal et la commande exacte restent ensemble. Comme la preuve de lancer de rayons de ce dépôt, une commande donne à la fois quelle était la commande et quel était le résultat:
 
-``bash
+```bash
 cd ~/r/bb && BL_FILE=... Blender -b --python ... 2>&1 | tee run.log
-``
+```
 
 Apportez ces quatre et les questions de suivi s'arrêtent presque:
 

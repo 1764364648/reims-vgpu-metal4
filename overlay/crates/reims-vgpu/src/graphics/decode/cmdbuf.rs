@@ -4337,7 +4337,86 @@ impl<P: Platform> GraphicsDecoder<P> {
                 // ones at the stages the slot names ([`render::bind_table_slot`]). The timeline ops
                 // are not here; they walk as their event ([`mtl4`]).
                 RGFX_OP_GROUP_MTL4 => match mtl4::decode_op(tag, body) {
-                    Some(mtl4::Mtl4Op::AllocatorReset { .. }) => self.release_pools.set(true),
+                    // The allocator's generation is host state, not a hint: a reset makes every
+                    // command buffer of its earlier generations dead, and a begin names the
+                    // generation its commands allocate from, so the two together decide whether a
+                    // buffer may run at all.
+                    Some(mtl4::Mtl4Op::AllocatorReset {
+                        allocator,
+                        generation,
+                    }) => {
+                        let mut generations = self.shared.mtl4_allocators.lock();
+                        if let Some(previous) = generations.insert(allocator, generation) {
+                            if generation <= previous {
+                                return Err(op_fault(format!(
+                                    "Metal 4 allocator {allocator:#x} reset to generation \
+                                     {generation}, which does not follow {previous}"
+                                )));
+                            }
+                        }
+                        drop(generations);
+                        self.release_pools.set(true);
+                    }
+                    Some(mtl4::Mtl4Op::CommandBufferBegin {
+                        allocator,
+                        generation,
+                    }) => {
+                        let mut generations = self.shared.mtl4_allocators.lock();
+                        let killed = match generations.get(&allocator).copied() {
+                            Some(current) if generation < current => Some(current),
+                            Some(current) if generation > current => {
+                                generations.insert(allocator, generation);
+                                None
+                            }
+                            Some(_) => None,
+                            None => {
+                                generations.insert(allocator, generation);
+                                None
+                            }
+                        };
+                        drop(generations);
+                        if let Some(current) = killed {
+                            return Err(op_fault(format!(
+                                "Metal 4 command buffer begun under allocator {allocator:#x} \
+                                 generation {generation}, which the allocator's reset to \
+                                 generation {current} has already killed"
+                            )));
+                        }
+                        self.mtl4_begin.set(Some((allocator, generation)));
+                    }
+                    Some(mtl4::Mtl4Op::CommandBufferEnd {
+                        allocator,
+                        generation,
+                    }) => {
+                        match self.mtl4_begin.take() {
+                            Some((begun, began)) if begun == allocator && began == generation => {}
+                            Some((begun, began)) => {
+                                return Err(op_fault(format!(
+                                    "Metal 4 command buffer ended under allocator {allocator:#x} \
+                                     generation {generation}, but began under {begun:#x} \
+                                     generation {began}"
+                                )));
+                            }
+                            None => {
+                                return Err(op_fault(format!(
+                                    "Metal 4 command buffer ended under allocator {allocator:#x} \
+                                     generation {generation}, but none was begun"
+                                )));
+                            }
+                        }
+                        // An allocator's reset while the buffer was open kills it: its commands
+                        // would run out of memory the allocator has already taken back.
+                        let current = self.shared.mtl4_allocators.lock().get(&allocator).copied();
+                        if let Some(current) = current {
+                            if generation < current {
+                                return Err(op_fault(format!(
+                                    "Metal 4 command buffer ended under allocator {allocator:#x} \
+                                     generation {generation}, which the allocator's reset to \
+                                     generation {current} killed while the buffer was open"
+                                )));
+                            }
+                        }
+                    }
                     Some(mtl4::Mtl4Op::SetArgumentTable {
                         stage,
                         kind,

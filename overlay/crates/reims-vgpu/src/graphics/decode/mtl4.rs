@@ -12,8 +12,9 @@
 
 use reims_vgpu_graphics::ops::mtl4::{
     RGFX_MTL4_BIND_BUFFER, RGFX_MTL4_BIND_SAMPLER, RGFX_MTL4_BIND_TEXTURE, RGFX_MTL4_STAGE_COMPUTE,
-    RGFX_MTL4_STAGE_RENDER, RGFX_OP_MTL4_ALLOCATOR_RESET, RGFX_OP_MTL4_SET_ARGUMENT_TABLE,
-    RGFX_OP_MTL4_TIMELINE_SIGNAL, RGFX_OP_MTL4_TIMELINE_WAIT, RgfxOpMtl4AllocatorReset,
+    RGFX_MTL4_STAGE_RENDER, RGFX_OP_MTL4_ALLOCATOR_RESET, RGFX_OP_MTL4_COMMAND_BUFFER_BEGIN,
+    RGFX_OP_MTL4_COMMAND_BUFFER_END, RGFX_OP_MTL4_SET_ARGUMENT_TABLE, RGFX_OP_MTL4_TIMELINE_SIGNAL,
+    RGFX_OP_MTL4_TIMELINE_WAIT, RgfxOpMtl4AllocatorReset, RgfxOpMtl4CommandBuffer,
     RgfxOpMtl4SetArgumentTable, RgfxOpMtl4Timeline,
 };
 
@@ -42,6 +43,13 @@ pub(super) enum Mtl4Op {
     TimelineWait { semaphore: u64, value: u64 },
     /// The submit signals the timeline at `value`.
     TimelineSignal { semaphore: u64, value: u64 },
+    /// `beginCommandBufferWithAllocator:`: the buffer's commands allocate from `allocator` at
+    /// `generation`. A generation an allocator's later reset passed is dead, and the host refuses
+    /// the buffer where it begins ([`Mtl4Op::CommandBufferEnd`] closes it).
+    CommandBufferBegin { allocator: u64, generation: u64 },
+    /// `endCommandBuffer`: the buffer's commands are all written, under the allocator generation
+    /// it began with.
+    CommandBufferEnd { allocator: u64, generation: u64 },
 }
 
 /// Which encoder an argument table binds to.
@@ -105,6 +113,20 @@ pub(super) fn decode_op(tag: u16, body: &[u8]) -> Option<Mtl4Op> {
             Some(Mtl4Op::TimelineSignal {
                 semaphore: op.semaphore_obj_id,
                 value: op.value,
+            })
+        }
+        RGFX_OP_MTL4_COMMAND_BUFFER_BEGIN => {
+            let op = read::<RgfxOpMtl4CommandBuffer>(body)?;
+            Some(Mtl4Op::CommandBufferBegin {
+                allocator: op.allocator_obj_id,
+                generation: op.generation,
+            })
+        }
+        RGFX_OP_MTL4_COMMAND_BUFFER_END => {
+            let op = read::<RgfxOpMtl4CommandBuffer>(body)?;
+            Some(Mtl4Op::CommandBufferEnd {
+                allocator: op.allocator_obj_id,
+                generation: op.generation,
             })
         }
         _ => None,

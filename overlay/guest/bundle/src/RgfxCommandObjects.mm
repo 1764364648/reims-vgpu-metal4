@@ -18,14 +18,18 @@
  * to an upload chunk of the command buffer's in the device region (RgfxUploads.h), bound as a
  * buffer at their offset there.
  *
- * QUEUE BARRIERS. barrierAfterQueueStages:beforeStages: has no op of its own either: it waits
- * for every encoder made before it on the queue, through the queue's eight barrier fences
- * (RgfxBarrierSlot). Every encoder takes the next fence in turn, waits at its start for the
- * encoder that last took it, and updates it at its end, so the fence each encoder updated last
- * is done only once every earlier encoder of that fence is. A barrier then waits for the other
- * seven, which covers every encoder before it: over-synchronising, as the barrier may (all
- * stages, all resources). The order is the order the encoders were made in, which is the
- * queue's where its command buffers are committed in the order they were encoded.
+ * QUEUE BARRIERS. barrierAfterQueueStages:beforeStages: is RGFX_OP_QUEUE_BARRIER, with its raw
+ * stages, at each call, where the device's word holds RGFX_FEATURE_QUEUE_BARRIER
+ * (RgfxQueueBarrierDevice): the host carries it out on the encoder at its place, and the queue
+ * keeps no fences for it. Where the word does not hold it (a host before the feature), the
+ * barrier waits for every encoder made before it on the queue, through the queue's eight
+ * barrier fences (RgfxBarrierSlot). Every encoder takes the next fence in turn, waits at its
+ * start for the encoder that last took it, and updates it at its end, so the fence each encoder
+ * updated last is done only once every earlier encoder of that fence is. A barrier then waits for
+ * the other seven, which covers every encoder before it: over-synchronising, as the barrier may
+ * (all stages, all resources). The order is the order the encoders were made in, which is the
+ * queue's where its command buffers are committed in the order they were encoded. A queue takes
+ * one form as it is made, for its life.
  *
  * The render SPI-only ops with no public selector (provoking-vertex, alpha-test ref, line width,
  * point size, viewport-transform, primitive-restart, depth/stencil "cleared", resolve textures,
@@ -49,11 +53,8 @@
  */
 
 #import "RgfxCommandObjects.h"
-#import "RgfxAccelerationStructureEncoder.h"
-#import "RgfxResourceStateEncoder.h"
 #include "RgfxLogOnce.hpp"
 #import "RgfxBuffer.h"
-#import "RgfxCounterSampleBuffer.h"
 #import "RgfxComputePipelineState.h"
 #import "RgfxEvent.h"
 #import "RgfxFence.h"
@@ -675,12 +676,14 @@ constexpr NSUInteger kRgfxDefaultGpuPriority = 1;
 constexpr NSUInteger kRgfxDefaultBackgroundGpuPriority = 2;
 
 /// An encoder's place among its queue's barrier fences: the fences, the one it takes, and how
-/// many of them encoders before it took. All fences 0 where the queue has none (no route).
+/// many of them encoders before it took. All fences 0 where the queue has none (no route, or
+/// barriers written as their op).
 struct RgfxBarrierSlot {
 	RgfxObjId fences[kRgfxBarrierFences] = {};
 	uint32_t slot = 0;    // the fence the encoder updates at its end
 	uint32_t earlier = 0; // the fences earlier encoders took: 0..earlier-1, all once past eight
 	bool waitOwn = false; // an earlier encoder took the encoder's fence: wait for it first
+	bool op = false;      // a barrier is RGFX_OP_QUEUE_BARRIER, and there are no fences
 };
 
 @interface RgfxCommandQueue ()
@@ -790,9 +793,11 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	// first such buffer, over the queue's region.
 	std::shared_ptr<RgfxBodyPool> _bodyPool;
 	// The barrier fences (QUEUE BARRIERS), made with the queue and never changed, and the encoders
-	// made, counted by any thread.
+	// made, counted by any thread; none where its barriers are their op (`_barrierOps`, set as it
+	// is made and never changed).
 	NSArray<RgfxFence *> *_barrierFences;
 	std::atomic<uint64_t> _encodersMade;
+	BOOL _barrierOps;
 	uint64_t _traceId; // globalTraceObjectID
 	// rgfxMessageReserve's bytes. Command buffers commit on any thread; a lost update only
 	// sizes one message's first allocation.
@@ -864,10 +869,14 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	// The ring offsets and the completion-ring size are the region allocator's
 	// (RgfxRegion::allocateRingPair); the submission ring's size is the ring we hold,
 	// and the queue's own objId is picked by the create. The priority/vector are the
-	// host's scheduling knobs, 0 (normal) here.
+	// host's scheduling knobs, 0 (normal) here. The count of command buffers it holds made and
+	// not completed, Metal's 64 for a queue made with 0, goes with the create, so the host's
+	// queue holds as many (the kext's rgfxQueueTail), the largest count of 32 bits at most.
+	const NSUInteger held = maxCount != 0 ? maxCount : 64;
+	const uint32_t count = static_cast<uint32_t>(std::min<NSUInteger>(held, UINT32_MAX));
 	RgfxCreated created = serializer->createQueue(submitOffset, completeOffset,
 	                                              submitRing->dataSize(), completeDataSize,
-	                                              /*priority*/ 0, /*vector*/ 0);
+	                                              /*priority*/ 0, /*vector*/ 0, count);
 	// One the device never opened (the kext refuses a context's queues past its limit) is no
 	// queue: nothing would take its ring, and a wait for a buffer committed to it would never
 	// return. nil, as Metal's newCommandQueue answers where it can make none.
@@ -880,7 +889,7 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 		q->_traceId = RgfxNextTraceObjectId();
 		q->_submitRing = submitRing;
 		q->_ids = ids;
-		q->_maxCount = maxCount != 0 ? maxCount : 64;
+		q->_maxCount = held;
 		q->_slots = dispatch_semaphore_create(static_cast<long>(q->_maxCount));
 		// Its command buffers' handlers run on a serial queue of its own, as Metal's do where no
 		// completion queue is set: Metal's has this label and user-interactive QoS, one queue's
@@ -893,9 +902,12 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 		    "com.Metal.CompletionQueueDispatch",
 		    dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE,
 		                                            0));
-		// Its barrier fences (QUEUE BARRIERS), made with it, so every encoder takes one.
+		// Its barriers are their op where the device took QUEUE_BARRIER; else its barrier fences
+		// (QUEUE BARRIERS), made with it, so every encoder takes one.
+		q->_barrierOps = [(id)device respondsToSelector:@selector(rgfxTakesQueueBarriers)] &&
+		                 [(id<RgfxQueueBarrierDevice>)device rgfxTakesQueueBarriers];
 		NSMutableArray<RgfxFence *> *fences = [NSMutableArray array];
-		for (uint32_t i = 0; i < kRgfxBarrierFences; i++) {
+		for (uint32_t i = 0; i < kRgfxBarrierFences && !q->_barrierOps; i++) {
 			RgfxFence *f = [RgfxFence fenceWithDevice:device serializer:serializer];
 			if (f == nil)
 				break;
@@ -1088,10 +1100,14 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	return _uploadPool;
 }
 
-// No lock: the fences never change after the queue is made, and the count is atomic.
+// No lock: the fences and the form never change after the queue is made, and the count is atomic.
 - (RgfxBarrierSlot)rgfxTakeBarrierSlot
 {
 	RgfxBarrierSlot b;
+	if (_barrierOps) {
+		b.op = true;
+		return b;
+	}
 	if (_barrierFences.count != kRgfxBarrierFences)
 		return b;
 	for (uint32_t i = 0; i < kRgfxBarrierFences; i++)
@@ -1471,8 +1487,8 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 // below); on is logged here, as its statistics, whatever they are, are not gathered.
 - (void)setStatEnabled:(BOOL)enabled
 {
-	// No timestamps are carried, so no statistics are gathered; the switch is kept, as
-	// Metal's queue answers it back.
+	if (enabled)
+		RGFX_UNSUPPORTED("command statistics");
 	_statEnabled = enabled;
 }
 - (void)setStatLocations:(NSUInteger)locations
@@ -1567,11 +1583,11 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 }
 
 // Metal's queue completes the buffers committed while execution is off without running them;
-// the device does the same by taking back what they encoded at their commit, which the host then
-// runs as an empty buffer: the buffer completes, its handlers run and its status lands as they
-// would, and nothing it encoded reaches the GPU.
+// the device runs them.
 - (void)setExecutionEnabled:(BOOL)enabled
 {
+	if (!enabled)
+		RGFX_UNSUPPORTED("completing a queue's command buffers without running them");
 	_executionEnabled = enabled;
 }
 
@@ -1580,11 +1596,12 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 	return _skipRender;
 }
 
-// Metal's buffers take the switch from their queue as they are made, and the render passes of one
-// made while it is on do not run; the device's buffers take it so (RgfxCmdBuffer's
-// renderCommandEncoderWithDescriptor: takes each pass back as it ends).
+// Metal's buffers take the switch from their queue as they are made; the device's render
+// passes run.
 - (void)setSkipRender:(BOOL)skip
 {
+	if (skip)
+		RGFX_UNSUPPORTED("skipping a queue's render work (setSkipRender:)");
 	_skipRender = skip;
 }
 
@@ -1850,9 +1867,6 @@ enum RgfxStage : unsigned {
 	RgfxEncoder *_encoder; // owned: built incrementally, posted on commit
 	BOOL _retained;
 	BOOL _committed;
-	// Its queue's skipRender as it was made (Metal's buffers take the switch then): its render
-	// passes are taken back as they end, and nothing of them reaches the host.
-	BOOL _skipRender;
 	// Committed by commitAndWaitUntilSubmitted, so it asks for its submission where the host
 	// answers it, as a buffer of a queue that presents does (PRESENT HOLD).
 	BOOL _waitsSubmitted;
@@ -2013,6 +2027,8 @@ enum RgfxStage : unsigned {
 	// some found no chunk, noted as they go back (rgfxHostDone:).
 	std::shared_ptr<RgfxUploadArena> _uploads;
 	bool _uploadsFailed;
+	// It failed here, on no ring (rgfxFailUnposted:): the host ran none of it.
+	bool _failedUnposted;
 	uint64_t _traceId; // globalTraceObjectID
 	// What Metal's base command buffer keeps for its SPI (MTLCommandBufferSPI, below): the
 	// private data and its offset, a logging buffer it does not retain, the profiling and
@@ -2058,8 +2074,6 @@ enum RgfxStage : unsigned {
 		cb->_stageTimes[kRgfxStageCreation].store(mach_absolute_time());
 		// It profiles from its start where its queue does, as Metal's buffer takes the switch.
 		cb->_profilingEnabled.store([queue isProfilingEnabled]);
-		// So it skips its render work where its queue does, as Metal's buffer takes that switch.
-		cb->_skipRender = [queue skipRender];
 		const uint32_t reserve = queue.rgfxMessageReserve;
 		cb->_encoder = new RgfxEncoder(*ring, queue.rgfxObjId, cbObjId, reserve);
 		// Its stream starts with the guest's times where the device takes them: made now.
@@ -2144,9 +2158,6 @@ enum RgfxStage : unsigned {
     (MTLRenderPassDescriptor *)renderPassDescriptor
 {
 	[self rgfxEndAtSecondEncoder:"renderCommandEncoderWithDescriptor:"];
-	// Where the stream stands before the pass's begin op, which the pass is taken back to where
-	// its queue skips its render work (_skipRender, the queue's switch as the buffer was made).
-	const RgfxEncoder::Mark passMark = _encoder->opMark();
 	RgfxRenderPassDesc desc = {};
 	std::vector<RgfxRenderPassColorAttachment> colors;
 	uint32_t count = fillRenderPass(renderPassDescriptor, &desc, &colors);
@@ -2169,8 +2180,6 @@ enum RgfxStage : unsigned {
 	[enc rgfxSetUploads:_uploads];
 	[enc rgfxSetTileWidth:renderPassDescriptor.tileWidth height:renderPassDescriptor.tileHeight];
 	[enc rgfxSetBarrierSlot:[_queue rgfxTakeBarrierSlot] begin:YES];
-	if (_skipRender)
-		[enc rgfxSkipPassFrom:passMark.bytes state:passMark.renderStateSet];
 	return enc;
 }
 
@@ -2380,11 +2389,6 @@ enum RgfxStage : unsigned {
 	// Not enqueued before, it is now, behind every buffer enqueued before it.
 	[_queue rgfxEnqueue:self];
 	_kernelStart.store(rgfxHostTime());
-	// A queue whose execution is off completes its buffers without running them: what its encoders
-	// wrote comes off its stream as it commits, so the host runs an empty buffer and its completion,
-	// status and handlers are as they would be.
-	if (![_queue executionEnabled])
-		_encoder->rewindOps(RgfxEncoder::Mark{0, 0});
 	[self rgfxNoteStage:kRgfxStageCommit];
 #if RgfxMakesResidencySets
 	// The IOSurfaces its residency sets and its queue's hold are among those it uses, with the
@@ -2729,6 +2733,7 @@ enum RgfxStage : unsigned {
 	failed.status = RGFX_CB_INTERNAL;
 	failed.error_code = static_cast<uint32_t>(code);
 	RgfxCmdBuffer *strongSelf = self;
+	_failedUnposted = true;
 	[self rgfxHostDone:&failed];
 	[_queue rgfxDeliver:^{
 		@autoreleasepool {
@@ -2768,6 +2773,8 @@ enum RgfxStage : unsigned {
 // The NSError Metal gives a command buffer that failed with `code`, an `MTLCommandBufferError`.
 // Each description is the one Metal gave on the M3 Max (macOS 27.0.1), naming the IOGPU error
 // behind the code: Apple's x86-64 guest stack gives the same for a hang and for revoked access.
+// InvalidResource's on an x86-64 guest is the AMD 5300M's, which names IOAccelerator's error
+// (docs/graphics-kext/dgpu-oracle.md, an encoder made with another open).
 // Metal puts that IOGPU error under it (`NSUnderlyingError`, `IOGPUCommandQueueErrorDomain`,
 // its own description none): measured for InvalidResource, whose IOGPU code is 9 as its own
 // is, so only it carries one. Internal's is a recovery's victim, the one failure Metal was seen
@@ -2798,7 +2805,12 @@ static NSError *rgfxCommandBufferError(NSInteger code)
 	    {MTLCommandBufferErrorOutOfMemory,
 	     "Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)", false},
 	    {MTLCommandBufferErrorInvalidResource,
-	     "Invalid Resource (00000009:kIOGPUCommandBufferCallbackErrorInvalidResource)", true},
+#if defined(__x86_64__)
+	     "Invalid Resource (00000009:kIOAccelCommandBufferCallbackErrorInvalidResource)",
+#else
+	     "Invalid Resource (00000009:kIOGPUCommandBufferCallbackErrorInvalidResource)",
+#endif
+	     true},
 	};
 	for (const Known &k : known) {
 		if (k.code != code)
@@ -2942,6 +2954,16 @@ static NSError *rgfxInvalidInputError()
 		[self rgfxNameAccesses];
 }
 
+// Whether the host ran the buffer whose completion is `msg`, and so its signals of plain events:
+// completed, or failed only to tell the app of an object whose create the host refused, with
+// InvalidResource, or with OutOfMemory's code under Internal (the host's `cb_status`).
+static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
+{
+	return msg->status == RGFX_CB_OK || msg->status == RGFX_CB_INVALID_RESOURCE ||
+	       (msg->status == RGFX_CB_INTERNAL &&
+	        msg->error_code == static_cast<uint32_t>(MTLCommandBufferErrorOutOfMemory));
+}
+
 - (void)rgfxHostDone:(const RgfxCbComplete *)msg
 {
 	// Failed at the device's stop (RgfxReplyReader::stop), or taken as it stopped.
@@ -2957,8 +2979,12 @@ static NSError *rgfxInvalidInputError()
 		std::lock_guard<std::mutex> g(_namedLock);
 		rgfxIOSurfaceNoteFinished(_namedWrites, _namedReads, [_queue rgfxObjId], _seqno);
 	}
-	// The plain events it signalled are at their values, where it ran.
-	if (msg->status == RGFX_CB_OK) {
+	// The plain events it signalled are at their values, where the host ran it: completed, or
+	// failed only to tell the app it named an object whose create the host refused, the rest of
+	// its work and its signals carried out (docs/graphics-kext/design.md, "Guest input the host
+	// refuses"), with InvalidResource, or OutOfMemory's code under Internal. Not one failed here,
+	// unposted, nor one its reader's stop failed with Internal's code.
+	if (!_failedUnposted && rgfxHostRanSignals(msg)) {
 		for (const auto &signal : _plainSignals)
 			[signal.first rgfxNoteSignalled:signal.second];
 	}
@@ -3389,6 +3415,61 @@ static NSError *rgfxInvalidInputError()
 	}
 }
 
+// --- Metal 4 ops (RGFX_OP_MTL4_*, group 5) -----------------------------------
+//
+// A Metal 4 object posts them on a buffer of its device's queue (RgfxMTL4.mm), the way a classic
+// object posts an event: the ops go on this buffer's stream at their place in its queue's order.
+
+- (void)rgfxMtl4AllocatorReset:(uint64_t)allocator generation:(uint64_t)generation
+{
+	if (allocator == RGFX_OBJ_NONE || _encoder == nullptr)
+		return;
+	_encoder->mtl4AllocatorReset(allocator, generation);
+}
+
+- (void)rgfxMtl4TimelineWait:(uint64_t)semaphore value:(uint64_t)value
+{
+	if (semaphore == RGFX_OBJ_NONE || _encoder == nullptr)
+		return;
+	_encoder->mtl4TimelineWait(semaphore, value);
+}
+
+- (void)rgfxMtl4TimelineSignal:(uint64_t)semaphore value:(uint64_t)value
+{
+	if (semaphore == RGFX_OBJ_NONE || _encoder == nullptr)
+		return;
+	_encoder->mtl4TimelineSignal(semaphore, value);
+}
+
+- (void)rgfxMtl4CommandBufferBegin:(uint64_t)allocator generation:(uint64_t)generation
+{
+	if (allocator == RGFX_OBJ_NONE || _encoder == nullptr)
+		return;
+	_encoder->mtl4CommandBufferBegin(allocator, generation);
+}
+
+- (void)rgfxMtl4CommandBufferEnd:(uint64_t)allocator generation:(uint64_t)generation
+{
+	if (allocator == RGFX_OBJ_NONE || _encoder == nullptr)
+		return;
+	_encoder->mtl4CommandBufferEnd(allocator, generation);
+}
+
+- (void)rgfxMtl4SetArgumentTable:(uint64_t)table
+                           stage:(uint64_t)stage
+                            kind:(uint64_t)kind
+                           index:(uint64_t)index
+                        resource:(uint64_t)resource
+                          offset:(uint64_t)offset
+                          length:(uint64_t)length
+{
+	// A table binds as its slots, so an encoder has to be open for them to land on: without one
+	// there is nothing to bind, and the app's next encoder takes its own table.
+	if (table == RGFX_OBJ_NONE || _encoder == nullptr)
+		return;
+	_encoder->mtl4SetArgumentTable(table, stage, kind, index, resource, offset, length);
+}
+
 // A drawable's present, as MTLCommandBuffer.h describes it: `present` runs once this buffer is
 // scheduled, from a scheduled handler added now, and only where the buffer has not failed by
 // then, so the window server takes the frame as its work goes to the GPU. The drawable (a
@@ -3539,26 +3620,27 @@ static NSError *rgfxInvalidInputError()
 // --- unsupported: the device answers NO for these features -----------------------
 // No encoder of these kinds can be made: nil, as Metal answers a device without them.
 
-// RAYTRACING-HOST-EXPERIMENT: a real encoder over the host's acceleration structures.
 - (nullable id<MTLAccelerationStructureCommandEncoder>)accelerationStructureCommandEncoder
 {
-	return [[RgfxAccelerationStructureEncoder alloc] initWithDevice:self.device commandBuffer:self];
+	RGFX_UNSUPPORTED("ray tracing");
+	return nil;
 }
 - (id<MTLAccelerationStructureCommandEncoder>)accelerationStructureCommandEncoderWithDescriptor:
     (MTLAccelerationStructurePassDescriptor *)descriptor
 {
-	(void)descriptor;
-	return [[RgfxAccelerationStructureEncoder alloc] initWithDevice:self.device commandBuffer:self];
+	RGFX_UNSUPPORTED("ray tracing");
+	return nil;
 }
 - (nullable id<MTLResourceStateCommandEncoder>)resourceStateCommandEncoder
 {
-	return [[RgfxResourceStateEncoder alloc] initWithDevice:self.device commandBuffer:self];
+	RGFX_UNSUPPORTED("sparse textures");
+	return nil;
 }
 - (nullable id<MTLResourceStateCommandEncoder>)resourceStateCommandEncoderWithDescriptor:
     (MTLResourceStatePassDescriptor *)resourceStatePassDescriptor
 {
-	(void)resourceStatePassDescriptor;
-	return [[RgfxResourceStateEncoder alloc] initWithDevice:self.device commandBuffer:self];
+	RGFX_UNSUPPORTED("sparse textures");
+	return nil;
 }
 // The arm64 device's buffer holds the residency sets it uses, each as many times as it was used,
 // from the use until it completes, as Metal's buffer counts them in an NSCountedSet and lets
@@ -3717,9 +3799,8 @@ static NSError *rgfxInvalidInputError()
 // Statistics, as the queue's.
 - (void)setStatEnabled:(BOOL)enabled
 {
-	// No timestamps are carried, so the buffer gathers none and its statistics answer
-	// zeroes; the switch is accepted, as Metal's.
-	(void)enabled;
+	if (enabled)
+		RGFX_UNSUPPORTED("command statistics");
 }
 - (void)setStatLocations:(NSUInteger)locations
 {
@@ -3808,21 +3889,17 @@ static NSError *rgfxInvalidInputError()
 }
 
 // Metal's IOAccel buffer hands the resources and heaps named here to its kernel to purge as the
-// buffer runs: an allocation it purges is dropped where nothing references it, its contents gone.
-// The device has no such command, and needs none: every allocation lies in the host's memory from
-// its making to its release, no copy of it is written back at a completion, and the resources a
-// command buffer names are kept until it completes whatever it does to them. So the buffer keeps
-// what it is given, and nothing is dropped while it runs.
+// buffer runs; the device has no such command.
 - (void)addPurgedResource:(id)resource
 {
-	if (resource != nil)
-		_encoder->keep((__bridge const void *)resource);
+	(void)resource;
+	RGFX_UNSUPPORTED("purging a resource as a command buffer runs");
 }
 
 - (void)addPurgedHeap:(id)heap
 {
-	if (heap != nil)
-		_encoder->keep((__bridge const void *)heap);
+	(void)heap;
+	RGFX_UNSUPPORTED("purging a heap as a command buffer runs");
 }
 
 // Metal's base buffer raises an unrecognized selector for a commit with a deadline (it sends
@@ -4148,11 +4225,6 @@ static NSError *rgfxInvalidInputError()
 	// index:, where `_restartSet` (else their index type's all-ones index, as before any call).
 	BOOL _restartSet;
 	NSUInteger _restartIndex;
-	// Its pass is taken back as it ends, where the buffer's queue skips its render work
-	// (rgfxSkipPassFrom:state:): `_skipMark*` is where the stream stood before its begin op.
-	BOOL _skipPass;
-	size_t _skipMarkBytes;
-	uint32_t _skipMarkState;
 }
 
 - (void)rgfxNoteDrawWrites
@@ -4273,10 +4345,6 @@ RGFX_LOG_UNRECOGNIZED
 		if (_barrier.fences[_barrier.slot] != 0)
 			_enc->renderUpdateFence(_barrier.fences[_barrier.slot], kRgfxBarrierRenderStages);
 		_enc->endEncoder();
-		// A queue that skips its render work takes the pass's ops back: the encoder's calls cost
-		// what they would, and nothing of the pass reaches the host.
-		if (_skipPass)
-			_enc->rewindOps(RgfxEncoder::Mark{_skipMarkBytes, _skipMarkState});
 	}
 	_vertexSurfaces.clear();
 	_fragmentSurfaces.clear();
@@ -5072,16 +5140,19 @@ RGFX_LOG_UNRECOGNIZED
 }
 
 // --- the pass's tile size --------------------------------------------------------
-// The pass descriptor's own: 0, its documented default, means the GPU chooses the tile size,
-// and the size it chooses is not something Metal reports back. So the answer is the value the
-// descriptor holds, 0 included, and no op is encoded from it.
+// The pass descriptor's, where it named one; where it left the choice to the device, which
+// size the host GPU picks is not on the wire: answered 0 and logged.
 
 - (NSUInteger)tileWidth
 {
+	if (_tileWidth == 0)
+		RGFX_UNSUPPORTED("the device's own tile size (no host query on the wire)");
 	return _tileWidth;
 }
 - (NSUInteger)tileHeight
 {
+	if (_tileHeight == 0)
+		RGFX_UNSUPPORTED("the device's own tile size (no host query on the wire)");
 	return _tileHeight;
 }
 
@@ -5098,10 +5169,17 @@ RGFX_LOG_UNRECOGNIZED
 	if (mapping != nil)
 		RGFX_UNSUPPORTED("color attachment mapping (no op on the wire)");
 }
-// Waits for every encoder made before this one on the queue (QUEUE BARRIERS), whatever the
-// stages: once is enough, as no earlier encoder is added after.
+// The op at each call where the queue's barriers are their op; else waits for every encoder made
+// before this one on the queue (QUEUE BARRIERS), whatever the stages: once is enough, as no earlier
+// encoder is added after. A parallel pass's sub-encoder writes the op into its segment, at its
+// place among its commands.
 - (void)barrierAfterQueueStages:(MTLStages)afterQueueStages beforeStages:(MTLStages)beforeStages
 {
+	if (_barrier.op) {
+		_enc->queueBarrier(static_cast<uint64_t>(afterQueueStages),
+		                   static_cast<uint64_t>(beforeStages));
+		return;
+	}
 	if (_barrierWaited)
 		return;
 	_barrierWaited = YES;
@@ -5113,12 +5191,7 @@ RGFX_LOG_UNRECOGNIZED
                  atSampleIndex:(NSUInteger)sampleIndex
                    withBarrier:(BOOL)barrier
 {
-	// A sample point is where a GPU counter query would be written; this lane carries none
-	// (the wire has no such op), so the samples stay MTLCounterErrorValue, which the buffer
-	// answers and a resolve copies.
-	(void)sampleBuffer;
-	(void)sampleIndex;
-	(void)barrier;
+	RGFX_UNSUPPORTED("counter sampling");
 }
 
 // --- mesh shading ----------------------------------------------------------------------------
@@ -5471,163 +5544,103 @@ RGFX_LOG_UNRECOGNIZED
 	_meshes = meshes;
 }
 
-- (void)rgfxSkipPassFrom:(NSUInteger)bytes state:(uint32_t)state
-{
-	_skipPass = YES;
-	_skipMarkBytes = static_cast<size_t>(bytes);
-	_skipMarkState = state;
-}
-
-// Ray tracing and function tables: an acceleration structure, a visible function table and an`r`n// intersection function table the pipeline state made, bound at the buffer index the shader reads.
+// Ray tracing and function tables: the device makes no acceleration structure, intersection
+// or visible function table, so only nil reaches these.
 - (void)setVertexAccelerationStructure:(nullable id<MTLAccelerationStructure>)accelerationStructure
                        atBufferIndex:(NSUInteger)bufferIndex
 {
-	_enc->renderSetAccelerationStructure(RGFX_STAGE_VERTEX, rgfxNamed(_enc, accelerationStructure),
-		                                   bufferIndex);
+	if (accelerationStructure != nil)
+		RGFX_UNSUPPORTED("ray tracing");
 }
 - (void)setVertexIntersectionFunctionTable:
             (nullable id<MTLIntersectionFunctionTable>)intersectionFunctionTable
                            atBufferIndex:(NSUInteger)bufferIndex
-
 {
-	// C 档: an intersection table's words take the stage's buffer argument, as a kernel's
-	// table's do; its entries are the intersectors a ray may call for a hit, and the host keeps
-	// its opaque triangle entry as the reserved word.
-	_enc->renderSetVisibleFunctionTable(RGFX_STAGE_VERTEX, rgfxNamed(_enc, intersectionFunctionTable),
-	                                   bufferIndex);
+	if (intersectionFunctionTable != nil)
+		RGFX_UNSUPPORTED("ray tracing");
 }
 - (void)setVertexIntersectionFunctionTables:
             (const id<MTLIntersectionFunctionTable> __nullable[__nonnull])intersectionFunctionTables
                           withBufferRange:(NSRange)range
-
 {
-	// C 档: a run of them, one bind per index from range.location on.
-	if (range.length == 0)
-		return;
-	std::vector<RgfxObjId> t(range.length);
-	for (NSUInteger i = 0; i < range.length; i++)
-		t[i] = rgfxNamed(_enc, intersectionFunctionTables[i]);
-	_enc->renderSetVisibleFunctionTables(RGFX_STAGE_VERTEX, range.location, t.data(),
-	                                      static_cast<uint32_t>(range.length));
+	if (range.length != 0)
+		RGFX_UNSUPPORTED("ray tracing");
 }
 - (void)setVertexVisibleFunctionTable:(nullable id<MTLVisibleFunctionTable>)functionTable
                       atBufferIndex:(NSUInteger)bufferIndex
 {
-	// C 档: the table's words take the stage's buffer argument, as a kernel's table does.
-	_enc->renderSetVisibleFunctionTable(RGFX_STAGE_VERTEX, rgfxNamed(_enc, functionTable),
-	                                   bufferIndex);
+	if (functionTable != nil)
+		RGFX_UNSUPPORTED("function pointers");
 }
 - (void)setVertexVisibleFunctionTables:(const id<MTLVisibleFunctionTable> __nullable[__nonnull])functionTables
                      withBufferRange:(NSRange)range
 {
-	// C 档: a run of them, one set per index from `range.location` on.
-	if (range.length == 0)
-		return;
-	std::vector<RgfxObjId> t(range.length);
-	for (NSUInteger i = 0; i < range.length; i++)
-		t[i] = rgfxNamed(_enc, functionTables[i]);
-	_enc->renderSetVisibleFunctionTables(RGFX_STAGE_VERTEX, range.location, t.data(),
-	                                      static_cast<uint32_t>(range.length));
+	if (range.length != 0)
+		RGFX_UNSUPPORTED("function pointers");
 }
 - (void)setFragmentAccelerationStructure:(nullable id<MTLAccelerationStructure>)accelerationStructure
                        atBufferIndex:(NSUInteger)bufferIndex
 {
-	_enc->renderSetAccelerationStructure(RGFX_STAGE_FRAGMENT, rgfxNamed(_enc, accelerationStructure),
-		                                   bufferIndex);
+	if (accelerationStructure != nil)
+		RGFX_UNSUPPORTED("ray tracing");
 }
 - (void)setFragmentIntersectionFunctionTable:
             (nullable id<MTLIntersectionFunctionTable>)intersectionFunctionTable
                            atBufferIndex:(NSUInteger)bufferIndex
-
 {
-	// C 档: an intersection table's words take the stage's buffer argument, as a kernel's
-	// table's do; its entries are the intersectors a ray may call for a hit, and the host keeps
-	// its opaque triangle entry as the reserved word.
-	_enc->renderSetVisibleFunctionTable(RGFX_STAGE_FRAGMENT, rgfxNamed(_enc, intersectionFunctionTable),
-	                                   bufferIndex);
+	if (intersectionFunctionTable != nil)
+		RGFX_UNSUPPORTED("ray tracing");
 }
 - (void)setFragmentIntersectionFunctionTables:
             (const id<MTLIntersectionFunctionTable> __nullable[__nonnull])intersectionFunctionTables
                           withBufferRange:(NSRange)range
-
 {
-	// C 档: a run of them, one bind per index from range.location on.
-	if (range.length == 0)
-		return;
-	std::vector<RgfxObjId> t(range.length);
-	for (NSUInteger i = 0; i < range.length; i++)
-		t[i] = rgfxNamed(_enc, intersectionFunctionTables[i]);
-	_enc->renderSetVisibleFunctionTables(RGFX_STAGE_FRAGMENT, range.location, t.data(),
-	                                      static_cast<uint32_t>(range.length));
+	if (range.length != 0)
+		RGFX_UNSUPPORTED("ray tracing");
 }
 - (void)setFragmentVisibleFunctionTable:(nullable id<MTLVisibleFunctionTable>)functionTable
                       atBufferIndex:(NSUInteger)bufferIndex
 {
-	// C 档: the table's words take the stage's buffer argument, as a kernel's table does.
-	_enc->renderSetVisibleFunctionTable(RGFX_STAGE_FRAGMENT, rgfxNamed(_enc, functionTable),
-	                                   bufferIndex);
+	if (functionTable != nil)
+		RGFX_UNSUPPORTED("function pointers");
 }
 - (void)setFragmentVisibleFunctionTables:(const id<MTLVisibleFunctionTable> __nullable[__nonnull])functionTables
                      withBufferRange:(NSRange)range
 {
-	// C 档: a run of them, one set per index from `range.location` on.
-	if (range.length == 0)
-		return;
-	std::vector<RgfxObjId> t(range.length);
-	for (NSUInteger i = 0; i < range.length; i++)
-		t[i] = rgfxNamed(_enc, functionTables[i]);
-	_enc->renderSetVisibleFunctionTables(RGFX_STAGE_FRAGMENT, range.location, t.data(),
-	                                      static_cast<uint32_t>(range.length));
+	if (range.length != 0)
+		RGFX_UNSUPPORTED("function pointers");
 }
 - (void)setTileAccelerationStructure:(nullable id<MTLAccelerationStructure>)accelerationStructure
                        atBufferIndex:(NSUInteger)bufferIndex
 {
-	_enc->renderSetAccelerationStructure(RGFX_STAGE_TILE, rgfxNamed(_enc, accelerationStructure),
-		                                   bufferIndex);
+	if (accelerationStructure != nil)
+		RGFX_UNSUPPORTED("ray tracing");
 }
 - (void)setTileIntersectionFunctionTable:
             (nullable id<MTLIntersectionFunctionTable>)intersectionFunctionTable
                            atBufferIndex:(NSUInteger)bufferIndex
-
 {
-	// C 档: an intersection table's words take the stage's buffer argument, as a kernel's
-	// table's do; its entries are the intersectors a ray may call for a hit, and the host keeps
-	// its opaque triangle entry as the reserved word.
-	_enc->renderSetVisibleFunctionTable(RGFX_STAGE_TILE, rgfxNamed(_enc, intersectionFunctionTable),
-	                                   bufferIndex);
+	if (intersectionFunctionTable != nil)
+		RGFX_UNSUPPORTED("ray tracing");
 }
 - (void)setTileIntersectionFunctionTables:
             (const id<MTLIntersectionFunctionTable> __nullable[__nonnull])intersectionFunctionTables
                           withBufferRange:(NSRange)range
-
 {
-	// C 档: a run of them, one bind per index from range.location on.
-	if (range.length == 0)
-		return;
-	std::vector<RgfxObjId> t(range.length);
-	for (NSUInteger i = 0; i < range.length; i++)
-		t[i] = rgfxNamed(_enc, intersectionFunctionTables[i]);
-	_enc->renderSetVisibleFunctionTables(RGFX_STAGE_TILE, range.location, t.data(),
-	                                      static_cast<uint32_t>(range.length));
+	if (range.length != 0)
+		RGFX_UNSUPPORTED("ray tracing");
 }
 - (void)setTileVisibleFunctionTable:(nullable id<MTLVisibleFunctionTable>)functionTable
                       atBufferIndex:(NSUInteger)bufferIndex
 {
-	// C 档: the table's words take the stage's buffer argument, as a kernel's table does.
-	_enc->renderSetVisibleFunctionTable(RGFX_STAGE_TILE, rgfxNamed(_enc, functionTable),
-	                                   bufferIndex);
+	if (functionTable != nil)
+		RGFX_UNSUPPORTED("function pointers");
 }
 - (void)setTileVisibleFunctionTables:(const id<MTLVisibleFunctionTable> __nullable[__nonnull])functionTables
                      withBufferRange:(NSRange)range
 {
-	// C 档: a run of them, one set per index from `range.location` on.
-	if (range.length == 0)
-		return;
-	std::vector<RgfxObjId> t(range.length);
-	for (NSUInteger i = 0; i < range.length; i++)
-		t[i] = rgfxNamed(_enc, functionTables[i]);
-	_enc->renderSetVisibleFunctionTables(RGFX_STAGE_TILE, range.location, t.data(),
-	                                      static_cast<uint32_t>(range.length));
+	if (range.length != 0)
+		RGFX_UNSUPPORTED("function pointers");
 }
 
 // --- MTLRenderCommandEncoderSPI -----------------------------------------------------------
@@ -5639,102 +5652,66 @@ RGFX_LOG_UNRECOGNIZED
 - (void)setObjectAccelerationStructure:(nullable id<MTLAccelerationStructure>)accelerationStructure
                          atBufferIndex:(NSUInteger)bufferIndex
 {
-	_enc->renderSetAccelerationStructure(RGFX_STAGE_OBJECT, rgfxNamed(_enc, accelerationStructure),
-		                                   bufferIndex);
+	if (accelerationStructure != nil)
+		RGFX_UNSUPPORTED("ray tracing");
 }
 - (void)setObjectIntersectionFunctionTable:
             (nullable id<MTLIntersectionFunctionTable>)intersectionFunctionTable
                              atBufferIndex:(NSUInteger)bufferIndex
-
 {
-	// C 档: an intersection table's words take the stage's buffer argument, as a kernel's
-	// table's do; its entries are the intersectors a ray may call for a hit, and the host keeps
-	// its opaque triangle entry as the reserved word.
-	_enc->renderSetVisibleFunctionTable(RGFX_STAGE_OBJECT, rgfxNamed(_enc, intersectionFunctionTable),
-	                                   bufferIndex);
+	if (intersectionFunctionTable != nil)
+		RGFX_UNSUPPORTED("ray tracing");
 }
 - (void)setObjectIntersectionFunctionTables:
             (const id<MTLIntersectionFunctionTable> __nullable[__nonnull])intersectionFunctionTables
                             withBufferRange:(NSRange)range
-
 {
-	// C 档: a run of them, one bind per index from range.location on.
-	if (range.length == 0)
-		return;
-	std::vector<RgfxObjId> t(range.length);
-	for (NSUInteger i = 0; i < range.length; i++)
-		t[i] = rgfxNamed(_enc, intersectionFunctionTables[i]);
-	_enc->renderSetVisibleFunctionTables(RGFX_STAGE_OBJECT, range.location, t.data(),
-	                                      static_cast<uint32_t>(range.length));
+	if (range.length != 0)
+		RGFX_UNSUPPORTED("ray tracing");
 }
 - (void)setObjectVisibleFunctionTable:(nullable id<MTLVisibleFunctionTable>)functionTable
-                      atBufferIndex:(NSUInteger)bufferIndex
+                        atBufferIndex:(NSUInteger)bufferIndex
 {
-	// C 档: the table's words take the stage's buffer argument, as a kernel's table does.
-	_enc->renderSetVisibleFunctionTable(RGFX_STAGE_OBJECT, rgfxNamed(_enc, functionTable),
-	                                   bufferIndex);
+	if (functionTable != nil)
+		RGFX_UNSUPPORTED("function pointers");
 }
 - (void)setObjectVisibleFunctionTables:(const id<MTLVisibleFunctionTable> __nullable[__nonnull])functionTables
-                     withBufferRange:(NSRange)range
+                       withBufferRange:(NSRange)range
 {
-	// C 档: a run of them, one set per index from `range.location` on.
-	if (range.length == 0)
-		return;
-	std::vector<RgfxObjId> t(range.length);
-	for (NSUInteger i = 0; i < range.length; i++)
-		t[i] = rgfxNamed(_enc, functionTables[i]);
-	_enc->renderSetVisibleFunctionTables(RGFX_STAGE_OBJECT, range.location, t.data(),
-	                                      static_cast<uint32_t>(range.length));
+	if (range.length != 0)
+		RGFX_UNSUPPORTED("function pointers");
 }
 - (void)setMeshAccelerationStructure:(nullable id<MTLAccelerationStructure>)accelerationStructure
                        atBufferIndex:(NSUInteger)bufferIndex
 {
-	_enc->renderSetAccelerationStructure(RGFX_STAGE_MESH, rgfxNamed(_enc, accelerationStructure),
-		                                   bufferIndex);
+	if (accelerationStructure != nil)
+		RGFX_UNSUPPORTED("ray tracing");
 }
 - (void)setMeshIntersectionFunctionTable:
             (nullable id<MTLIntersectionFunctionTable>)intersectionFunctionTable
                            atBufferIndex:(NSUInteger)bufferIndex
-
 {
-	// C 档: an intersection table's words take the stage's buffer argument, as a kernel's
-	// table's do; its entries are the intersectors a ray may call for a hit, and the host keeps
-	// its opaque triangle entry as the reserved word.
-	_enc->renderSetVisibleFunctionTable(RGFX_STAGE_MESH, rgfxNamed(_enc, intersectionFunctionTable),
-	                                   bufferIndex);
+	if (intersectionFunctionTable != nil)
+		RGFX_UNSUPPORTED("ray tracing");
 }
 - (void)setMeshIntersectionFunctionTables:
             (const id<MTLIntersectionFunctionTable> __nullable[__nonnull])intersectionFunctionTables
                           withBufferRange:(NSRange)range
-
 {
-	// C 档: a run of them, one bind per index from range.location on.
-	if (range.length == 0)
-		return;
-	std::vector<RgfxObjId> t(range.length);
-	for (NSUInteger i = 0; i < range.length; i++)
-		t[i] = rgfxNamed(_enc, intersectionFunctionTables[i]);
-	_enc->renderSetVisibleFunctionTables(RGFX_STAGE_MESH, range.location, t.data(),
-	                                      static_cast<uint32_t>(range.length));
+	if (range.length != 0)
+		RGFX_UNSUPPORTED("ray tracing");
 }
 - (void)setMeshVisibleFunctionTable:(nullable id<MTLVisibleFunctionTable>)functionTable
                       atBufferIndex:(NSUInteger)bufferIndex
 {
-	// C 档: the table's words take the stage's buffer argument, as a kernel's table does.
-	_enc->renderSetVisibleFunctionTable(RGFX_STAGE_MESH, rgfxNamed(_enc, functionTable),
-	                                   bufferIndex);
+	if (functionTable != nil)
+		RGFX_UNSUPPORTED("function pointers");
 }
 - (void)setMeshVisibleFunctionTables:(const id<MTLVisibleFunctionTable> __nullable[__nonnull])functionTables
                      withBufferRange:(NSRange)range
 {
-	// C 档: a run of them, one set per index from `range.location` on.
-	if (range.length == 0)
-		return;
-	std::vector<RgfxObjId> t(range.length);
-	for (NSUInteger i = 0; i < range.length; i++)
-		t[i] = rgfxNamed(_enc, functionTables[i]);
-	_enc->renderSetVisibleFunctionTables(RGFX_STAGE_MESH, range.location, t.data(),
-	                                      static_cast<uint32_t>(range.length));
+	if (range.length != 0)
+		RGFX_UNSUPPORTED("function pointers");
 }
 
 // The depth clip mode, as setDepthClipMode: sets it: Metal's IOAccel encoder sends itself that
@@ -6277,31 +6254,27 @@ RGFX_LOG_UNRECOGNIZED
 }
 
 // --- unsupported: the device answers NO for these features -----------------------
-// An acceleration structure or intersection function table the device or its pipeline state made,`r`n// bound at the buffer index the kernel reads.
+// The device makes no acceleration structure or intersection function table, so only nil
+// reaches these.
 
 - (void)setAccelerationStructure:(nullable id<MTLAccelerationStructure>)accelerationStructure
                    atBufferIndex:(NSUInteger)bufferIndex
 {
-	_enc->computeSetAccelerationStructure(rgfxNamed(_enc, accelerationStructure), bufferIndex);
+	if (accelerationStructure != nil)
+		RGFX_UNSUPPORTED("ray tracing");
 }
 - (void)setIntersectionFunctionTable:(nullable id<MTLIntersectionFunctionTable>)intersectionFunctionTable
                        atBufferIndex:(NSUInteger)bufferIndex
-
 {
-	_enc->computeSetVisibleFunctionTable(rgfxNamed(_enc, intersectionFunctionTable), bufferIndex);
+	if (intersectionFunctionTable != nil)
+		RGFX_UNSUPPORTED("ray tracing");
 }
 - (void)setIntersectionFunctionTables:
             (const id<MTLIntersectionFunctionTable> __nullable[__nonnull])intersectionFunctionTables
                       withBufferRange:(NSRange)range
-
 {
-	if (range.length == 0)
-		return;
-	std::vector<RgfxComputeVisibleFunctionTableBinding> t(range.length);
-	for (NSUInteger i = 0; i < range.length; i++)
-		t[i].table_obj_id = rgfxNamed(_enc, intersectionFunctionTables[i]);
-	_enc->computeSetVisibleFunctionTables(range.location, t.data(),
-	                                      static_cast<uint32_t>(range.length));
+	if (range.length != 0)
+		RGFX_UNSUPPORTED("ray tracing");
 }
 
 // --- function pointers ---------------------------------------------------------------
@@ -6328,16 +6301,17 @@ RGFX_LOG_UNRECOGNIZED
                  atSampleIndex:(NSUInteger)sampleIndex
                    withBarrier:(BOOL)barrier
 {
-	// A sample point is where a GPU counter query would be written; this lane carries none
-	// (the wire has no such op), so the samples stay MTLCounterErrorValue, which the buffer
-	// answers and a resolve copies.
-	(void)sampleBuffer;
-	(void)sampleIndex;
-	(void)barrier;
+	RGFX_UNSUPPORTED("counter sampling");
 }
-// Waits for every encoder made before this one on the queue (QUEUE BARRIERS).
+// The op at each call where the queue's barriers are their op; else waits for every encoder made
+// before this one on the queue (QUEUE BARRIERS).
 - (void)barrierAfterQueueStages:(MTLStages)afterQueueStages beforeStages:(MTLStages)beforeStages
 {
+	if (_barrier.op) {
+		_enc->queueBarrier(static_cast<uint64_t>(afterQueueStages),
+		                   static_cast<uint64_t>(beforeStages));
+		return;
+	}
 	if (_barrierWaited)
 		return;
 	_barrierWaited = YES;
@@ -6474,6 +6448,7 @@ RGFX_LOG_UNRECOGNIZED
 // The debug info of the encoder's kernels: the device keeps none, so it answers nil.
 - (nullable id)newKernelDebugInfo
 {
+	RGFX_UNSUPPORTED("a shader's debug info");
 	return nil;
 }
 
@@ -6801,26 +6776,13 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
       destinationBuffer:(id<MTLBuffer>)destinationBuffer
       destinationOffset:(NSUInteger)destinationOffset
 {
-	// The GPU's resolve: the samples a sample buffer of ours holds are copied to the
-	// destination, the copy the wire carries doing it.
-	if (![sampleBuffer isKindOfClass:[RgfxCounterSampleBuffer class]])
-		return;
-	RgfxCounterSampleBuffer *holders = (RgfxCounterSampleBuffer *)sampleBuffer;
-	NSUInteger stride = [holders sampleStride];
-	_enc->blitCopyBufferToBuffer(rgfxReads(_enc, [holders storage]),
-	                            rgfxWrites(_enc, destinationBuffer), range.location * stride,
-	                            destinationOffset, range.length * stride);
+	RGFX_UNSUPPORTED("counter sampling");
 }
 - (void)sampleCountersInBuffer:(id<MTLCounterSampleBuffer>)sampleBuffer
                  atSampleIndex:(NSUInteger)sampleIndex
                    withBarrier:(BOOL)barrier
 {
-	// A sample point is where a GPU counter query would be written; this lane carries none
-	// (the wire has no such op), so the samples stay MTLCounterErrorValue, which the buffer
-	// answers and a resolve copies.
-	(void)sampleBuffer;
-	(void)sampleIndex;
-	(void)barrier;
+	RGFX_UNSUPPORTED("counter sampling");
 }
 // The device makes no tensor (newTensorWithDescriptor:error:), so these copy nothing.
 - (void)copyFromTensor:(id<MTLTensor>)sourceTensor
@@ -6843,9 +6805,15 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
 {
 	RGFX_UNSUPPORTED("tensors");
 }
-// Waits for every encoder made before this one on the queue (QUEUE BARRIERS).
+// The op at each call where the queue's barriers are their op; else waits for every encoder made
+// before this one on the queue (QUEUE BARRIERS).
 - (void)barrierAfterQueueStages:(MTLStages)afterQueueStages beforeStages:(MTLStages)beforeStages
 {
+	if (_barrier.op) {
+		_enc->queueBarrier(static_cast<uint64_t>(afterQueueStages),
+		                   static_cast<uint64_t>(beforeStages));
+		return;
+	}
 	if (_barrierWaited)
 		return;
 	_barrierWaited = YES;
@@ -7161,9 +7129,16 @@ RGFX_LOG_UNRECOGNIZED
 {
 	_enc->renderSetDepthStoreActionOptions(static_cast<uint64_t>(storeActionOptions));
 }
-// Waits for every encoder made before this pass on the queue (QUEUE BARRIERS).
+// The op at each call where the queue's barriers are their op, in the pass's own stream, before
+// every sub-encoder's commands; else waits for every encoder made before this pass on the queue
+// (QUEUE BARRIERS).
 - (void)barrierAfterQueueStages:(MTLStages)afterQueueStages beforeStages:(MTLStages)beforeStages
 {
+	if (_barrier.op) {
+		_enc->queueBarrier(static_cast<uint64_t>(afterQueueStages),
+		                   static_cast<uint64_t>(beforeStages));
+		return;
+	}
 	if (_barrierWaited)
 		return;
 	_barrierWaited = YES;

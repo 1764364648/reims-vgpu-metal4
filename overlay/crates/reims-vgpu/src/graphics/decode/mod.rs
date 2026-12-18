@@ -1142,6 +1142,12 @@ pub(crate) struct Shared<P: Platform> {
     /// it at to the object, since Metal 4's argument table names a buffer by its GPU address
     /// (`setAddress:atIndex:`) rather than by an object id.
     addresses: Mutex<HashMap<u64, u64>>,
+    /// The generation each Metal 4 allocator is at, by allocator id, as its resets set them
+    /// (`RGFX_OP_MTL4_ALLOCATOR_RESET`). Metal 4 gives the allocator the command memory, so its
+    /// generation outlives any one command buffer: a buffer begun under a generation a later reset
+    /// passed is dead, wherever its own stream starts
+    /// ([`RGFX_OP_MTL4_COMMAND_BUFFER_BEGIN`](reims_vgpu_graphics::ops::mtl4::RGFX_OP_MTL4_COMMAND_BUFFER_BEGIN)).
+    mtl4_allocators: Mutex<HashMap<u64, u64>>,
     /// The buffer each range of GPU addresses names: its base and the address one past its end,
     /// with the object. A Metal 4 argument table's slot may name an address inside a buffer rather
     /// than its first byte, and a buffer the guest placed over its own memory (`BUFFER_OVER_HOST_
@@ -1680,6 +1686,11 @@ pub struct GraphicsDecoder<P: Platform> {
     /// (`RGFX_OP_MTL4_ALLOCATOR_RESET`), so the device's idle command pools are released at the
     /// next begin, where the device is at hand (`GpuDevice::release_command_pools`).
     release_pools: Cell<bool>,
+    /// The allocator and generation the message's command buffer was begun under, from its
+    /// `RGFX_OP_MTL4_COMMAND_BUFFER_BEGIN`; cleared at its `RGFX_OP_MTL4_COMMAND_BUFFER_END`. The
+    /// allocators' generations themselves are the device's ([`Shared::mtl4_allocators`]): a reset
+    /// reaches them from another command buffer's stream.
+    mtl4_begin: Cell<Option<(u64, u64)>>,
     /// The drain of the message's context, taken at its command buffer's begin
     /// ([`Self::command_buffer_drain`]).
     drain: RefCell<Option<Arc<Drain>>>,
@@ -1925,6 +1936,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             ),
             resource_ids: Mutex::new(HashMap::new()),
             addresses: Mutex::new(HashMap::new()),
+            mtl4_allocators: Mutex::new(HashMap::new()),
             spans: Mutex::new(HashMap::new()),
             closed: ClosedContexts::default(),
             unified_memory: AtomicBool::new(false),
@@ -2034,6 +2046,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             walk_counted: Cell::new(u64::MAX),
             scheduled_at_doorbell: Cell::new(false),
             release_pools: Cell::new(false),
+            mtl4_begin: Cell::new(None),
             drain: RefCell::new(None),
             order_waits: RefCell::new(Vec::new()),
             commit_after: RefCell::new(Vec::new()),

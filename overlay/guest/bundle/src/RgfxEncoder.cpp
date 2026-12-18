@@ -404,6 +404,73 @@ void RgfxEncoder::waitEvent(RgfxObjId event, uint64_t value)
 	appendOp(RGFX_OP_WAIT_EVENT, &b, sizeof(b));
 }
 
+void RgfxEncoder::queueBarrier(uint64_t after, uint64_t before)
+{
+	RgfxOpQueueBarrier b = {};
+	b.after_stages = after;
+	b.before_stages = before;
+	appendOp(RGFX_OP_QUEUE_BARRIER, &b, sizeof(b));
+}
+
+// --- Metal 4 ops ------------------------------------------------------------
+
+void RgfxEncoder::mtl4AllocatorReset(RgfxObjId allocator, uint64_t generation)
+{
+	RgfxOpMtl4AllocatorReset b = {};
+	b.allocator_obj_id = allocator;
+	b.generation = generation;
+	appendOp(RGFX_OP_MTL4_ALLOCATOR_RESET, &b, sizeof(b));
+}
+
+void RgfxEncoder::mtl4TimelineWait(RgfxObjId semaphore, uint64_t value)
+{
+	RgfxOpMtl4Timeline b = {};
+	b.semaphore_obj_id = semaphore;
+	b.value = value;
+	appendOp(RGFX_OP_MTL4_TIMELINE_WAIT, &b, sizeof(b));
+}
+
+void RgfxEncoder::mtl4TimelineSignal(RgfxObjId semaphore, uint64_t value)
+{
+	RgfxOpMtl4Timeline b = {};
+	b.semaphore_obj_id = semaphore;
+	b.value = value;
+	appendOp(RGFX_OP_MTL4_TIMELINE_SIGNAL, &b, sizeof(b));
+}
+
+void RgfxEncoder::mtl4CommandBufferBegin(RgfxObjId allocator, uint64_t generation)
+{
+	RgfxOpMtl4CommandBuffer b = {};
+	b.allocator_obj_id = allocator;
+	b.generation = generation;
+	b.flags = 0;
+	appendOp(RGFX_OP_MTL4_COMMAND_BUFFER_BEGIN, &b, sizeof(b));
+}
+
+void RgfxEncoder::mtl4CommandBufferEnd(RgfxObjId allocator, uint64_t generation)
+{
+	RgfxOpMtl4CommandBuffer b = {};
+	b.allocator_obj_id = allocator;
+	b.generation = generation;
+	b.flags = 0;
+	appendOp(RGFX_OP_MTL4_COMMAND_BUFFER_END, &b, sizeof(b));
+}
+
+void RgfxEncoder::mtl4SetArgumentTable(RgfxObjId table, uint64_t stage, uint64_t kind,
+                                       uint64_t index, uint64_t resource, uint64_t offset,
+                                       uint64_t length)
+{
+	RgfxOpMtl4SetArgumentTable b = {};
+	b.table_obj_id = table;
+	b.stage = stage;
+	b.kind = kind;
+	b.index = index;
+	b.resource_id = resource;
+	b.offset = offset;
+	b.length = length;
+	appendOp(RGFX_OP_MTL4_SET_ARGUMENT_TABLE, &b, sizeof(b));
+}
+
 // --- render ops -------------------------------------------------------------
 
 void RgfxEncoder::renderSetRenderPipelineState(RgfxObjId pipeline)
@@ -1452,24 +1519,6 @@ void RgfxEncoder::computeSetVisibleFunctionTable(RgfxObjId table, uint64_t index
 	b.table_obj_id = table;
 	b.index = index;
 	appendOp(RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLE, &b, sizeof(b));
-}
-
-void RgfxEncoder::computeSetAccelerationStructure(RgfxObjId as_obj_id, uint64_t index)
-{
-	RgfxComputeOpSetAccelerationStructure b = {};
-	b.acceleration_structure_obj_id = as_obj_id;
-	b.index = index;
-	appendOp(RGFX_OP_COMPUTE_SET_ACCELERATION_STRUCTURE, &b, sizeof(b));
-}
-
-void RgfxEncoder::renderSetAccelerationStructure(RgfxObjId as_obj_id, uint64_t index,
-                                                 uint32_t stage)
-{
-	RgfxOpSetAccelerationStructure b = {};
-	b.as_obj_id = as_obj_id;
-	b.index = index;
-	b.stage = stage;
-	appendOp(RGFX_OP_RENDER_SET_ACCELERATION_STRUCTURE, &b, sizeof(b));
 }
 
 void RgfxEncoder::computeSetVisibleFunctionTables(

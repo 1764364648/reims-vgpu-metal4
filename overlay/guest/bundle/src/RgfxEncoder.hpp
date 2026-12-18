@@ -198,6 +198,39 @@ public:
 	/// The buffer's later work waits until `event` reaches `value`
 	/// (`encodeWaitForEvent:value:`), between encoders.
 	void waitEvent(RgfxObjId event, uint64_t value);
+	/// The open encoder's later commands, in `before`, run after the queue's work encoded before
+	/// it, in `after` (`barrierAfterQueueStages:beforeStages:`, RGFX_OP_QUEUE_BARRIER, where the
+	/// device took RGFX_FEATURE_QUEUE_BARRIER): raw `MTLStages`, at the op's place.
+	void queueBarrier(uint64_t after, uint64_t before);
+
+	// --- Metal 4 ops (RGFX_OP_MTL4_*, group 5) ---------------------------------
+
+	/// The Metal 4 allocator `allocator` starts `generation`: the command buffers its earlier
+	/// generations allocated are dead (`-[MTL4CommandAllocator reset]`,
+	/// RGFX_OP_MTL4_ALLOCATOR_RESET), between command buffers, as an event's signal is.
+	void mtl4AllocatorReset(RgfxObjId allocator, uint64_t generation);
+	/// The buffer's work waits until the timeline semaphore `semaphore` reaches `value`
+	/// (`RGFX_OP_MTL4_TIMELINE_WAIT`): Metal 4's own wait, which a submit carries rather than a
+	/// classic buffer's `encodeWaitForEvent:value:`.
+	void mtl4TimelineWait(RgfxObjId semaphore, uint64_t value);
+	/// The buffer's work signals the timeline semaphore `semaphore` at `value` once it completes
+	/// (`RGFX_OP_MTL4_TIMELINE_SIGNAL`).
+	void mtl4TimelineSignal(RgfxObjId semaphore, uint64_t value);
+	/// The buffer begins under the Metal 4 allocator `allocator` at `generation`: its commands
+	/// allocate from that generation's memory (`RGFX_OP_MTL4_COMMAND_BUFFER_BEGIN`). A buffer
+	/// whose generation an allocator's later reset passed is dead, and the host refuses it there.
+	void mtl4CommandBufferBegin(RgfxObjId allocator, uint64_t generation);
+	/// The buffer's commands are all written (`RGFX_OP_MTL4_COMMAND_BUFFER_END`), under the
+	/// allocator generation it began with.
+	void mtl4CommandBufferEnd(RgfxObjId allocator, uint64_t generation);
+	/// The open encoder binds one slot of the argument table `table` at `stage`
+	/// (RGFX_MTL4_STAGE_*): `kind` (RGFX_MTL4_BIND_*) says what it binds, `index` its place,
+	/// `resource` the id the host numbered the resource with, and `offset`/`length` a buffer's
+	/// range (`RGFX_OP_MTL4_SET_ARGUMENT_TABLE`). A table binds as its slots, never as one device
+	/// address: the address a Metal 4 table carries is the guest's own, which the host never
+	/// placed.
+	void mtl4SetArgumentTable(RgfxObjId table, uint64_t stage, uint64_t kind, uint64_t index,
+	                          uint64_t resource, uint64_t offset, uint64_t length);
 
 	// --- video ops (RGFX_OP_VIDEO_*, group 4) ----------------------------------
 
@@ -375,7 +408,6 @@ public:
 	void renderSetMeshSamplerStatesLodClamps(uint64_t range_location,
 	                                         const RgfxSamplerLodBinding *samplers, uint32_t count);
 	void renderSetObjectThreadgroupMemoryLength(uint64_t length, uint64_t index);
-	void renderSetAccelerationStructure(RgfxObjId as_obj_id, uint64_t index, uint32_t stage);
 	/// The mesh draws: each size is width, height and depth.
 	void renderDrawMeshThreadgroups(const uint64_t threadgroups_per_grid[3],
 	                                const uint64_t threads_per_object_threadgroup[3],
@@ -419,7 +451,6 @@ public:
 	void computeSetVisibleFunctionTables(uint64_t location,
 	                                     const RgfxComputeVisibleFunctionTableBinding *tables,
 	                                     uint32_t count);
-	void computeSetAccelerationStructure(RgfxObjId as_obj_id, uint64_t index);
 	void computeSetThreadgroupMemoryLength(uint64_t length, uint64_t index);
 	void computeSetStageInRegion(uint64_t origin_x, uint64_t origin_y, uint64_t origin_z,
 	                             uint64_t width, uint64_t height, uint64_t depth);

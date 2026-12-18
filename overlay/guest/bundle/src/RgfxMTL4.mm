@@ -345,6 +345,10 @@ static id<RgfxMtl4Sink> RgfxMtl4OpBuffer(id<MTLDevice> device)
 	NSString *_label;
 	id<MTLCommandBuffer> _base;
 	BOOL _committed;
+	// 这条缓冲归哪个分配器的哪一代：begin 时记下，end 时送出去，宿主按代际判定它是不是死缓冲。
+	uint64_t _allocatorObjId;
+	uint64_t _allocatorGeneration;
+	BOOL _ended;
 }
 
 - (instancetype)initWithDevice:(id<MTLDevice>)device
@@ -387,9 +391,10 @@ static id<RgfxMtl4Sink> RgfxMtl4OpBuffer(id<MTLDevice> device)
 }
 
 // begin：真正的 Metal 3 命令缓冲从"这条 MTL4 队列架着的那条队列"上出，保证 commit 的队列一致。
+// 同时把这条缓冲归到 allocator 的那一代（RGFX_OP_MTL4_COMMAND_BUFFER_BEGIN）：宿主据此判定
+// 死活——代际已被之后的 reset 越过的缓冲在宿主那边直接拒收，不会照样跑它的命令。
 - (void)beginCommandBufferWithAllocator:(id<MTL4CommandAllocator>)allocator
 {
-	(void)allocator;
 	id<MTLCommandQueue> queue = [RgfxMTL4CommandBuffer rgfxSharedQueueForDevice:_device];
 	if (queue == nil) {
 		rgfxLogLine(@"RGFX: MT4 beginCommandBuffer: 设备没有可用的 Metal 3 队列");
@@ -397,8 +402,20 @@ static id<RgfxMtl4Sink> RgfxMtl4OpBuffer(id<MTLDevice> device)
 	}
 	_base = [queue commandBuffer];
 	_committed = NO;
+	_ended = NO;
+	_allocatorObjId = 0;
+	_allocatorGeneration = 0;
 	if (_label != nil)
 		_base.label = _label;
+	if ([allocator isKindOfClass:[RgfxMTL4CommandAllocator class]]) {
+		RgfxMTL4CommandAllocator *owner = (RgfxMTL4CommandAllocator *)allocator;
+		_allocatorObjId = owner.rgfxObjId;
+		_allocatorGeneration = owner.rgfxGeneration;
+	}
+	if (_allocatorObjId != 0 &&
+	    [_base respondsToSelector:@selector(rgfxMtl4CommandBufferBegin:generation:)])
+		[(id<RgfxMtl4Sink>)_base rgfxMtl4CommandBufferBegin:_allocatorObjId
+		                                          generation:_allocatorGeneration];
 }
 
 - (void)beginCommandBufferWithAllocator:(id<MTL4CommandAllocator>)allocator
@@ -408,8 +425,17 @@ static id<RgfxMtl4Sink> RgfxMtl4OpBuffer(id<MTLDevice> device)
 	[self beginCommandBufferWithAllocator:allocator];
 }
 
+// end：命令写完了（RGFX_OP_MTL4_COMMAND_BUFFER_END），带着它开始时的分配器代际。宿主用它
+// 核对这条缓冲属于哪一代，也用它把"begin 与 end 不配对"当坏流报出来。
 - (void)endCommandBuffer
 {
+	if (_ended)
+		return;
+	_ended = YES;
+	if (_allocatorObjId != 0 && _base != nil &&
+	    [_base respondsToSelector:@selector(rgfxMtl4CommandBufferEnd:generation:)])
+		[(id<RgfxMtl4Sink>)_base rgfxMtl4CommandBufferEnd:_allocatorObjId
+		                                        generation:_allocatorGeneration];
 }
 
 // MTL4 的 pass 描述符就是经典的那些附件（`MTL4RenderPassDescriptor.colorAttachments` 的类型

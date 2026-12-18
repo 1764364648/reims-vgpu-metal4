@@ -1052,6 +1052,16 @@
 // `value` once this command buffer's work has completed.
 #define RGFX_OP_MTL4_TIMELINE_SIGNAL 20484
 
+// Op `COMMAND_BUFFER_BEGIN` ([`RgfxOpMtl4CommandBuffer`]): `-[MTL4CommandBuffer
+// beginCommandBufferWithAllocator:]` — the buffer's commands allocate from the allocator at
+// `generation`, so the host may refuse a buffer whose generation an allocator's later reset
+// killed, rather than running its commands as if it still stood.
+#define RGFX_OP_MTL4_COMMAND_BUFFER_BEGIN 20485
+
+// Op `COMMAND_BUFFER_END` ([`RgfxOpMtl4CommandBuffer`]): `-[MTL4CommandBuffer endCommandBuffer]` —
+// the buffer's commands are all written, under the allocator generation it began with.
+#define RGFX_OP_MTL4_COMMAND_BUFFER_END 20486
+
 // [`RgfxOpMtl4SetArgumentTable::stage`]: a compute encoder's argument table.
 #define RGFX_MTL4_STAGE_COMPUTE 0
 
@@ -6884,6 +6894,19 @@ typedef struct {
   // The value the submit waits for, or signals.
   uint64_t value;
 } RgfxOpMtl4Timeline;
+
+// `beginCommandBufferWithAllocator:` and `endCommandBuffer`: the allocator the buffer's commands
+// allocate from, at the generation that allocator is at. The buffer's own identity is the
+// stream header's `cb_obj_id`, as a classic command buffer's is.
+typedef struct {
+  // The allocator (`id<MTL4CommandAllocator>`) the buffer allocates from.
+  uint64_t allocator_obj_id;
+  // The generation the allocator was at when the buffer began: a buffer whose generation an
+  // allocator's later reset passed is dead, and the host faults it where it begins.
+  uint64_t generation;
+  // Reserved for the begin's options (`MTL4CommandBufferOptions`); 0 today.
+  uint64_t flags;
+} RgfxOpMtl4CommandBuffer;
 
 // `executeCommandsInBuffer:withRange:`. The indirect command buffer must name an
 // object.

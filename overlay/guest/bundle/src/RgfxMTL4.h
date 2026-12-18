@@ -29,6 +29,13 @@ NS_ASSUME_NONNULL_BEGIN
                         resource:(uint64_t)resource
                           offset:(uint64_t)offset
                           length:(uint64_t)length;
+/// `-[MTL4CommandBuffer beginCommandBufferWithAllocator:]`：这条缓冲的命令从 `allocator` 的
+/// `generation` 代分配（RGFX_OP_MTL4_COMMAND_BUFFER_BEGIN）。宿主按代际判定：代际已被之后
+/// 的 reset 越过的缓冲是死缓冲，宿主在它开始处就拒收，不会照样跑它的命令。
+- (void)rgfxMtl4CommandBufferBegin:(uint64_t)allocator generation:(uint64_t)generation;
+/// `-[MTL4CommandBuffer endCommandBuffer]`：这条缓冲的命令写完了
+/// （RGFX_OP_MTL4_COMMAND_BUFFER_END）。
+- (void)rgfxMtl4CommandBufferEnd:(uint64_t)allocator generation:(uint64_t)generation;
 @end
 
 /// Metal 4 的命令分配器：它的代际是真实的——`reset` 把它交给下一代的编号送到宿主，

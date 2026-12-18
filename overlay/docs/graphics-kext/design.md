@@ -7795,7 +7795,20 @@ stamps each buffer so the host can split it:
 **Left for later** (extends the same op families, not the transport):
 command-buffer/queue descriptors and `errorOptions`; labels and debug groups
 answered guest-side; residency sets (`useResource`/`useHeap` are in);
-`MTLIOCommandQueue`; Metal 4.
+`MTLIOCommandQueue`.
+
+**Metal 4** is its own op group (`RGFX_OP_MTL4_*`) rather than a facade over the
+classic ones. An allocator's `reset` sends `RGFX_OP_MTL4_ALLOCATOR_RESET` and the
+host gives the device's idle command pools back to the driver at the next begin;
+an argument table binds as its slots (`RGFX_OP_MTL4_SET_ARGUMENT_TABLE`), each
+naming its resource by id, by GPU address or by an object id, which the host turns
+back into the object it holds and binds at that slot — a compute encoder's slot
+onto its buffer/texture/sampler slots, a render encoder's onto its vertex and
+fragment ones at the `MTLRenderStages` mask the slot carries; a timeline's wait and
+signal walk as the event wait and signal they are. What the bundle still answers
+from the classic encoder is the selector a Metal 4 encoder shares with a classic
+one (a draw, a pipeline, a range bind): those already have one wire op each, and
+the host carries them out once.
 
 **Where the decoder lives.** In reims-vgpu (`graphics::decode`), generic over `P: Platform`,
 beside the Apple-lane decode it mirrors (same handle machinery, descriptor

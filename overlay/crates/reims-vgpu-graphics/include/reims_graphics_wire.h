@@ -141,6 +141,9 @@
 // The video-encoder group (`tag >> 12`): [`video`].
 #define RGFX_OP_GROUP_VIDEO 4
 
+// The Metal 4 group (`tag >> 12`): [`mtl4`].
+#define RGFX_OP_GROUP_MTL4 5
+
 // Op `ENCODER_BEGIN_RENDER`: open a render encoder for the pass the op's body
 // describes (an [`RgfxRenderPassDesc`] then its `color_count`
 // [`RgfxRenderPassColorAttachment`] records, then the [`RgfxRenderPassSamplePositions`], the
@@ -195,8 +198,8 @@
 // Op `QUEUE_BARRIER` ([`RgfxOpQueueBarrier`]), where the host offers
 // [`RGFX_FEATURE_QUEUE_BARRIER`](crate::wire::RGFX_FEATURE_QUEUE_BARRIER):
 // `barrierAfterQueueStages:beforeStages:` on the open render, compute or blit encoder, at the
-// point the op stands. No host offers the feature yet, and a host without it faults the buffer at
-// the op, as at any tag it does not know.
+// point the op stands, a parallel pass's on its one render encoder. With none of the three open,
+// it faults the buffer, and so does a host without the feature, as at any tag it does not know.
 #define RGFX_OP_QUEUE_BARRIER 10
 
 // Op `SCHEDULED_WANTED` (no body), where the guest took
@@ -557,12 +560,6 @@
 // where the guest took
 // [`RGFX_FEATURE_FUNCTION_POINTERS`](crate::wire::RGFX_FEATURE_FUNCTION_POINTERS).
 #define RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLES 8223
-
-// Op `SET_ACCELERATION_STRUCTURE` ([`RgfxComputeOpSetAccelerationStructure`]):
-// `setAccelerationStructure:atBufferIndex:`. RAYTRACING-HOST-EXPERIMENT: the first compute value
-// past the visible-function-table pair, which the guest takes only where the device answers yes
-// for ray tracing.
-#define RGFX_OP_COMPUTE_SET_ACCELERATION_STRUCTURE 8224
 
 // Op `SET_RENDER_PIPELINE_STATE` ([`RgfxOpSetRenderPipelineState`]):
 // `setRenderPipelineState:`.
@@ -926,87 +923,6 @@
 // `drawMeshThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:`.
 #define RGFX_OP_RENDER_DRAW_MESH_THREADGROUPS_INDIRECT 4190
 
-// Op `SET_ACCELERATION_STRUCTURE` ([`RgfxOpSetAccelerationStructure`]):
-// `set{Vertex,Fragment,Tile,Object,Mesh}AccelerationStructure:atBufferIndex:`. RAYTRACING-HOST-EXPERIMENT.
-#define RGFX_OP_RENDER_SET_ACCELERATION_STRUCTURE 4191
-
-// The vertex function, of `RgfxOpSetAccelerationStructure`'s `stage`.
-#define RGFX_STAGE_VERTEX 0
-
-// The fragment function, of `RgfxOpSetAccelerationStructure`'s `stage`.
-#define RGFX_STAGE_FRAGMENT 1
-
-// The tile function, of `RgfxOpSetAccelerationStructure`'s `stage`.
-#define RGFX_STAGE_TILE 2
-
-// The object function, of `RgfxOpSetAccelerationStructure`'s `stage`.
-#define RGFX_STAGE_OBJECT 3
-
-// The mesh function, of `RgfxOpSetAccelerationStructure`'s `stage`.
-#define RGFX_STAGE_MESH 4
-
-// Op `SET_ACCELERATION_STRUCTURE`: the structure at a rasterizer stage's Metal buffer argument
-// `index`, which set 0 holds past the buffer tail. `as_obj_id` of 0 unbinds the index.
-// RAYTRACING-HOST-EXPERIMENT.
-typedef struct {
-  // The structure's object id, or 0 for nil.
-  uint64_t as_obj_id;
-  // The buffer binding index.
-  uint64_t index;
-  // `RGFX_STAGE_*`: the rasterizer function the binding is for.
-  uint32_t stage;
-  // Unused: keeps the record 8-byte aligned.
-  uint32_t _pad;
-} RgfxOpSetAccelerationStructure;
-
-// Op `SET_VISIBLE_FUNCTION_TABLE` ([`RgfxOpSetVisibleFunctionTable`]):
-// `set{Vertex,Fragment,Tile,Object,Mesh}VisibleFunctionTable:atBufferIndex:`.
-#define RGFX_OP_RENDER_SET_VISIBLE_FUNCTION_TABLE 4192
-
-// Op `SET_VISIBLE_FUNCTION_TABLES` ([`RgfxOpSetVisibleFunctionTables`]):
-// `set{Vertex,Fragment,Tile,Object,Mesh}VisibleFunctionTables:withBufferRange:`.
-#define RGFX_OP_RENDER_SET_VISIBLE_FUNCTION_TABLES 4193
-
-// Op `SET_VISIBLE_FUNCTION_TABLE`: the table at a rasterizer stage's Metal buffer argument `index`,
-// the words of which the stage's set 0 holds past the buffer tail. `table_obj_id` of 0 unbinds the
-// index, which the function then reads as a null table.
-typedef struct {
-  // The table's object id, or 0 for nil.
-  uint64_t table_obj_id;
-  // The buffer binding index.
-  uint64_t index;
-  // `RGFX_STAGE_*`: the rasterizer function the binding is for.
-  uint32_t stage;
-  // Unused: keeps the record 8-byte aligned.
-  uint32_t _pad;
-} RgfxOpSetVisibleFunctionTable;
-
-// Op `SET_VISIBLE_FUNCTION_TABLES`: `count` bindings from `location` on, each a
-// `RgfxOpSetVisibleFunctionTable`'s obj_id in message order, after this record's own.
-typedef struct {
-  // The first binding index.
-  uint64_t location;
-  // How many tables the message carries.
-  uint64_t count;
-  // `RGFX_STAGE_*`: the rasterizer function the bindings are for.
-  uint32_t stage;
-  // Unused: keeps the record 8-byte aligned.
-  uint32_t _pad;
-} RgfxOpSetVisibleFunctionTables;
-
-// Op `ACCELERATION_STRUCTURE_CREATE` ([`RgfxOpAccelerationStructureCreate`]): make the acceleration
-// structure the guest's `MTLAccelerationStructure` stands for, of `size` bytes of `ty` (a
-// `MTLAccelerationStructureType`: 1 bottom level, 2 top level), and keep it under `as_obj_id`. The
-// host makes it over the device's `VK_KHR_acceleration_structure`; where the device offers none,
-// the structure stays nil and the guest's later build of it is refused.
-#define RGFX_CMD_ACCELERATION_STRUCTURE_CREATE 0x21f
-
-// Op `ACCELERATION_STRUCTURE_BUILD` ([`RgfxOpAccelerationStructureBuild`]): build the structure
-// `as_obj_id` over `triangle_count` opaque triangles of the vertices at `vertex_offset` bytes into
-// the buffer `vertex_buffer_obj_id`, each vertex `stride` bytes of three floats, `max_vertex` the
-// largest index they name (RAYTRACING-HOST-EXPERIMENT).
-#define RGFX_CMD_ACCELERATION_STRUCTURE_BUILD 0x220
-
 // Op `DECODE_H264` ([`RgfxVideoOpDecodeH264`], then its parameter sets): decode one H.264
 // access unit into an IOSurface of two planes, NV12's (`'420v'` or `'420f'`).
 //
@@ -1117,6 +1033,39 @@ typedef struct {
 // [`RgfxVideoEncodeSettings::flags`]: `max_bitrate` over `max_bitrate_window_ms` is a hard
 // limit (VideoToolbox's `DataRateLimits`), not the rate control's peak alone.
 #define RGFX_VIDEO_ENCODE_HARD_LIMIT (1 << 0)
+
+// Op `ALLOCATOR_RESET` ([`RgfxOpMtl4AllocatorReset`]): `-[MTL4CommandAllocator reset]`, between
+// command buffers. The host resets the command pool behind `allocator_obj_id` once every command
+// buffer that allocated from its earlier generations has completed, and the allocator's next
+// generation starts at `generation`.
+#define RGFX_OP_MTL4_ALLOCATOR_RESET 20481
+
+// Op `SET_ARGUMENT_TABLE` ([`RgfxOpMtl4SetArgumentTable`]): `setArgumentTable:atBufferIndex:`
+// (compute or render, as `stage` names), a device address the shader reads directly.
+#define RGFX_OP_MTL4_SET_ARGUMENT_TABLE 20482
+
+// Op `TIMELINE_WAIT` ([`RgfxOpMtl4Timeline`]): the submit waits until the timeline semaphore
+// reaches `value`, before any of this command buffer's work runs.
+#define RGFX_OP_MTL4_TIMELINE_WAIT 20483
+
+// Op `TIMELINE_SIGNAL` ([`RgfxOpMtl4Timeline`]): the submit signals the timeline semaphore at
+// `value` once this command buffer's work has completed.
+#define RGFX_OP_MTL4_TIMELINE_SIGNAL 20484
+
+// [`RgfxOpMtl4SetArgumentTable::stage`]: a compute encoder's argument table.
+#define RGFX_MTL4_STAGE_COMPUTE 0
+
+// [`RgfxOpMtl4SetArgumentTable::stage`]: a render encoder's argument table.
+#define RGFX_MTL4_STAGE_RENDER 1
+
+// [`RgfxOpMtl4SetArgumentTable::kind`]: the slot names a buffer, at `offset`, `length` bytes.
+#define RGFX_MTL4_BIND_BUFFER 0
+
+// [`RgfxOpMtl4SetArgumentTable::kind`]: the slot names a texture.
+#define RGFX_MTL4_BIND_TEXTURE 1
+
+// [`RgfxOpMtl4SetArgumentTable::kind`]: the slot names a sampler state.
+#define RGFX_MTL4_BIND_SAMPLER 2
 
 // [`RgfxVideoEncodeSettings::flags`]: the guest sends frames in the order it codes them, each
 // at its own `frame_index`, its place in display order, which may come before the place of a
@@ -1290,8 +1239,9 @@ typedef struct {
 // it yet.
 #define RGFX_FEATURE_CONSUMED_DOORBELL (1 << 4)
 
-// `FEATURES_LO` bit 5, `QUEUE_BARRIER`: the host decodes
-// [`RGFX_OP_QUEUE_BARRIER`](crate::ops::RGFX_OP_QUEUE_BARRIER). No host offers it yet.
+// `FEATURES_LO` bit 5, `QUEUE_BARRIER`, which the guest takes through
+// [`RGFX_REG_DRIVER_FEATURES_LO`]: the host decodes
+// [`RGFX_OP_QUEUE_BARRIER`](crate::ops::RGFX_OP_QUEUE_BARRIER). Every host offers it.
 #define RGFX_FEATURE_QUEUE_BARRIER (1 << 5)
 
 // `FEATURES_LO` bit 6, `CB_PARTS`: a queue's ring carries [`RGFX_CMD_COMMAND_BUFFER_PART`], and
@@ -1953,11 +1903,12 @@ typedef struct {
 
 // `FEATURES_EXT`, RO: feature bits 64 to 95 the host offers. The guest uses each with no take, but
 // those [`RGFX_REG_DRIVER_FEATURES_EXT`] takes ([`RGFX_FEATURE_EXT_SURFACE_HOLD`],
-// [`RGFX_FEATURE_EXT_DISPLAY_RATE`], [`RGFX_FEATURE_EXT_STOP_REQUEST`]): a guest that sees one of
-// the others may send the messages it names, and the host carries out nothing else for a guest
-// that does, so a guest that never reads it gets the wire it had before. It reads
-// [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`], [`RGFX_FEATURE_EXT_SURFACE_HOLD`],
-// [`RGFX_FEATURE_EXT_DISPLAY_RATE`] and [`RGFX_FEATURE_EXT_STOP_REQUEST`] where the host offers
+// [`RGFX_FEATURE_EXT_DISPLAY_RATE`], [`RGFX_FEATURE_EXT_STOP_REQUEST`],
+// [`RGFX_FEATURE_EXT_QUEUE_COUNT`]): a guest that sees one of the others may send the messages it
+// names, and the host carries out nothing else for a guest that does, so a guest that never reads
+// it gets the wire it had before. It reads [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`],
+// [`RGFX_FEATURE_EXT_SURFACE_HOLD`], [`RGFX_FEATURE_EXT_DISPLAY_RATE`],
+// [`RGFX_FEATURE_EXT_STOP_REQUEST`] and [`RGFX_FEATURE_EXT_QUEUE_COUNT`] where the host offers
 // them; 0 from a host older than it, as at any offset a host does not know. A write is ignored.
 // Bit 1 is offered by no host: hosts built before the hold word left the block's header offered
 // `SURFACE_HOLD` there, with the word in the header, and kexts built before it take it; a write of
@@ -1966,8 +1917,9 @@ typedef struct {
 
 // `DRIVER_FEATURES_EXT`, RW: the feature bits 64 to 95 the guest's driver took of those
 // `FEATURES_EXT` offers that are taken ([`RGFX_FEATURE_EXT_SURFACE_HOLD`],
-// [`RGFX_FEATURE_EXT_DISPLAY_RATE`], [`RGFX_FEATURE_EXT_STOP_REQUEST`]). A write takes the
-// bits written that `FEATURES_EXT` offers and that are taken, and a read answers the bits taken.
+// [`RGFX_FEATURE_EXT_DISPLAY_RATE`], [`RGFX_FEATURE_EXT_STOP_REQUEST`],
+// [`RGFX_FEATURE_EXT_QUEUE_COUNT`]). A write takes the bits written that `FEATURES_EXT` offers and
+// that are taken, and a read answers the bits taken.
 // As at `DRIVER_FEATURES_LO`, a write while `STATUS` reads [`RGFX_STATUS_DRIVER_READY`] is
 // ignored, and a reset clears it. A guest that never writes it (the option ROM, a kext built
 // before it) gets the wire it had before; a host older than it reads 0 there and ignores a
@@ -2084,6 +2036,17 @@ typedef struct {
 // guest that does not take it is never asked. Every host offers it; the x86-64 kext takes it,
 // and the arm64e kext does not.
 #define RGFX_FEATURE_EXT_STOP_REQUEST (1 << 5)
+
+// `FEATURES_EXT` bit 6, feature bit 70, `QUEUE_COUNT`, taken in
+// [`RGFX_REG_DRIVER_FEATURES_EXT`]. Where the guest took it, a `QUEUE_CREATE` may carry its
+// queue's `maxCommandBufferCount` ([`RGFX_QUEUE_COUNT`] in its tail, the count in
+// [`RgfxQueueCreateFlags::max_command_buffer_count`]), and the host's queue then holds that many
+// of the guest's command buffers made and not completed, besides those it makes on the queue
+// itself; it holds 64 of them for a create that carries none, as Metal's `newCommandQueue` does.
+// So no command buffer the guest's queue may hold waits for room at its begin on the host, which
+// would hold up the queue's later commits where Metal's commit never waits
+// (docs/graphics-kext/dgpu-oracle.md, Q49). Every host offers it; both kexts take it.
+#define RGFX_FEATURE_EXT_QUEUE_COUNT (1 << 6)
 
 // A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: the kext's own version's bundle is on disk,
 // and the accelerator registered for it.
@@ -2756,15 +2719,6 @@ typedef struct {
 // hold, a range past the table, a handle the platform refuses) sets none of its entries.
 #define RGFX_CMD_FUNCTION_TABLE_SET 568
 
-// Command `FUNCTION_TABLE_SET_BUFFER` ([`RgfxFunctionTableSetBuffer`]), where the guest took
-// [`RGFX_FEATURE_FUNCTION_POINTERS`]: the intersection functions of table `obj_id` read argument
-// buffer `index` at byte `offset` of buffer `buffer_obj_id` (`setBuffer:offset:atIndex:` of an
-// `MTLIntersectionFunctionTable`), 0 for a nil buffer, which unbinds the index. Unlike
-// `FUNCTION_TABLE_SET` the binding is the table's, not an entry's: every entry's function reads
-// it as its own `[[buffer(index)]]`. Ring 0, carried out before any command buffer the process
-// posts after it; not answered.
-#define RGFX_CMD_FUNCTION_TABLE_SET_BUFFER 578
-
 // Command `DYNAMIC_LIBRARY_CREATE` ([`RgfxDynamicLibraryCreate`]), where the guest took
 // [`RGFX_FEATURE_DYNAMIC_LIBRARIES`]: library `library_obj_id` as a dynamic library
 // (`newDynamicLibrary:error:`), made under `obj_id`, answered by [`RGFX_EVT_COMPLETE`]:
@@ -2809,16 +2763,17 @@ typedef struct {
 // answer gave it plus the span's offset in the block, else the guest's own pick. Not answered.
 #define RGFX_CMD_HEAP_OVER_POOL 572
 
-// Command `PAGES_BUFFER_ADDRESS` ([`RgfxPagesBufferAddress`]), where the guest took
-// [`RGFX_FEATURE_IMPORT_ADDRESSES_LATER`]: the GPU address of buffer `obj_id`, one a
-// `BUFFER_OVER_PAGES` of the sender's made, answered by an [`RgfxPagesAnswer`], an
-// [`RGFX_EVT_COMPLETE`] of 32 bytes: [`RGFX_STATUS_OK`] and the address the buffer lies at, which
-// its `gpuAddress` answers; [`RGFX_STATUS_REFUSED`] and 0 for a buffer whose create the host
-// refused; [`RGFX_STATUS_NOT_FOUND`] and 0 where `obj_id` names no buffer over a pages block of
-// the sender's (another context's object among them); [`RGFX_STATUS_INVALID_ARGUMENT`] and 0
-// for a message too short. Carried out after the sender's messages before it, the buffer's
-// create among them, which waits for its block's view's address: the answer comes once the
-// buffer lies there. Makes nothing.
+// Command `PAGES_BUFFER_ADDRESS` ([`RgfxPagesBufferAddress`]): the GPU address of buffer
+// `obj_id`, a no-copy buffer a `BUFFER_OVER_PAGES` (where the guest took
+// [`RGFX_FEATURE_IMPORT_ADDRESSES_LATER`]) or a `BUFFER_OVER_HOST_MEMORY` of the sender's made,
+// answered by an [`RgfxPagesAnswer`], an [`RGFX_EVT_COMPLETE`] of 32 bytes: [`RGFX_STATUS_OK`]
+// and the address the buffer lies at, which a pages buffer's `gpuAddress` answers, and which the
+// host picked for a region buffer whose create named none; [`RGFX_STATUS_REFUSED`] and 0 for a
+// buffer whose create the host refused; [`RGFX_STATUS_NOT_FOUND`] and 0 where `obj_id` names no
+// such buffer of the sender's (another context's object among them);
+// [`RGFX_STATUS_INVALID_ARGUMENT`] and 0 for a message too short. Carried out after the sender's
+// messages before it, the buffer's create among them, which for a pages buffer waits for its
+// block's view's address: the answer comes once the buffer lies there. Makes nothing.
 #define RGFX_CMD_PAGES_BUFFER_ADDRESS 573
 
 // Command `SHARED_TEXTURE_CREATE` ([`RgfxSharedTextureCreate`]), where the host offers
@@ -3362,6 +3317,11 @@ typedef struct {
 // ([`RGFX_FEATURE_UNSHARED_QUEUES`]). The kext sets it itself, for every queue of
 // WindowServer's, and never for a process that asks for it. Bit 2 is reserved.
 #define RGFX_QUEUE_UNSHARED (1 << 3)
+
+// [`RgfxQueueCreateFlags::flags`]: the tail's [`RgfxQueueCreateFlags::max_command_buffer_count`]
+// is the queue's `maxCommandBufferCount` ([`RGFX_FEATURE_EXT_QUEUE_COUNT`]). The kext sets it for
+// every queue where it took the feature.
+#define RGFX_QUEUE_COUNT (1 << 4)
 
 // [`RgfxBlockRelease::flags`]: the block's IOSurface had no client left, no process holding it,
 // as the release was posted. The host copies the block's device cache into the pages all the
@@ -5201,15 +5161,6 @@ typedef struct {
   uint64_t length;
 } RgfxComputeOpSetVisibleFunctionTables;
 
-// `setAccelerationStructure:atBufferIndex:`. The structure may be nil (`0`), which unbinds the
-// index. RAYTRACING-HOST-EXPERIMENT.
-typedef struct {
-  // The structure (`ACCELERATION_STRUCTURE_CREATE`), or 0 for nil.
-  uint64_t acceleration_structure_obj_id;
-  // The buffer binding index.
-  uint64_t index;
-} RgfxComputeOpSetAccelerationStructure;
-
 // `updateFence:`. The fence must name an object (nil faults the stream).
 typedef struct {
   // The fence (must not be nil).
@@ -5734,11 +5685,6 @@ typedef struct {
   uint64_t pipeline_obj_id;
   // The function.
   RgfxLinkedFunction function;
-  // The stage whose linked functions the handle is asked of, one of [`RGFX_STAGE_*`]; 0 for a
-  // compute pipeline state's, which has no stage.
-  uint32_t stage;
-  // Pads to a multiple of 8; 0.
-  uint32_t _pad;
 } RgfxFunctionHandleCreate;
 
 // `FUNCTION_POINTER_STATE`: a `FUNCTION_HANDLE_CREATE`'s or `FUNCTION_TABLE_CREATE`'s answer.
@@ -5763,22 +5709,17 @@ typedef struct {
   uint64_t resource_options;
 } RgfxFunctionPointerState;
 
-// `FUNCTION_TABLE_CREATE`: a visible function table of `function_count` null entries of pipeline
-// state `pipeline_obj_id`, made under `obj_id`.
+// `FUNCTION_TABLE_CREATE`: a visible function table of `function_count` null entries of compute
+// pipeline state `pipeline_obj_id`, made under `obj_id`.
 typedef struct {
   // [`RGFX_CMD_FUNCTION_TABLE_CREATE`].
   RgfxMsgHeader header;
   // The table's id.
   uint64_t obj_id;
-  // The pipeline state: one of the sender's.
+  // The compute pipeline state: one of the sender's.
   uint64_t pipeline_obj_id;
   // `MTLVisibleFunctionTableDescriptor.functionCount`.
   uint64_t function_count;
-  // The stage the table serves, one of [`RGFX_STAGE_*`]; 0 for a compute pipeline state's, which
-  // has no stage.
-  uint32_t stage;
-  // Pads to a multiple of 8; 0.
-  uint32_t _pad;
 } RgfxFunctionTableCreate;
 
 // `FUNCTION_TABLE_SET`: entries `first` to `first + count - 1` of table `obj_id` call the
@@ -5793,21 +5734,6 @@ typedef struct {
   // How many entries are set: how many handle ids follow.
   uint64_t count;
 } RgfxFunctionTableSet;
-
-// `FUNCTION_TABLE_SET_BUFFER`: the argument buffer of table `obj_id`'s intersection functions at
-// `index`: `buffer_obj_id` at byte `offset` (0 unbinds it).
-typedef struct {
-  // [`RGFX_CMD_FUNCTION_TABLE_SET_BUFFER`].
-  RgfxMsgHeader header;
-  // The table: one of the sender's.
-  uint64_t obj_id;
-  // The buffer: one of the sender's, or 0 for nil.
-  uint64_t buffer_obj_id;
-  // The byte offset the functions read the buffer at.
-  uint64_t offset;
-  // The function argument's buffer index (`[[buffer(index)]]`).
-  uint64_t index;
-} RgfxFunctionTableSetBuffer;
 
 // `GET_DISPLAYS`: no payload.
 typedef struct {
@@ -6817,172 +6743,6 @@ typedef struct {
   uint64_t threads_per_mesh_threadgroup[3];
 } RgfxOpDrawMeshThreadgroupsIndirect;
 
-// Op `ACCELERATION_STRUCTURE_CREATE`: the structure the guest's `MTLAccelerationStructure` stands
-// for, its bytes and its `MTLAccelerationStructureType` (1 bottom level, 2 top level).
-typedef struct {
-  // `RGFX_CMD_ACCELERATION_STRUCTURE_CREATE`.
-  RgfxMsgHeader header;
-  // The object id the guest keeps it under.
-  uint64_t as_obj_id;
-  // The bytes it takes.
-  uint64_t size;
-  // `MTLAccelerationStructureType`.
-  uint32_t ty;
-  // Unused: keeps the record 8-byte aligned.
-  uint32_t _pad;
-} RgfxOpAccelerationStructureCreate;
-
-// Op `ACCELERATION_STRUCTURE_BUILD`: the triangles the structure is built over.
-typedef struct {
-  // `RGFX_CMD_ACCELERATION_STRUCTURE_BUILD`.
-  RgfxMsgHeader header;
-  // The structure's object id.
-  uint64_t as_obj_id;
-  // The buffer holding the vertices.
-  uint64_t vertex_buffer_obj_id;
-  // The byte offset of the first vertex in that buffer.
-  uint64_t vertex_offset;
-  // The buffer holding the triangles' indices, or 0 for an unindexed geometry.
-  uint64_t index_buffer_obj_id;
-  // The byte offset of the first index in that buffer.
-  uint64_t index_offset;
-  // The bytes between vertices.
-  uint32_t stride;
-  // The largest vertex index the triangles name.
-  uint32_t max_vertex;
-  // How many triangles they are.
-  uint32_t triangle_count;
-  // `MTLIndexType`: 0 `UInt16`, 1 `UInt32`; unused when the geometry is unindexed.
-  uint32_t index_type;
-  // The geometry's own `intersectionFunctionTableOffset` (`MTLAccelerationStructureGeometryDescriptor`),
-  // which Metal adds to the instance's to name the table entry an intersector is invoked from.
-  uint32_t intersection_table_offset;
-  // Unused: keeps the record 8-byte aligned.
-  uint32_t _pad2;
-} RgfxOpAccelerationStructureBuild;
-
-// Op `ACCELERATION_STRUCTURE_COPY` ([`RgfxOpAccelerationStructureCopy`]): copy the structure
-// `as_obj_id`'s bytes into `destination_obj_id`, as `copyAccelerationStructure:toAccelerationStructure:`
-// and its compacting form do (RAYTRACING-HOST-EXPERIMENT).
-#define RGFX_CMD_ACCELERATION_STRUCTURE_COPY 0x221
-typedef struct RgfxOpAccelerationStructureCopy {
-  // The record's header.
-  RgfxMsgHeader header;
-  // The structure copied from.
-  uint64_t as_obj_id;
-  // The structure copied into.
-  uint64_t destination_obj_id;
-} RgfxOpAccelerationStructureCopy;
-
-// Op `ACCELERATION_STRUCTURE_BUILD_INSTANCES` ([`RgfxOpAccelerationStructureBuildInstances`]):
-// build the top level structure `as_obj_id` over `instance_count` instances at
-// `instance_offset` bytes into `instance_buffer_obj_id`, `instance_stride` bytes apart, of
-// `descriptor_type` (0 default, 1 user id, 2 indirect, 3 extended). `source_count` `uint64_t`
-// object ids follow the record: the bottom level structures the descriptors' indices name, in
-// index order (RAYTRACING-HOST-EXPERIMENT).
-#define RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_INSTANCES 0x222
-typedef struct RgfxOpAccelerationStructureBuildInstances {
-  // The record's header.
-  RgfxMsgHeader header;
-  // The top level structure's object id.
-  uint64_t as_obj_id;
-  // The buffer holding the instances' descriptors.
-  uint64_t instance_buffer_obj_id;
-  // The byte offset of the first descriptor in that buffer.
-  uint64_t instance_offset;
-  // How many instances there are.
-  uint32_t instance_count;
-  // The bytes between descriptors.
-  uint32_t instance_stride;
-  // 0 default, 1 user id, 2 indirect, 3 extended.
-  uint32_t descriptor_type;
-  // How many source structures follow the record.
-  uint32_t source_count;
-} RgfxOpAccelerationStructureBuildInstances;
-
-// Op `ACCELERATION_STRUCTURE_BUILD_BOXES` ([`RgfxOpAccelerationStructureBuildBoxes`]): build the
-// structure `as_obj_id` over `box_count` bounding boxes at `box_offset` bytes into
-// `box_buffer_obj_id`, `box_stride` bytes apart, each the six floats of `MTLAxisAlignedBoundingBox`:
-// its minimum x, y and z, then its maximum x, y and z (RAYTRACING-HOST-EXPERIMENT).
-#define RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_BOXES 0x223
-typedef struct RgfxOpAccelerationStructureBuildBoxes {
-  // The record's header.
-  RgfxMsgHeader header;
-  // The structure's object id.
-  uint64_t as_obj_id;
-  // The buffer holding the boxes.
-  uint64_t box_buffer_obj_id;
-  // The byte offset of the first box in that buffer.
-  uint64_t box_offset;
-  // How many boxes there are.
-  uint32_t box_count;
-  // The bytes between boxes.
-  uint32_t box_stride;
-  // The geometry's own `intersectionFunctionTableOffset`, as the triangles' record's.
-  uint32_t intersection_table_offset;
-  // Unused: keeps the record 8-byte aligned.
-  uint32_t _pad;
-} RgfxOpAccelerationStructureBuildBoxes;
-
-// Op `ACCELERATION_STRUCTURE_BUILD_CURVES` ([`RgfxOpAccelerationStructureBuildCurves`]): build the
-// structure `as_obj_id` over the curve segments of a
-// `MTLAccelerationStructureCurveGeometryDescriptor` (Metal 3.1). The control points are `float3`
-// (or the format the record names) at `control_point_offset` bytes into
-// `control_point_buffer_obj_id`, `control_point_stride` bytes apart; the radii are floats at
-// `radius_offset` bytes into `radius_buffer_obj_id`, `radius_stride` apart; the segment indices
-// name the first control point of each segment, `index_type` wide, at `index_offset` bytes into
-// `index_buffer_obj_id`. `curve_basis` is Metal's: 0 B-spline, 1 Catmull-Rom, 2 linear, 3 Bézier;
-// `curve_type` 0 round, 1 flat; `curve_end_caps` 0 none, 1 disk, 2 sphere
-// (RAYTRACING-HOST-EXPERIMENT).
-#define RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_CURVES 0x224
-typedef struct RgfxOpAccelerationStructureBuildCurves {
-  // The record's header.
-  RgfxMsgHeader header;
-  // The structure's object id.
-  uint64_t as_obj_id;
-  // The buffer holding the control points.
-  uint64_t control_point_buffer_obj_id;
-  // The byte offset of the first control point in that buffer.
-  uint64_t control_point_offset;
-  // The buffer holding the radii, one per control point.
-  uint64_t radius_buffer_obj_id;
-  // The byte offset of the first radius in that buffer.
-  uint64_t radius_offset;
-  // The buffer holding the segments' first control point indices.
-  uint64_t index_buffer_obj_id;
-  // The byte offset of the first index in that buffer.
-  uint64_t index_offset;
-  // How many curve segments there are.
-  uint32_t segment_count;
-  // How many control points each segment is defined by: 2, 3 or 4.
-  uint32_t segment_control_point_count;
-  // How many control points the control point buffer holds.
-  uint32_t control_point_count;
-  // The bytes between control points.
-  uint32_t control_point_stride;
-  // How many floats a control point is: 3 or 4.
-  uint32_t control_point_components;
-  // The bytes between radii.
-  uint32_t radius_stride;
-  // Metal's `MTLIndexType`: 0 `UInt16`, 1 `UInt32`.
-  uint32_t index_type;
-  // Metal's `MTLCurveBasis`: 0 B-spline, 1 Catmull-Rom, 2 linear, 3 Bézier.
-  uint32_t curve_basis;
-  // Metal's `MTLCurveType`: 0 round, 1 flat.
-  uint32_t curve_type;
-  // Metal's `MTLCurveEndCaps`: 0 none, 1 disk, 2 sphere.
-  uint32_t curve_end_caps;
-  // The descriptor's `opaque`: 1 lets the traversal answer hits itself.
-  uint32_t opaque;
-  // The geometry's own `intersectionFunctionTableOffset`, as the triangles' record's.
-  uint32_t intersection_table_offset;
-  // Zero: keeps the record's u32 tail a whole number of eight-byte words, so the C and Rust
-  // layouts agree with no implicit padding.
-  uint32_t reserved;
-  // Zero: as above, the record's tail now fourteen u32 wide.
-  uint32_t reserved2;
-} RgfxOpAccelerationStructureBuildCurves;
-
 // `drawMeshThreads:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:`. The `MTLSize` fields
 // are `NSUInteger`.
 typedef struct {
@@ -7082,6 +6842,48 @@ typedef struct {
   // The value signalled, or waited for.
   uint64_t value;
 } RgfxOpEvent;
+
+// `-[MTL4CommandAllocator reset]`: the objects allocated from the allocator's earlier
+// generations are dead as the host reads this, and the pool behind it may be reused.
+typedef struct {
+  // The allocator (`id<MTL4CommandAllocator>`).
+  uint64_t allocator_obj_id;
+  // The generation the allocator's next allocations belong to. The host keeps it to tell an
+  // allocator's buffers apart from those of the generation it replaces.
+  uint64_t generation;
+} RgfxOpMtl4AllocatorReset;
+
+// `setArgumentTable:` — one slot of a table, as a binding the host resolves: the table's device
+// address has no meaning on our side of the wire (no GPU address of ours ever backed the guest's
+// table), so a table's contents travel as the slots that filled it, each naming the resource the
+// host numbered (`resource_id`, as an argument buffer's words name them).
+typedef struct {
+  // The argument table (`id<MTL4ArgumentTable>`).
+  uint64_t table_obj_id;
+  // [`RGFX_MTL4_STAGE_COMPUTE`] or [`RGFX_MTL4_STAGE_RENDER`]: which encoder the table binds to.
+  uint64_t stage;
+  // [`RGFX_MTL4_BIND_BUFFER`], [`RGFX_MTL4_BIND_TEXTURE`] or [`RGFX_MTL4_BIND_SAMPLER`].
+  uint64_t kind;
+  // The slot's index in the table.
+  uint64_t index;
+  // The resource the slot names, by the id the host numbered it with (0 is nil); a buffer's
+  // binding also carries `offset` and `length`.
+  uint64_t resource_id;
+  // A buffer binding's first byte.
+  uint64_t offset;
+  // A buffer binding's length in bytes; 0 for a texture's or a sampler's slot. On a render
+  // encoder's table ([`RGFX_MTL4_STAGE_RENDER`]) a slot carries no range, so this holds the
+  // slot's `MTLRenderStages` mask instead: vertex 1, fragment 2, both 3.
+  uint64_t length;
+} RgfxOpMtl4SetArgumentTable;
+
+// A timeline semaphore's value, for a submit's wait or its signal.
+typedef struct {
+  // The timeline semaphore (`id<MTLSharedEvent>`).
+  uint64_t semaphore_obj_id;
+  // The value the submit waits for, or signals.
+  uint64_t value;
+} RgfxOpMtl4Timeline;
 
 // `executeCommandsInBuffer:withRange:`. The indirect command buffer must name an
 // object.
@@ -7830,7 +7632,7 @@ typedef struct {
 typedef struct {
   // [`RGFX_CMD_PAGES_BUFFER_ADDRESS`].
   RgfxMsgHeader header;
-  // The buffer, one a `BUFFER_OVER_PAGES` of the sender's made.
+  // The buffer, one a `BUFFER_OVER_PAGES` or a `BUFFER_OVER_HOST_MEMORY` of the sender's made.
   uint64_t obj_id;
 } RgfxPagesBufferAddress;
 
@@ -8091,14 +7893,17 @@ typedef struct {
 
 // The modes a `QUEUE_CREATE` asks for its queue, after the [`RgfxQueueCreate`] at
 // [`RGFX_QUEUE_CREATE_FLAGS_OFFSET`]. A flag whose feature the guest did not take
-// ([`RGFX_REG_DRIVER_FEATURES_LO`]), or one the host does not carry out, refuses the create with
-// [`RGFX_STATUS_INVALID_ARGUMENT`]; the host carries out [`RGFX_QUEUE_UNSHARED`] alone.
+// ([`RGFX_REG_DRIVER_FEATURES_LO`], [`RGFX_REG_DRIVER_FEATURES_EXT`]), or one the host does not
+// carry out, refuses the create with [`RGFX_STATUS_INVALID_ARGUMENT`]; the host carries out
+// [`RGFX_QUEUE_UNSHARED`] and [`RGFX_QUEUE_COUNT`].
 typedef struct {
-  // `RGFX_QUEUE_*`: [`RGFX_QUEUE_QUIET_SCHEDULED`], [`RGFX_QUEUE_CONSUMED_DOORBELL`] and
-  // [`RGFX_QUEUE_UNSHARED`].
+  // `RGFX_QUEUE_*`: [`RGFX_QUEUE_QUIET_SCHEDULED`], [`RGFX_QUEUE_CONSUMED_DOORBELL`],
+  // [`RGFX_QUEUE_UNSHARED`] and [`RGFX_QUEUE_COUNT`].
   uint32_t flags;
-  // Zero.
-  uint32_t reserved_04;
+  // With [`RGFX_QUEUE_COUNT`]: the queue's `maxCommandBufferCount`, as the bundle holds its
+  // command buffers to it (64 for a queue made with 0, as Metal's `newCommandQueue`), any count of
+  // 32 bits but 0, which refuses the create with [`RGFX_STATUS_INVALID_ARGUMENT`]. Zero without it.
+  uint32_t max_command_buffer_count;
 } RgfxQueueCreateFlags;
 
 // `RATE_MAP_ANSWER`: a `RATE_MAP_QUERY`'s answer. `status` is [`RGFX_STATUS_OK`] with the

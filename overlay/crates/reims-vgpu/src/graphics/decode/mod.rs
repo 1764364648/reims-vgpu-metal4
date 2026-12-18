@@ -84,7 +84,10 @@
 //! held while a heap over a block of it is made and stored, and while a `POOL_GIVE` asks whether
 //! an object lies in the block), `libraries`, `contexts`, a context's table, then the compiles'
 //! pending set (`super::compile`, asked under the table's lock as a compiled pipeline is stored);
-//! and `surface_views` before `surface_caches`.
+//! and `surface_views` before `surface_caches`. The contexts' Private blocks' ledger
+//! ([`PrivateBlocks`]) comes before `contexts`: a `PRIVATE_GIVE` holds it while it asks whether an
+//! object lies in the block, and a make that looks up the block its pin lies in takes it alone
+//! (`GraphicsDecoder::pin_block`).
 //!
 //! A release's answer reads what was in flight ([`InFlightRead`]) on the thread that gives it,
 //! where a drain's last hold goes: no lock here is held there, but `surface_caches`' where a
@@ -102,25 +105,14 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 
-use crate::pool::PoolLedger;
+use crate::pool::{BlockId, PoolLedger, PrivateBlocks};
 use reims_vgpu_graphics::region::Region;
-// RAYTRACING-HOST-EXPERIMENT: the acceleration structures' two ops (revert: delete this line).
-use reims_vgpu_graphics::ops::render::{
-    RgfxOpAccelerationStructureBuild, RgfxOpAccelerationStructureBuildBoxes,
-    RgfxOpAccelerationStructureBuildCurves, RgfxOpAccelerationStructureBuildInstances,
-    RgfxOpAccelerationStructureCopy, RgfxOpAccelerationStructureCreate,
-};
 use reims_vgpu_graphics::wire::{
-    RGFX_CMD_ACCELERATION_STRUCTURE_BUILD, RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_BOXES,
-    RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_CURVES,
-    RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_INSTANCES,
-    RGFX_CMD_ACCELERATION_STRUCTURE_COPY, RGFX_CMD_ACCELERATION_STRUCTURE_CREATE,
     RGFX_CMD_BUFFER_AT_OFFSET, RGFX_CMD_BUFFER_CREATE, RGFX_CMD_BUFFER_DID_MODIFY_RANGE,
     RGFX_CMD_BUFFER_ESCAPED, RGFX_CMD_BUFFER_MANAGED_AT_OFFSET, RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
     RGFX_CMD_BUFFER_OVER_PAGES, RGFX_CMD_BUFFER_OVER_SURFACE_PAGES, RGFX_CMD_COMMAND_BUFFER,
     RGFX_CMD_COMPUTE_PIPELINE_CREATE, RGFX_CMD_DEPTH_STENCIL_CREATE, RGFX_CMD_EVENT_CREATE,
-    RGFX_CMD_FENCE_CREATE, RGFX_CMD_FUNCTION_TABLE_SET, RGFX_CMD_FUNCTION_TABLE_SET_BUFFER,
-    RGFX_CMD_HEAP_CREATE,
+    RGFX_CMD_FENCE_CREATE, RGFX_CMD_FUNCTION_TABLE_SET, RGFX_CMD_HEAP_CREATE,
     RGFX_CMD_HEAP_OVER_HOST_MEMORY, RGFX_CMD_HEAP_OVER_PAGES, RGFX_CMD_HEAP_OVER_POOL,
     RGFX_CMD_ICB_CREATE, RGFX_CMD_ICB_SLOTS, RGFX_CMD_ICB_SLOTS_IN_PAGES, RGFX_CMD_ICB_WRITE,
     RGFX_CMD_LIBRARY_CREATE, RGFX_CMD_LIBRARY_FROM_REGION, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER,
@@ -141,7 +133,7 @@ use reims_vgpu_graphics::wire::{
     RGFX_PIPELINE_OK, RGFX_PIPELINE_REFLECT_KEYED, RGFX_PIPELINE_REFLECT_SUPPORT_ICB,
     RGFX_PIPELINE_REFLECT_THREADGROUP_MATCHES_TILE, RGFX_PIPELINE_REFUSED,
     RGFX_PRIVATE_RENDER_DEPTH_STENCIL_WRITE_DISABLED, RGFX_PRIVATE_RENDER_LOGIC_OPERATION,
-    RGFX_PRIVATE_RENDER_OPENGL_MODE, RGFX_PRIVATE_RENDER_SAMPLE_COVERAGE_INVERT,
+    RGFX_PRIVATE_RENDER_OPENGL_MODE, RGFX_PRIVATE_RENDER_SAMPLE_COVERAGE_INVERT, RGFX_QUEUE_COUNT,
     RGFX_RENDER_PIPELINE_ALPHA_TO_COVERAGE, RGFX_RENDER_PIPELINE_ALPHA_TO_ONE,
     RGFX_RENDER_PIPELINE_PRIVATE_STATE, RGFX_RENDER_PIPELINE_RASTERIZATION_ENABLED,
     RGFX_RENDER_PIPELINE_SUPPORT_ICB, RGFX_RENDER_PIPELINE_TESSELLATION_FACTOR_SCALE,
@@ -160,7 +152,7 @@ use reims_vgpu_graphics::wire::{
     RgfxHeapOverHostMemory, RgfxHeapOverPages, RgfxHeapTextureSizeAndAlign,
     RgfxLinearTextureFromBuffer, RgfxLinkedFunction, RgfxMeshPipelineReflection,
     RgfxMeshRenderPipelineCreate, RgfxMsgHeader, RgfxObjectCreate, RgfxObjectDestroy, RgfxPageRun,
-    RgfxPipelineReflection, RgfxQueueCreate, RgfxRenderPipelineCreate,
+    RgfxPipelineReflection, RgfxQueueCreate, RgfxQueueCreateFlags, RgfxRenderPipelineCreate,
     RgfxRenderPipelinePrivateState, RgfxResourceIdChunk, RgfxSamplerCreate, RgfxSamplerCreateExt,
     RgfxSamplerState, RgfxSharedEventCreate, RgfxSharedEventSetValue, RgfxSizeAndAlign,
     RgfxStencilDescriptor, RgfxSurfaceFacts, RgfxSurfacePages, RgfxSurfacePagesLayout,
@@ -174,7 +166,9 @@ use reims_vgpu_vulkan::core::memory::map::MemoryMap;
 use reims_vgpu_vulkan::core::platform::command::{
     CommandBuffer as _, CommandQueue as _, WorkNames,
 };
-use reims_vgpu_vulkan::core::platform::device::{CurveBuild, GpuDevice, NoCopyDeallocator};
+use reims_vgpu_vulkan::core::platform::device::{
+    GpuDevice, METAL_MAX_COMMAND_BUFFER_COUNT, NoCopyDeallocator,
+};
 use reims_vgpu_vulkan::core::platform::event::{EventRef, SharedEvent};
 use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, MonoTime};
 use reims_vgpu_vulkan::core::platform::resource::{
@@ -185,9 +179,9 @@ use reims_vgpu_vulkan::core::platform::types::{MtlSize, Swizzle};
 use reims_vgpu_vulkan::core::platform::values::{
     AttributeDesc, BufferDesc, BufferLayoutDesc, ColorAttachmentDesc, DepthStencilDesc,
     DynamicLibrariesDesc, FullComputePipelineDesc, FullMeshRenderPipelineDesc,
-    FullRenderPipelineDesc, HeapDesc, LinkedFunctionsDesc, OptionSet, PagesAccess, PagesInPlace,
-    PagesPlane, PrivateRenderDesc, SamplerDesc, StageInputDesc, StencilDesc, SurfaceFacts,
-    SurfaceMatrix, SurfacePlane, TessellationDesc, TextureDesc, VertexDesc,
+    FullRenderPipelineDesc, HeapDesc, LinkedFunctionsDesc, NilCause, OptionSet, PagesAccess,
+    PagesInPlace, PagesPlane, PrivateRenderDesc, SamplerDesc, StageInputDesc, StencilDesc,
+    SurfaceFacts, SurfaceMatrix, SurfacePlane, TessellationDesc, TextureDesc, VertexDesc,
 };
 use reims_vgpu_vulkan::core::platform::{Handle, HostRange, Platform};
 use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult, refusals};
@@ -233,10 +227,11 @@ mod icb;
 mod lane;
 mod library;
 mod managed;
+mod mtl4;
 mod pipeline_key;
 pub(crate) mod prepass;
 mod rate_map;
-mod refused;
+pub(crate) mod refused;
 mod render;
 mod sequencer;
 mod shared_textures;
@@ -267,7 +262,7 @@ pub use video::{
 pub(crate) use cmdbuf::Begun;
 pub(crate) use function_table::named_pipeline as function_table_pipeline;
 #[cfg(test)]
-pub(crate) use lane::{LANE_MOST, LANE_THREADS};
+pub(crate) use lane::{DEFAULT_LANE_MOST, LANE_THREADS};
 use lane::{Lane, Turn};
 #[cfg(test)]
 pub(crate) use library::KEY_BESIDE_MIN as TEST_KEY_BESIDE_MIN;
@@ -656,10 +651,6 @@ enum ObjHandle<P: Platform> {
     Sampler(P::SamplerState),
     DepthStencil(P::DepthStencilState),
     Buffer(P::Buffer),
-    /// No Metal counterpart, RAYTRACING-HOST-EXPERIMENT: the acceleration structure the guest's
-    /// `MTLAccelerationStructure` stands for (`RGFX_CMD_ACCELERATION_STRUCTURE_CREATE`), which its
-    /// build names.
-    AccelerationStructure(P::AccelerationStructure),
     Texture(P::Texture),
     Heap(P::Heap),
     RenderPipeline(P::RenderPipeline),
@@ -704,7 +695,6 @@ impl<P: Platform> ObjHandle<P> {
             ObjHandle::Sampler(_) => "Sampler",
             ObjHandle::DepthStencil(_) => "DepthStencil",
             ObjHandle::Buffer(_) => "Buffer",
-            ObjHandle::AccelerationStructure(_) => "AccelerationStructure",
             ObjHandle::Texture(_) => "Texture",
             ObjHandle::Heap(_) => "Heap",
             ObjHandle::RenderPipeline(_) => "RenderPipeline",
@@ -729,6 +719,10 @@ pub enum DecodeError {
     UnknownCommand,
     /// The platform made no object.
     Refused,
+    /// The platform made no object for want of memory ([`NilCause::Memory`]): its device's or
+    /// the host's memory ran out, or it refused an import of the host's memory. Counted as
+    /// [`DecodeError::Refused`] is.
+    OutOfMemory,
     /// The message named an object the host does not hold, or of the wrong kind.
     BadReference,
     /// A texture create's resource id lies in no chunk its context holds
@@ -759,7 +753,7 @@ impl DecodeError {
         match self {
             DecodeError::Malformed => Some("decode-malformed"),
             DecodeError::UnknownCommand => Some("decode-unknown-command"),
-            DecodeError::Refused => Some("decode-refused"),
+            DecodeError::Refused | DecodeError::OutOfMemory => Some("decode-refused"),
             DecodeError::BadReference => Some("decode-bad-reference"),
             DecodeError::BadResourceId => Some("decode-bad-resource-id"),
             DecodeError::NoFunction => Some("decode-no-function"),
@@ -771,6 +765,14 @@ impl DecodeError {
     pub fn count(self) {
         if let Some(code) = self.code() {
             reims_vgpu_vulkan::answer::count_kind(code);
+        }
+    }
+
+    /// The refusal of a create the platform answered nil for `cause`.
+    pub(crate) fn refused_for(cause: NilCause) -> Self {
+        match cause {
+            NilCause::Memory => DecodeError::OutOfMemory,
+            NilCause::Other => DecodeError::Refused,
         }
     }
 }
@@ -1110,18 +1112,6 @@ pub(crate) struct Shared<P: Platform> {
     /// published before them to be committed, stood in for or failed, before their drains begin
     /// ([`GraphicsDecoder::drain_context_after_published`]).
     held_releases: Mutex<Vec<HeldRelease>>,
-    /// RAYTRACING-HOST-EXPERIMENT: the builds whose messages came before the command buffer
-    /// whose ops write their vertices, run as that command buffer is decoded
-    /// ([`GraphicsDecoder::defer_build`], [`GraphicsDecoder::flush_deferred_builds`]): held here,
-    /// of the device, so the decoder of the buffer's message sees the one of the build's.
-    deferred_builds: Mutex<Vec<PendingBuild<P>>>,
-    /// RAYTRACING-HOST-EXPERIMENT: each bottom level structure's geometry
-    /// `intersectionFunctionTableOffset`, by the structure's guest object id, recorded where its
-    /// build's message is decoded. A top level build names its sources by id and reads them here,
-    /// so the geometry half of Metal's table entry is known even where the source's own build is
-    /// still held for the command buffer that writes its vertices
-    /// ([`GraphicsDecoder::defer_build`]).
-    geometry_tables: Mutex<std::collections::HashMap<u64, u32>>,
     /// The IOSurfaces' names.
     surfaces: Mutex<SurfaceNames>,
     /// The host's hardware video, which makes the video sessions; unset where it has none.
@@ -1129,6 +1119,10 @@ pub(crate) struct Shared<P: Platform> {
     /// The ledger of the contexts' blocks of the guest's Shared pool, which `HEAP_OVER_POOL`
     /// makes its heaps over; unset where the device offers no pool.
     pool: OnceLock<PoolLedger>,
+    /// The ledger of the contexts' Private blocks, in which a pin is a range of a block only
+    /// where its sender holds the block ([`GraphicsDecoder::pin_block`]); unset in the decoder's
+    /// own tests, where every pin is the guest's own pick.
+    private: OnceLock<PrivateBlocks>,
     /// The libraries' chunks, makes and cache (`library`).
     libraries: Mutex<Libraries<P>>,
     /// The context holding each small chunk of the texture resource ids
@@ -1137,6 +1131,23 @@ pub(crate) struct Shared<P: Platform> {
     /// process's textures share the one device's ids, so a texture create's id must lie in a
     /// chunk of its own context ([`GraphicsDecoder::holds_resource_id`]).
     id_chunks: Mutex<Box<[Option<u32>]>>,
+    /// The object each resource id the guest picked names, by id
+    /// ([`GraphicsDecoder::object_of_resource_id`]): a texture's create pins its id to the texture
+    /// the host made and the object's removal forgets it. A Metal 3 op names a resource by its
+    /// object id; a Metal 4 argument table's slot names one by this id, so binding a slot needs
+    /// the id turned back into the object ([`GraphicsDecoder::bind_table_slot`]).
+    resource_ids: Mutex<HashMap<u64, u64>>,
+    /// The object each buffer's GPU address names, by address
+    /// ([`GraphicsDecoder::object_of_address`]): a buffer's create pins the address the host placed
+    /// it at to the object, since Metal 4's argument table names a buffer by its GPU address
+    /// (`setAddress:atIndex:`) rather than by an object id.
+    addresses: Mutex<HashMap<u64, u64>>,
+    /// The buffer each range of GPU addresses names: its base and the address one past its end,
+    /// with the object. A Metal 4 argument table's slot may name an address inside a buffer rather
+    /// than its first byte, and a buffer the guest placed over its own memory (`BUFFER_OVER_HOST_
+    /// MEMORY`) may never take a slot of `addresses`; this answers both
+    /// ([`GraphicsDecoder::object_span_of_address`]).
+    spans: Mutex<HashMap<u64, (u64, u64)>>,
     /// The watch over command buffers that wait on events, which logs the ones that wait long
     /// (diagnostics only: [`waits`]).
     waits: waits::WaitWatch<P>,
@@ -1613,34 +1624,6 @@ impl LentView {
     }
 }
 
-/// RAYTRACING-HOST-EXPERIMENT: a build whose message came before the command buffer whose ops
-/// write its vertices, held until that command buffer is decoded ([`Self::defer_build`],
-/// [`Self::flush_deferred_builds`]). Metal builds in the command buffer's own order, so a build
-/// after a blit reads the blit's bytes; a control-ring message reaches the host before the
-/// commit of the buffer the guest recorded it in, and a build run at once reads the vertices the
-/// buffer's blit writes afterwards. Held with the structure retained and every argument copied,
-/// it runs once the buffer's ops have been recorded, so the blit's bytes are the ones built.
-struct PendingBuild<P: Platform> {
-    /// The structure built, retained until the build runs.
-    structure: P::AccelerationStructure,
-    vertices: u64,
-    vertex_buffer: u64,
-    vertex_offset: u64,
-    stride: u32,
-    max_vertex: u32,
-    triangles: u32,
-    index_buffer: u64,
-    index_type: u32,
-    /// RAYTRACING-HOST-EXPERIMENT: the geometry's own `intersectionFunctionTableOffset`.
-    table_offset: u32,
-    /// The vertices' bytes where the guest keeps them in a block the device cannot read by
-    /// address, else `None` ([`Self::defer_build`]'s caller).
-    vertex_bytes: Option<Vec<u8>>,
-    /// Where the guest's own mapping of the vertices is (address, bytes), taken when the build
-    /// runs rather than when it was named: a blit of the buffer that writes them has run by then.
-    guest_vertex: Option<(usize, usize)>,
-}
-
 /// The stage-3 decoder: a handle on the device's [`Shared`] state through which one message is
 /// carried out, with the message's sender and the sinks its records go to. It holds what the
 /// message named (its views of its contexts' tables, [`tables::View`]) until it drops, or until
@@ -1693,6 +1676,10 @@ pub struct GraphicsDecoder<P: Platform> {
     walk_counted: Cell<u64>,
     /// Its `CB_SCHEDULED` was posted there too.
     scheduled_at_doorbell: Cell<bool>,
+    /// A Metal 4 allocator's reset says the command buffers of its earlier generation are gone
+    /// (`RGFX_OP_MTL4_ALLOCATOR_RESET`), so the device's idle command pools are released at the
+    /// next begin, where the device is at hand (`GpuDevice::release_command_pools`).
+    release_pools: Cell<bool>,
     /// The drain of the message's context, taken at its command buffer's begin
     /// ([`Self::command_buffer_drain`]).
     drain: RefCell<Option<Arc<Drain>>>,
@@ -1734,6 +1721,12 @@ pub struct GraphicsDecoder<P: Platform> {
     /// copy between the caches or a writers' fence update (the cache's module doc, "Refused
     /// copies").
     failed: Cell<Failure>,
+    /// What the command buffer's walk so far named of objects whose posted create the host
+    /// refused ([`refused`]): the cause its completion tells the guest
+    /// ([`Self::note_refused_named`]), memory's over any other's. Unlike [`Self::failed`], it
+    /// fails nothing of the platform's: the buffer's work, signals and staged copies all run as
+    /// they would, and only its completion's status and error change.
+    told: Cell<Option<refused::Cause>>,
     /// In the per-shape form, the shapes the encoder being walked may write, each by its block
     /// and once, in the order the walk last noted them ([`Self::note_shape`]): at the encoder's
     /// end each other shape of their planes takes their write ([`Self::reconcile_shapes`]).
@@ -1885,6 +1878,19 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// ([`super::cb_times`]), and the line of the copies so far where the log names its
     /// ([`super::copy_counts`]).
     pub fn new(platform: Arc<P>, region: Arc<Region>) -> Self {
+        let bound = (views_let_go::MOST_WAITING, views_let_go::MOST_BYTES);
+        Self::with_views_let_go_bound(platform, region, bound)
+    }
+
+    /// [`Self::new`], its views' let-go worker bounded at `most_jobs` jobs and `most_bytes` of
+    /// views held, the cache's age's pieces an eighth of that (`views_let_go`, "The age's
+    /// pieces"): [`Self::new`]'s [`views_let_go::MOST_WAITING`] and
+    /// [`views_let_go::MOST_BYTES`], or a test's smaller bound.
+    pub(crate) fn with_views_let_go_bound(
+        platform: Arc<P>,
+        region: Arc<Region>,
+        (most_jobs, most_bytes): (usize, u64),
+    ) -> Self {
         work::start(&platform);
         super::summary::start(&platform);
         super::trip::start(&platform);
@@ -1897,6 +1903,8 @@ impl<P: Platform> GraphicsDecoder<P> {
             let platform = Arc::clone(&platform);
             Arc::new(move || platform.clock().now_mono())
         };
+        let let_go_views =
+            views_let_go::ViewsLetGo::bounded(most_jobs, most_bytes, Arc::clone(&views_now));
         let lanes = lane::Budget::of_host(platform.threads().handle());
         let helpers = helpers::Helpers::new(Some(platform.threads().handle()));
         let shared = Arc::new(Shared {
@@ -1906,16 +1914,18 @@ impl<P: Platform> GraphicsDecoder<P> {
             closing: Mutex::default(),
             unshared: Mutex::default(),
             held_releases: Mutex::default(),
-            deferred_builds: Mutex::default(),
-            geometry_tables: Mutex::default(),
             surfaces: Mutex::default(),
             video: OnceLock::new(),
             pool: OnceLock::new(),
+            private: OnceLock::new(),
             listener: OnceLock::new(),
             libraries: Mutex::new(Libraries::new()),
             id_chunks: Mutex::new(
                 vec![None; RGFX_RESOURCE_ID_SMALL_CHUNKS as usize].into_boxed_slice(),
             ),
+            resource_ids: Mutex::new(HashMap::new()),
+            addresses: Mutex::new(HashMap::new()),
+            spans: Mutex::new(HashMap::new()),
             closed: ClosedContexts::default(),
             unified_memory: AtomicBool::new(false),
             max_buffer_length: AtomicU64::new(0),
@@ -1929,7 +1939,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     Arc::clone(&views_resets),
                     Arc::clone(&views_now),
                 ),
-                Arc::clone(&views_now),
+                views_now,
             ),
             views_resets,
             guest_memory: OnceLock::new(),
@@ -1945,7 +1955,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 VIEWS_WAITING,
             )),
             let_go_worker: Arc::new(worker::Worker::new("reims-vgpu.graphics-let-go")),
-            views_let_go: Arc::new(views_let_go::ViewsLetGo::new(views_now)),
+            views_let_go: Arc::new(let_go_views),
             close_worker: worker::Worker::new("reims-vgpu.graphics-closes"),
             video_worker: Arc::new(worker::Worker::new("reims-vgpu.graphics-video")),
             surface_caches: Arc::new(Caches::new()),
@@ -2023,6 +2033,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             walks_video: Cell::new(false),
             walk_counted: Cell::new(u64::MAX),
             scheduled_at_doorbell: Cell::new(false),
+            release_pools: Cell::new(false),
             drain: RefCell::new(None),
             order_waits: RefCell::new(Vec::new()),
             commit_after: RefCell::new(Vec::new()),
@@ -2034,6 +2045,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             shapes_named: RefCell::new(Vec::new()),
             over_caches: RefCell::new(Vec::new()),
             failed: Cell::new(Failure::None),
+            told: Cell::new(None),
             encoder_shapes: RefCell::new(Vec::new()),
             encoder_unshaped: RefCell::new(Vec::new()),
             slot_shapes: RefCell::new(Vec::new()),
@@ -2238,6 +2250,12 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// `HEAP_OVER_POOL` makes its heaps: set once, at the device's make, where it offers the pool.
     pub(crate) fn set_pool(&self, ledger: PoolLedger) {
         let _ = self.shared.pool.set(ledger);
+    }
+
+    /// The ledger of the contexts' Private blocks (`PRIVATE_TAKE`), whose blocks a pin is a range
+    /// of only where its sender holds them ([`Self::pin_block`]): set once, at the device's make.
+    pub(crate) fn set_private_blocks(&self, ledger: PrivateBlocks) {
+        let _ = self.shared.private.set(ledger);
     }
 
     /// Sets the device's `maxBufferLength`, the one its info blob answers the guest: set once, at
@@ -2590,7 +2608,9 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// block or its pages ([`Self::deferred_surface_pages`]); and one marked
     /// [`RGFX_SURFACE_PAGES_ASK_CACHE`], with its surface's `layout`, asks whether it needs one
     /// ([`Self::asks_cache`]). A summary of what the views did is logged at the first
-    /// [`VIEWS_LOGGED_AFTER`] after the last ([`views_log_due`]).
+    /// [`VIEWS_LOGGED_AFTER`] after the last ([`views_log_due`]). It returns once the device
+    /// caches' reads of the pages the block had are made, the guest taking them back at the
+    /// answer ([`surface_cache::Caches::wait_reads`]).
     pub(crate) fn carry_out_surface_pages(
         &self,
         device: &P::Device,
@@ -2614,6 +2634,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         if flags & RGFX_SURFACE_PAGES_CACHED != 0 && status == RGFX_STATUS_OK {
             self.surface_caches.note_hold_word(pages);
         }
+        // The pages the block had go back to the guest at the answer: after every staged copy's
+        // read of them ([`surface_cache::Caches::wait_reads`]).
+        self.surface_caches.wait_reads(pages.block_offset);
         log::debug!(
             target: "reims_vgpu::graphics::surface_pages",
             "SURFACE_PAGES of the block at {:#x} ({:#x} bytes, {} runs{}): {status} in {} us, {} \
@@ -3506,7 +3529,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             }
             PagesInPlace::No(why) => {
                 v.asked(surface_pages::Asked::Cache);
-                let released = v.released(block, self.platform.vm());
+                let released = v.released(block);
                 // The cache the block's cached `SURFACE_PAGES` makes copies out the texels alone.
                 v.laid_out(block, planes.to_vec());
                 drop(v);
@@ -3731,7 +3754,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.settle_surface(offset);
         settled();
         let (ran, trace, done) = self.timed("BLOCK_RELEASE", offset, asked, done);
-        let gone = (self.shared.surface_views.lock()).released(offset, self.platform.vm());
+        let gone = (self.shared.surface_views.lock()).released(offset);
         match gone {
             // The view first, then what waits for it, out of the views above, under their lock,
             // and handed over with none held: past the views' let-go worker's bound it is
@@ -4063,6 +4086,19 @@ impl<P: Platform> GraphicsDecoder<P> {
                     && offset.checked_add(len).is_some_and(|e| e <= end)
             }
         }
+    }
+
+    /// The number of the Private block the current context holds that the `length` bytes at GPU
+    /// address `pin` lie in (`PRIVATE_TAKE`), which the make's descriptor names to the platform
+    /// (`BufferDesc::pin_block`): the object is a range of that block, a carve of the sender's
+    /// own. `None` for no pin, a pin in no block the sender holds (the process's own pick, which
+    /// the platform makes as one, outside every block: another process's block is never named
+    /// for it, whatever address its guest picked), or a block of the host's pick, which has no
+    /// number (the testkit platform's, which keeps every pin). With no current context (the
+    /// decoder's own tests), a block any context holds.
+    pub(super) fn pin_block(&self, pin: Option<u64>, length: u64) -> Option<u64> {
+        let (ledger, pin) = (self.shared.private.get()?, pin?);
+        ledger.block_of(self.context, pin, length).map(BlockId::get)
     }
 
     /// The `count` records of `stride` bytes from region offset `offset`, where they lie in one
@@ -4425,6 +4461,17 @@ impl<P: Platform> GraphicsDecoder<P> {
         contexts.sort_by_key(|c| c.id);
         let mut ids: Vec<u64> = contexts.iter().flat_map(|c| c.refused_ids()).collect();
         ids.sort_unstable();
+        ids
+    }
+
+    /// The ids that stand for a refused create, each with what it was refused for
+    /// ([`refused::Cause`]), by id (for the tests).
+    #[cfg(test)]
+    pub(crate) fn refused_causes(&self) -> Vec<(u64, refused::Cause)> {
+        let contexts: Vec<Arc<Context<P>>> =
+            self.shared.contexts.lock().values().cloned().collect();
+        let mut ids: Vec<_> = contexts.iter().flat_map(|c| c.refused_causes()).collect();
+        ids.sort_unstable_by_key(|&(id, _)| id);
         ids
     }
 
@@ -5138,6 +5185,92 @@ impl<P: Platform> GraphicsDecoder<P> {
         (contexts, dropped)
     }
 
+    /// The object the guest's resource id `id` names, where the host made one: a texture's create
+    /// pins its id to the texture it made ([`Self::remember_resource_id`]), and the object's
+    /// removal forgets it. A Metal 4 argument table's slot names a resource by this id where a
+    /// Metal 3 op names it by object id ([`Self::bind_table_slot`]).
+    pub(crate) fn object_of_resource_id(&self, id: u64) -> Option<u64> {
+        if id == 0 {
+            return None;
+        }
+        self.shared.resource_ids.lock().get(&id).copied()
+    }
+
+    /// Pins resource id `id` to the object `obj_id` the host made for it, so a Metal 4 argument
+    /// table's slot naming `id` finds it.
+    fn remember_resource_id(&self, id: u64, obj_id: u64) {
+        if id != 0 {
+            self.shared.resource_ids.lock().insert(id, obj_id);
+        }
+    }
+
+    /// Forgets the resource ids pinned to `obj_id`, as the object goes.
+    fn forget_resource_ids(&self, obj_id: u64) {
+        {
+            let mut held = self.shared.resource_ids.lock();
+            held.retain(|_, held| *held != obj_id);
+        }
+        let mut placed = self.shared.addresses.lock();
+        placed.retain(|_, held| *held != obj_id);
+    }
+
+    /// Pins buffer GPU address `address` to the object `obj_id` placed at it, so a Metal 4 argument
+    /// table's slot naming that address finds it.
+    fn remember_address(&self, address: u64, obj_id: u64) {
+        if address != 0 {
+            self.shared.addresses.lock().insert(address, obj_id);
+        }
+    }
+
+    /// The buffer object the GPU address `address` names, where the host placed one there.
+    pub(crate) fn object_of_address(&self, address: u64) -> Option<u64> {
+        if address == 0 {
+            return None;
+        }
+        self.shared.addresses.lock().get(&address).copied()
+    }
+
+    /// Pins the range of GPU addresses `base .. base + length` to the buffer object `obj_id`, so a
+    /// Metal 4 argument table's slot naming any address inside it finds the buffer, with the
+    /// distance from `base` as the slot's offset.
+    fn remember_span(&self, base: u64, length: u64, obj_id: u64) {
+        if base != 0 {
+            self.shared
+                .spans
+                .lock()
+                .insert(base, (base.saturating_add(length.max(1)), obj_id));
+        }
+    }
+
+    /// Pins both a buffer's GPU address and the range it spans to its object ([`Self::remember_
+    /// address`], [`Self::remember_span`]): what every create of a buffer that the guest can name
+    /// by address owes a Metal 4 argument table's slot.
+    pub(super) fn remember_buffer_address(&self, address: u64, length: u64, obj_id: u64) {
+        self.remember_address(address, obj_id);
+        self.remember_span(address, length, obj_id);
+    }
+
+    /// The buffer object whose range of addresses holds `address`, and `address`'s distance from
+    /// the range's base: what a Metal 4 argument table's slot naming an address inside a buffer
+    /// binds.
+    pub(crate) fn object_span_of_address(&self, address: u64) -> Option<(u64, u64)> {
+        if address == 0 {
+            return None;
+        }
+        let spans = self.shared.spans.lock();
+        spans
+            .iter()
+            .find(|(base, (end, _))| address >= **base && address < *end)
+            .map(|(base, (_, obj_id))| (*obj_id, address - *base))
+    }
+
+    /// `obj_id`, where the object table still holds an object under it: a Metal 4 argument table's
+    /// slot may name its resource by the object id itself (a buffer's `gpuResourceID` is the id the
+    /// host numbered it with, and an event's, a fence's id likewise).
+    pub(crate) fn object_id_if_known(&self, obj_id: u64) -> Option<u64> {
+        (obj_id != 0 && self.named(obj_id).is_some()).then_some(obj_id)
+    }
+
     /// Whether texture resource id `id` lies in a chunk that the context of object
     /// `obj_id` holds: never 0, and always below [`RGFX_RESOURCE_ID_LIMIT`].
     fn holds_resource_id(&self, obj_id: u64, id: u64) -> bool {
@@ -5254,16 +5387,20 @@ impl<P: Platform> GraphicsDecoder<P> {
         let outcome = refusing(|| self.decode(device, message));
         let carried = matches!(outcome, Ok(Ok(()) | Err(DecodeError::ContextClosed)));
         if !carried && let Some((kind, obj_id)) = refused::posted_create(message) {
-            self.refuse(obj_id, kind);
+            let cause = match matches!(outcome, Ok(Err(DecodeError::OutOfMemory))) {
+                true => refused::Cause::Memory,
+                false => refused::Cause::Other,
+            };
+            self.refuse(obj_id, kind, cause);
         }
         outcome
     }
 
-    /// `obj_id`, made by a posted create of message type `kind` the host did not carry out,
-    /// stands for a refused object ([`refused`]) until its destroy, its next create, its
+    /// `obj_id`, made by a posted create of message type `kind` the host did not carry out for
+    /// `cause`, stands for a refused object ([`refused`]) until its destroy, its next create, its
     /// context's close or the device's reset, in place of what it named: an id of a context
     /// other than the message's own is left as it is.
-    pub(crate) fn refuse(&self, obj_id: u64, kind: u32) {
+    pub(crate) fn refuse(&self, obj_id: u64, kind: u32, cause: refused::Cause) {
         if obj_id == 0 || !self.owned(obj_id) {
             return;
         }
@@ -5277,7 +5414,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         self.store(
             obj_id,
-            Entry::of(ObjHandle::Refused(refused::Refused::of(kind))),
+            Entry::of(ObjHandle::Refused(refused::Refused::of(kind, cause))),
         );
     }
 
@@ -5297,9 +5434,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         };
         // The rt platform's boot diagnostics name an import by the message it was made under.
         reims_vgpu_vulkan::rt_platform::diag::message(header.r#type);
-        if header.r#type >= 0x23f {
-            eprintln!("RT dbg hi cmd=0x{:x} len={}", header.r#type, message.len());
-        }
         match header.r#type {
             RGFX_CMD_OBJECT_DESTROY => {
                 let Some(m) = read::<RgfxObjectDestroy>(message) else {
@@ -5409,7 +5543,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             }
             RGFX_CMD_QUEUE_CREATE => {
                 use reims_vgpu_graphics::wire::{
-                    RGFX_QUEUE_CREATE_FLAGS_OFFSET, RGFX_QUEUE_UNSHARED, RgfxQueueCreateFlags,
+                    RGFX_QUEUE_CREATE_FLAGS_OFFSET, RGFX_QUEUE_UNSHARED,
                 };
                 let Some(m) = read::<RgfxQueueCreate>(message) else {
                     return Ok(Err(DecodeError::Malformed));
@@ -5420,13 +5554,17 @@ impl<P: Platform> GraphicsDecoder<P> {
                 // (the device took it only where the driver took its feature, and the kext asks it
                 // for WindowServer's queues) is the platform's queue that shares its GPU queue
                 // with no other command queue.
-                let unshared =
-                    read_at::<RgfxQueueCreateFlags>(message, RGFX_QUEUE_CREATE_FLAGS_OFFSET)
-                        .is_some_and(|tail| tail.flags & RGFX_QUEUE_UNSHARED != 0);
+                let tail = read_at::<RgfxQueueCreateFlags>(message, RGFX_QUEUE_CREATE_FLAGS_OFFSET)
+                    .unwrap_or_default();
+                let unshared = tail.flags & RGFX_QUEUE_UNSHARED != 0;
+                let Some(count) = guest_queue_count(tail) else {
+                    return Ok(Err(DecodeError::Malformed));
+                };
+                let held = host_queue_count(count);
                 let made = if unshared {
-                    device.new_command_queue_unshared()
+                    device.new_command_queue_unshared_with_max_command_buffer_count(held)
                 } else {
-                    device.new_command_queue()
+                    device.new_command_queue_with_max_command_buffer_count(held)
                 };
                 if unshared && made.is_some() {
                     // A debug line of its own target, which a run that counts the guest's
@@ -5458,7 +5596,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                         if let Some(spare) = spare {
                             drop_refused(m.obj_id, spare);
                         }
-                        let lane = Lane::new(m.obj_id, Arc::clone(&self.shared.lanes));
+                        let lane = Lane::holding(m.obj_id, count, Arc::clone(&self.shared.lanes));
                         entry.queue = Some(QueueCounts::on(lane, order));
                         self.store(m.obj_id, entry);
                         Ok(Ok(()))
@@ -5473,7 +5611,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             RGFX_CMD_ICB_CREATE => Ok(self.new_icb(device, message, false)?.map(|_| ())),
             RGFX_CMD_ICB_WRITE => self.icb_write(message),
             RGFX_CMD_FUNCTION_TABLE_SET => self.function_table_set(message),
-            RGFX_CMD_FUNCTION_TABLE_SET_BUFFER => self.function_table_set_buffer(message),
             RGFX_CMD_ICB_SLOTS => self.icb_slots(message),
             RGFX_CMD_ICB_SLOTS_IN_PAGES => self.icb_slots_in_pages(device, message),
             RGFX_CMD_DEPTH_STENCIL_CREATE => {
@@ -5491,398 +5628,6 @@ impl<P: Platform> GraphicsDecoder<P> {
                     None => Ok(Err(DecodeError::Refused)),
                 }
             }
-            RGFX_CMD_ACCELERATION_STRUCTURE_CREATE => {
-                let Some(m) = read::<RgfxOpAccelerationStructureCreate>(message) else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
-                // RAYTRACING-HOST-EXPERIMENT: the platform makes it over Vulkan's ray tracing set,
-                // and answers none where the device enabled none, which the guest's build then is
-                // refused for too.
-                match device.new_acceleration_structure(m.size, m.ty) {
-                    Some(structure) => {
-                        eprintln!("RT ascreate: made as={} size={} ty={}", m.as_obj_id, m.size, m.ty);
-                        self.store(m.as_obj_id, Entry::of(ObjHandle::AccelerationStructure(structure)));
-                        Ok(Ok(()))
-                    }
-                    None => {
-                        eprintln!("RT ascreate: refused as={} size={} ty={}", m.as_obj_id, m.size, m.ty);
-                        Ok(Err(DecodeError::Refused))
-                    }
-                }
-            }
-            RGFX_CMD_ACCELERATION_STRUCTURE_BUILD => {
-                eprintln!("RT asbuild: arrived len={}", message.len());
-                let Some(m) = read::<RgfxOpAccelerationStructureBuild>(message) else {
-                    eprintln!("RT asbuild: read refused");
-                    return Ok(Err(DecodeError::Malformed));
-                };
-                eprintln!(
-                    "RT asbuild: as={} vb={} vo={} stride={} maxv={} tris={} geom_table={}",
-                    m.as_obj_id,
-                    m.vertex_buffer_obj_id,
-                    m.vertex_offset,
-                    m.stride,
-                    m.max_vertex,
-                    m.triangle_count,
-                    m.intersection_table_offset
-                );
-                self.shared
-                    .geometry_tables
-                    .lock()
-                    .insert(m.as_obj_id, m.intersection_table_offset);
-                // The build reads the vertices by the buffer's device address, which the platform's
-                // buffer answers: the guest's address is the lane's own and names nothing on Vulkan.
-                let Some(ObjHandle::Buffer(buffer)) = self.named(m.vertex_buffer_obj_id) else {
-                    eprintln!("RT asbuild: vertex buffer {} not held", m.vertex_buffer_obj_id);
-                    return Ok(Err(DecodeError::Malformed));
-                };
-                let vertices = buffer.gpu_address() + m.vertex_offset;
-                // An indexed geometry's triangles name their vertices through a second buffer, at
-                // the device address the platform's buffers answer with.
-                let indices = if m.index_buffer_obj_id != 0 {
-                    let Some(ObjHandle::Buffer(buffer)) = self.named(m.index_buffer_obj_id) else {
-                        return Ok(Err(DecodeError::Malformed));
-                    };
-                    buffer.gpu_address() + m.index_offset
-                } else {
-                    0
-                };
-                let Some(ObjHandle::AccelerationStructure(structure)) = self.named(m.as_obj_id) else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
-                // RAYTRACING-HOST-EXPERIMENT: vertices the guest wrote in a block this device cannot
-                // read by address (a shared one) go to the platform as their CPU bytes.
-                let vertex_len = (u64::from(m.max_vertex) + 1) * u64::from(m.stride);
-                // RAYTRACING-HOST-EXPERIMENT: a switch for the builds whose vertices a GPU pass
-                // wrote: the guest's mapping still holds what the CPU last put there, while the
-                // device copy holds the blit's bytes, so the build is given the device copy alone.
-                let no_cpu_bytes = std::env::var_os("REIMS_BUILD_NO_CPU_BYTES").is_some();
-                let vertex_bytes = if no_cpu_bytes {
-                    None
-                } else {
-                    let contents = buffer.contents();
-                    if contents.is_null() || m.vertex_offset + vertex_len > buffer.length() {
-                        None
-                    } else {
-                        // SAFETY: the buffer's mapping outlives the call, and the range lies in it.
-                        Some(unsafe {
-                            std::slice::from_raw_parts(
-                                contents.as_ptr::<u8>().add(m.vertex_offset as usize),
-                                vertex_len as usize,
-                            )
-                        })
-                    }
-                };
-                if std::env::var_os("REIMS_BUILD_DEFER").is_some() {
-                    // RAYTRACING-HOST-EXPERIMENT: the bytes of the vertices are taken when the build
-                    // runs, not now: the command buffer that writes them (a blit) has run by then,
-                    // and its copy holds what that blit wrote rather than what the CPU last wrote.
-                    let guest_vertex = {
-                        let contents = buffer.contents();
-                        if contents.is_null() || m.vertex_offset + vertex_len > buffer.length() {
-                            None
-                        } else {
-                            Some((
-                                // SAFETY: the range was checked to lie inside this buffer's mapping.
-                                unsafe {
-                                    contents.as_ptr::<u8>().add(m.vertex_offset as usize) as usize
-                                },
-                                vertex_len as usize,
-                            ))
-                        }
-                    };
-                    // RAYTRACING-HOST-EXPERIMENT: the build is held for the command buffer whose
-                    // ops write its vertices, whose commit the guest sends after this message, so
-                    // the blit that writes them has run when the build reads them.
-                    self.defer_build(PendingBuild {
-                        structure: structure.clone_ref(),
-                        vertices,
-                        vertex_buffer: buffer.vulkan_buffer(),
-                        vertex_offset: buffer.vulkan_buffer_offset() + m.vertex_offset,
-                        stride: m.stride,
-                        max_vertex: m.max_vertex,
-                        triangles: m.triangle_count,
-                        index_buffer: indices,
-                        index_type: m.index_type,
-                        table_offset: m.intersection_table_offset,
-                        vertex_bytes: vertex_bytes.map(<[u8]>::to_vec),
-                        guest_vertex,
-                    });
-                    return Ok(Ok(()));
-                }
-                if !device.build_acceleration_structure(
-                    structure,
-                    vertices,
-                    // RAYTRACING-HOST-EXPERIMENT: the buffer the vertices lie in, so the build
-                    // copies them on the device into memory it may read them from.
-                    buffer.vulkan_buffer(),
-                    // RAYTRACING-HOST-EXPERIMENT: where those vertices begin in that buffer.
-                    buffer.vulkan_buffer_offset() + m.vertex_offset,
-                    m.stride,
-                    m.max_vertex,
-                    m.triangle_count,
-                    indices,
-                    m.index_type,
-                    vertex_bytes,
-                    // RAYTRACING-HOST-EXPERIMENT: the geometry's own table offset, summed with an
-                    // instance's at the top level build.
-                    m.intersection_table_offset,
-                ) {
-                    return Ok(Err(DecodeError::Refused));
-                }
-                Ok(Ok(()))
-            }
-            RGFX_CMD_ACCELERATION_STRUCTURE_COPY => {
-                let Some(m) = read::<RgfxOpAccelerationStructureCopy>(message) else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
-                let Some(ObjHandle::AccelerationStructure(source)) = self.named(m.as_obj_id)
-                else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
-                let Some(ObjHandle::AccelerationStructure(destination)) =
-                    self.named(m.destination_obj_id)
-                else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
-                if !device.copy_acceleration_structure(source, destination) {
-                    return Ok(Err(DecodeError::Refused));
-                }
-                Ok(Ok(()))
-            }
-            RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_INSTANCES => {
-                let Some(m) = read::<RgfxOpAccelerationStructureBuildInstances>(message) else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
-                let Some(ObjHandle::Buffer(instances)) = self.named(m.instance_buffer_obj_id)
-                else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
-                let Some(ObjHandle::AccelerationStructure(structure)) = self.named(m.as_obj_id)
-                else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
-                // The source structures follow the record: `source_count` of them, `u64` each,
-                // the descriptor's index naming which.
-                let record = std::mem::size_of::<RgfxOpAccelerationStructureBuildInstances>() as u32;
-                let mut sources: Vec<&P::AccelerationStructure> = Vec::new();
-                // RAYTRACING-HOST-EXPERIMENT: each source's geometry table offset, by its guest
-                // object id, as its build's message recorded it: a source whose build is still
-                // held for its command buffer reads its own message's answer here, so the sum a
-                // top level build writes does not depend on which message ran first.
-                let mut tables: Vec<u32> = Vec::new();
-                let recorded = self.shared.geometry_tables.lock();
-                for i in 0..m.source_count {
-                    let Some(id) = read_at::<u64>(message, record + i * 8) else {
-                        return Ok(Err(DecodeError::Malformed));
-                    };
-                    let Some(ObjHandle::AccelerationStructure(source)) = self.named(id) else {
-                        return Ok(Err(DecodeError::Malformed));
-                    };
-                    tables.push(recorded.get(&id).copied().unwrap_or(0));
-                    sources.push(source);
-                }
-                drop(recorded);
-                let offset = m.instance_offset;
-                let length = u64::from(m.instance_count) * u64::from(m.instance_stride);
-                if offset + length > instances.length() {
-                    return Ok(Err(DecodeError::Malformed));
-                }
-                let contents = instances.contents();
-                if contents.is_null() {
-                    return Ok(Err(DecodeError::Refused));
-                }
-                // SAFETY: the buffer's CPU mapping outlives the call, and the range lies in it.
-                let bytes = unsafe {
-                    std::slice::from_raw_parts(
-                        contents.as_ptr::<u8>().add(offset as usize),
-                        length as usize,
-                    )
-                };
-                for i in 0..m.instance_count.min(4) as usize {
-                    let at = i * m.instance_stride as usize;
-                    if let Some(d) = bytes.get(at..at + 64) {
-                        eprintln!(
-                            "RT inst[{}]: table={} src_index={}",
-                            i,
-                            u32::from_ne_bytes([d[56], d[57], d[58], d[59]]),
-                            u32::from_ne_bytes([d[60], d[61], d[62], d[63]])
-                        );
-                    }
-                }
-                if !device.build_acceleration_structure_instances(
-                    structure,
-                    bytes,
-                    m.instance_stride,
-                    m.descriptor_type,
-                    &sources,
-                    &tables,
-                ) {
-                    return Ok(Err(DecodeError::Refused));
-                }
-                Ok(Ok(()))
-            }
-            RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_BOXES => {
-                let Some(m) = read::<RgfxOpAccelerationStructureBuildBoxes>(message) else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
-                self.shared
-                    .geometry_tables
-                    .lock()
-                    .insert(m.as_obj_id, m.intersection_table_offset);
-                let Some(ObjHandle::AccelerationStructure(structure)) = self.named(m.as_obj_id)
-                else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
-                let Some(ObjHandle::Buffer(boxes)) = self.named(m.box_buffer_obj_id) else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
-                // RAYTRACING-HOST-EXPERIMENT: the boxes' bytes are the buffer's mapping as it
-                // stands when the build lands (a blit that wrote them has run by then, its
-                // message following theirs), so they are taken here rather than by device
-                // address: the guest's buffer is not one the build may read by address.
-                let stride = u64::from(m.box_stride);
-                // Metal's `MTLAxisAlignedBoundingBox` takes 32 bytes (two `float3`, each padded
-                // to 16), Vulkan's `VkAabbPositionsKHR` 24 (the six floats contiguous): the range
-                // the boxes occupy is the one their own layout names.
-                let entry = if stride >= 28 { 32 } else { 24 };
-                let length = if m.box_count == 0 {
-                    0
-                } else {
-                    stride * u64::from(m.box_count - 1) + entry
-                };
-                if length == 0 || m.box_offset + length > boxes.length() {
-                    return Ok(Err(DecodeError::Malformed));
-                }
-                let contents = boxes.contents();
-                if contents.is_null() {
-                    return Ok(Err(DecodeError::Refused));
-                }
-                // SAFETY: the buffer's CPU mapping outlives the call, and the range lies in it.
-                let bytes = unsafe {
-                    std::slice::from_raw_parts(
-                        contents.as_ptr::<u8>().add(m.box_offset as usize),
-                        length as usize,
-                    )
-                };
-                let built = device.build_acceleration_structure_boxes(
-                    structure,
-                    bytes,
-                    m.box_stride,
-                    m.box_count,
-                    m.intersection_table_offset,
-                );
-                eprintln!(
-                    "RT boxes: count={} stride={} bytes={} built={}",
-                    m.box_count,
-                    m.box_stride,
-                    length,
-                    built
-                );
-                if !built {
-                    return Ok(Err(DecodeError::Refused));
-                }
-                Ok(Ok(()))
-            }
-            RGFX_CMD_ACCELERATION_STRUCTURE_BUILD_CURVES => {
-                let Some(m) = read::<RgfxOpAccelerationStructureBuildCurves>(message) else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
-                self.shared
-                    .geometry_tables
-                    .lock()
-                    .insert(m.as_obj_id, m.intersection_table_offset);
-                let Some(ObjHandle::AccelerationStructure(structure)) = self.named(m.as_obj_id)
-                else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
-                let Some(ObjHandle::Buffer(points)) = self.named(m.control_point_buffer_obj_id)
-                else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
-                let Some(ObjHandle::Buffer(radii)) = self.named(m.radius_buffer_obj_id) else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
-                let Some(ObjHandle::Buffer(indices)) = self.named(m.index_buffer_obj_id) else {
-                    return Ok(Err(DecodeError::Malformed));
-                };
-                // RAYTRACING-HOST-EXPERIMENT: the segments' bytes are each buffer's mapping as it
-                // stands when the build lands, as the boxes' are; the ranges are the ones the
-                // descriptor's own layout names, and a range past its buffer refuses the build
-                // rather than reading outside the mapping.
-                let components = u64::from(m.control_point_components.max(3));
-                let point_stride = u64::from(m.control_point_stride.max((components * 4) as u32));
-                let point_entry = components * 4;
-                let points_len = if m.control_point_count == 0 {
-                    0
-                } else {
-                    point_stride * u64::from(m.control_point_count - 1) + point_entry
-                };
-                let radius_stride = u64::from(m.radius_stride.max(4));
-                let radii_len = if m.control_point_count == 0 {
-                    0
-                } else {
-                    radius_stride * u64::from(m.control_point_count - 1) + 4
-                };
-                let index_width = if m.index_type == 0 { 2 } else { 4 };
-                let indices_len = u64::from(m.segment_count) * index_width;
-                if points_len == 0 || radii_len == 0 || indices_len == 0 {
-                    return Ok(Err(DecodeError::Malformed));
-                }
-                if m.control_point_offset + points_len > points.length()
-                    || m.radius_offset + radii_len > radii.length()
-                    || m.index_offset + indices_len > indices.length()
-                {
-                    return Ok(Err(DecodeError::Malformed));
-                }
-                let (points_contents, radii_contents, indices_contents) =
-                    (points.contents(), radii.contents(), indices.contents());
-                if points_contents.is_null() || radii_contents.is_null() || indices_contents.is_null()
-                {
-                    return Ok(Err(DecodeError::Refused));
-                }
-                // SAFETY: each mapping outlives the build call, and each range lies in its buffer
-                // (checked above).
-                let (points_bytes, radii_bytes, indices_bytes) = unsafe {
-                    (
-                        std::slice::from_raw_parts(
-                            points_contents.as_ptr::<u8>().add(m.control_point_offset as usize),
-                            points_len as usize,
-                        ),
-                        std::slice::from_raw_parts(
-                            radii_contents.as_ptr::<u8>().add(m.radius_offset as usize),
-                            radii_len as usize,
-                        ),
-                        std::slice::from_raw_parts(
-                            indices_contents.as_ptr::<u8>().add(m.index_offset as usize),
-                            indices_len as usize,
-                        ),
-                    )
-                };
-                let built = device.build_acceleration_structure_curves(
-                    structure,
-                    &CurveBuild {
-                        control_points: points_bytes,
-                        radii: radii_bytes,
-                        indices: indices_bytes,
-                        control_point_count: m.control_point_count,
-                        control_point_stride: point_stride as u32,
-                        control_point_components: m.control_point_components,
-                        radius_stride: radius_stride as u32,
-                        segment_count: m.segment_count,
-                        segment_control_point_count: m.segment_control_point_count,
-                        index_type: m.index_type,
-                        basis: m.curve_basis,
-                        curve_type: m.curve_type,
-                        end_caps: m.curve_end_caps,
-                        table_offset: m.intersection_table_offset,
-                    },
-                );
-                if !built {
-                    return Ok(Err(DecodeError::Refused));
-                }
-                Ok(Ok(()))
-            }
             RGFX_CMD_BUFFER_CREATE => {
                 let Some(m) = read::<RgfxBufferCreate>(message) else {
                     return Ok(Err(DecodeError::Malformed));
@@ -5895,19 +5640,25 @@ impl<P: Platform> GraphicsDecoder<P> {
                     length: m.length,
                     options: vec![OptionSet::ResourceOptions(m.options.into())],
                     pinned_gpu_address: pin,
+                    pin_block: self.pin_block(pin, m.length),
                     contents: None,
                     no_copy: false,
                     deallocator: None,
                     zero_from: None,
                 };
                 let kind = unkept::Kind::of_buffer(m.options.into());
-                match kind.making(|| device.new_buffer(desc))? {
-                    Some(buffer) => {
+                match kind.making(|| device.new_buffer_or_cause(desc))? {
+                    Ok(buffer) => {
                         let live = self.made_as(kind, pin, buffer.gpu_address());
+                        let address = buffer.gpu_address();
                         self.store(m.obj_id, Entry::of(ObjHandle::Buffer(buffer)).counted(live));
+                        // A Metal 4 argument table names a buffer by its GPU address
+                        // (`setAddress:atIndex:`), so the address the host placed it at answers
+                        // with the object.
+                        self.remember_buffer_address(address, m.length, m.obj_id);
                         Ok(Ok(()))
                     }
-                    None => Ok(Err(DecodeError::Refused)),
+                    Err(cause) => Ok(Err(DecodeError::refused_for(cause))),
                 }
             }
             RGFX_CMD_BUFFER_OVER_HOST_MEMORY => {
@@ -5933,10 +5684,17 @@ impl<P: Platform> GraphicsDecoder<P> {
                     let options = m.options.into();
                     self.buffer_over_block(device, m.region_offset, m.length, options, pin)
                 })?;
-                let Some(buffer) = made else {
-                    return Ok(Err(DecodeError::Refused));
+                let buffer = match made {
+                    Ok(buffer) => buffer,
+                    Err(cause) => return Ok(Err(DecodeError::refused_for(cause))),
                 };
                 let live = self.made_as(unkept::Kind::Region, pin, buffer.gpu_address());
+                // A Metal 4 argument table names a buffer by GPU address, so the range it was placed
+                // in answers with the object too, whichever create made it.
+                // The guest's own pointers to this buffer are offsets in its region, which is the
+                // address it names the buffer by (`gpuAddress`), so that range answers too.
+                self.remember_buffer_address(buffer.gpu_address(), m.length, m.obj_id);
+                self.remember_buffer_address(m.region_offset, m.length, m.obj_id);
                 // Its contents are its block's bytes.
                 let bytes = GuestBytes {
                     ram: None,
@@ -5992,9 +5750,11 @@ impl<P: Platform> GraphicsDecoder<P> {
                     heap_type: host_heap_type(m.heap_type),
                     options: vec![OptionSet::ResourceOptions(m.options.into())],
                     pinned_gpu_address: pin,
+                    pin_block: self.pin_block(pin, m.size_bytes),
                 };
                 let kind = unkept::Kind::of_heap(m.options.into());
-                match kind.making(|| device.new_heap(&desc))?.heap {
+                let made = kind.making(|| device.new_heap(&desc))?;
+                match made.heap {
                     Some(heap) => {
                         let live = self.made_as(kind, pin, heap.gpu_address());
                         self.store(m.obj_id, Entry::of(ObjHandle::Heap(heap)).counted(live));
@@ -6008,7 +5768,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                             m.options,
                             m.gpu_address,
                         );
-                        Ok(Err(DecodeError::Refused))
+                        Ok(Err(DecodeError::refused_for(made.nil)))
                     }
                 }
             }
@@ -6044,6 +5804,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     heap_type: host_heap_type(m.heap_type),
                     options: vec![OptionSet::ResourceOptions(m.options.into())],
                     pinned_gpu_address: pin,
+                    pin_block: None,
                 };
                 let made = unkept::Kind::Region.making(|| {
                     let deallocator: NoCopyDeallocator = Box::new(move || drop(region));
@@ -6066,7 +5827,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                             m.options,
                             m.gpu_address,
                         );
-                        Ok(Err(DecodeError::Refused))
+                        Ok(Err(DecodeError::refused_for(made.nil)))
                     }
                 }
             }
@@ -6099,6 +5860,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     heap_type: host_heap_type(m.heap_type),
                     options: vec![OptionSet::ResourceOptions(m.options.into())],
                     pinned_gpu_address: (m.gpu_address != 0).then_some(m.gpu_address),
+                    pin_block: None,
                 };
                 let made = ledger.over_held(context, m.region_offset, length, |first, keep| {
                     let at = HostPtr::from_ptr(first.as_ptr());
@@ -6113,22 +5875,26 @@ impl<P: Platform> GraphicsDecoder<P> {
                         let deallocator: NoCopyDeallocator = Box::new(move || drop(held));
                         device.new_heap_over_host_memory(bytes, &desc, Some(deallocator))
                     })?;
-                    Ok(made.heap.map(|heap| {
-                        let pin = desc.pinned_gpu_address;
-                        let live = self.made_as(unkept::Kind::Pool, pin, heap.gpu_address());
-                        let mut entry = Entry::of(ObjHandle::Heap(heap))
-                            .over(Some((span, length)))
-                            .counted(live);
-                        entry.ram = Some((at, length));
-                        entry.ram_kept = Some(kept);
-                        self.store(m.obj_id, entry);
-                    }))
+                    let nil = made.nil;
+                    Ok(made
+                        .heap
+                        .map(|heap| {
+                            let pin = desc.pinned_gpu_address;
+                            let live = self.made_as(unkept::Kind::Pool, pin, heap.gpu_address());
+                            let mut entry = Entry::of(ObjHandle::Heap(heap))
+                                .over(Some((span, length)))
+                                .counted(live);
+                            entry.ram = Some((at, length));
+                            entry.ram_kept = Some(kept);
+                            self.store(m.obj_id, entry);
+                        })
+                        .ok_or(nil))
                 });
                 match made {
                     None => Ok(Err(DecodeError::BadReference)),
                     Some(made) => match made? {
-                        Some(()) => Ok(Ok(())),
-                        None => {
+                        Ok(()) => Ok(Ok(())),
+                        Err(nil) => {
                             heap_refused(
                                 m.obj_id,
                                 m.size_bytes,
@@ -6136,7 +5902,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                                 m.options,
                                 m.gpu_address,
                             );
-                            Ok(Err(DecodeError::Refused))
+                            Ok(Err(DecodeError::refused_for(nil)))
                         }
                     },
                 }
@@ -6166,23 +5932,30 @@ impl<P: Platform> GraphicsDecoder<P> {
                     let Some(ObjHandle::Heap(heap)) = self.named(m.heap_obj_id) else {
                         return Ok(Err(DecodeError::BadReference));
                     };
+                    // A heap's refusal of a texture's place is Metal's, of no memory: the heap's
+                    // memory is made.
                     let made = heap.new_texture(&descriptor, m.heap_offset)?;
                     if made.is_some() {
                         self.log_placed_texture(device, &m, &descriptor);
                     }
-                    made
+                    made.ok_or(NilCause::Other)
                 } else {
                     // Device-placed at the guest-picked GPU address, which the platform takes
                     // no pin of: the guest answers it.
-                    let made = device.new_texture(OnFault::Return, &descriptor)?;
-                    if made.is_some() {
+                    let made = device.new_texture_or_cause(OnFault::Return, &descriptor)?;
+                    if made.is_ok() {
                         self.count_texture_pick(m.gpu_address);
                     }
                     made
                 };
                 match made {
-                    Some(texture) => self.insert_over(m.obj_id, ObjHandle::Texture(texture), span),
-                    None => Ok(Err(DecodeError::Refused)),
+                    Ok(texture) => {
+                        // The guest picked the id, so the object the host made answers to it: a
+                        // Metal 4 argument table's slot names the texture by this id.
+                        self.remember_resource_id(m.resource_id, m.obj_id);
+                        self.insert_over(m.obj_id, ObjHandle::Texture(texture), span)
+                    }
+                    Err(cause) => Ok(Err(DecodeError::refused_for(cause))),
                 }
             }
             RGFX_CMD_BUFFER_AT_OFFSET => {
@@ -6237,10 +6010,15 @@ impl<P: Platform> GraphicsDecoder<P> {
                     }
                     (None, None) => None,
                 };
+                // The address it was placed at, before the object goes into the table.
+                let address = buffer.gpu_address();
                 let entry = Entry::of(ObjHandle::Buffer(buffer))
                     .over(span)
                     .with_bytes(bytes);
                 self.store(m.obj_id, entry);
+                // A Metal 4 argument table names a buffer by GPU address, so the range it was
+                // placed in answers with the object, whichever create made it.
+                self.remember_buffer_address(address, m.length, m.obj_id);
                 Ok(Ok(()))
             }
             RGFX_CMD_TEXTURE_FROM_BUFFER => {
@@ -6615,13 +6393,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 if drain.is_none() && self.context_closed() {
                     return Ok(Err(DecodeError::ContextClosed));
                 }
-                let decoded = self.decode_command_buffer(device, message, drain);
-                if matches!(decoded, Ok(Ok(()))) {
-                    // RAYTRACING-HOST-EXPERIMENT: the builds held before this buffer ran now
-                    // read the vertices its ops wrote.
-                    self.flush_deferred_builds(device);
-                }
-                decoded
+                self.decode_command_buffer(device, message, drain)
             }
             _ => Ok(Err(DecodeError::UnknownCommand)),
         }
@@ -6645,62 +6417,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         };
         *self.drain.borrow_mut() = Some(Arc::clone(&drain));
         Some(drain)
-    }
-
-    /// RAYTRACING-HOST-EXPERIMENT: holds `build` until the command buffer whose ops write its
-    /// vertices is decoded ([`Self::flush_deferred_builds`]). Metal builds in the buffer's own
-    /// order, so a build after a blit reads the blit's bytes; the control-ring message of that
-    /// build reaches the host before the commit of the buffer the guest recorded it in, and a
-    /// build run then reads the vertices as they were before that buffer's blit.
-    fn defer_build(&self, build: PendingBuild<P>) {
-        let mut held = self.shared.deferred_builds.lock();
-        held.push(build);
-        log::error!("REIMS_DEFER held={}", held.len());
-    }
-
-    /// RAYTRACING-HOST-EXPERIMENT: runs the builds held so far, once the command buffer just
-    /// decoded has recorded its ops (the blit that writes their vertices among them), so the
-    /// build reads the bytes that pass wrote. A build the platform refuses is logged and
-    /// dropped, as a build run at once is a message not carried out.
-    pub(crate) fn flush_deferred_builds(&self, device: &P::Device) {
-        let builds = std::mem::take(&mut *self.shared.deferred_builds.lock());
-        log::error!("REIMS_DEFER flush={}", builds.len());
-        if builds.is_empty() {
-            return;
-        }
-        let count = builds.len();
-        let mut built_count = 0usize;
-        for build in builds {
-            // RAYTRACING-HOST-EXPERIMENT: the bytes the guest's mapping holds at the build's run.
-            let fresh = build.guest_vertex.map(|(address, len)| {
-                // SAFETY: the guest's mapping of that buffer outlives the structure naming it, and
-                // `len` lies inside the buffer (checked where the build was held).
-                unsafe { std::slice::from_raw_parts(address as *const u8, len).to_vec() }
-            });
-            // RAYTRACING-HOST-EXPERIMENT: both spellings of the vertices are passed on: the
-            // guest's mapping as it stands, and the device buffer they lie in. The build takes
-            // the mapping's bytes where they hold something — a buffer the CPU filled — and the
-            // device's copy where they are still the zeros a pass-written buffer starts as, the
-            // mapping never being written back by that pass.
-            let bytes = fresh.as_deref().or(build.vertex_bytes.as_deref());
-            let built = device.build_acceleration_structure(
-                &build.structure,
-                build.vertices,
-                build.vertex_buffer,
-                build.vertex_offset,
-                build.stride,
-                build.max_vertex,
-                build.triangles,
-                build.index_buffer,
-                build.index_type,
-                bytes,
-                build.table_offset,
-            );
-            if built {
-                built_count += 1;
-            }
-        }
-        log::error!("REIMS_DEFER flush={count} built={built_count}");
     }
 
     /// Carries out `op`, the platform's part of a range message of a `Managed` object (`what`
@@ -6906,6 +6622,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// object at the platform's own address is counted where a command buffer of its context is
     /// posted or running ([`unkept`], "Destroys in flight").
     fn remove(&self, obj_id: u64) {
+        self.forget_resource_ids(obj_id);
         let Some(context) = self.context_state(context_of(obj_id)) else {
             return;
         };
@@ -7585,11 +7302,13 @@ impl<P: Platform> GraphicsDecoder<P> {
         live: impl Fn() -> bool,
     ) {
         let handle = compiled.handle.unwrap_or_else(|| {
-            ObjHandle::Refused(refused::Refused::of(match compiled.reflection.kind {
+            let kind = match compiled.reflection.kind {
                 RGFX_PIPELINE_KIND_COMPUTE => RGFX_CMD_COMPUTE_PIPELINE_CREATE,
                 RGFX_PIPELINE_KIND_MESH => RGFX_CMD_MESH_RENDER_PIPELINE_CREATE,
                 _ => RGFX_CMD_RENDER_PIPELINE_CREATE,
-            }))
+            };
+            // A pipeline's compile answers no memory of its own (`NsErrorText`).
+            ObjHandle::Refused(refused::Refused::of(kind, refused::Cause::Other))
         });
         self.store_if(compiled.obj_id, Entry::of(handle), seen_from, live);
     }
@@ -8920,7 +8639,7 @@ macro_rules! resolvers {
                 pub(crate) fn $req(&self, id: u64) -> RaiseResult<&P::$assoc> {
                     match self.named(id) {
                         Some(ObjHandle::$variant(h)) => Ok(h),
-                        Some(ObjHandle::Refused(r)) => Err(r.reference(id)),
+                        Some(ObjHandle::Refused(r)) => Err(self.refused_named(r, id)),
                         _ => Err(bad_reference()),
                     }
                 }
@@ -8931,7 +8650,7 @@ macro_rules! resolvers {
                     }
                     match self.named(id) {
                         Some(ObjHandle::$variant(h)) => Ok(Some(h)),
-                        Some(ObjHandle::Refused(r)) => Err(r.reference(id)),
+                        Some(ObjHandle::Refused(r)) => Err(self.refused_named(r, id)),
                         _ => Err(bad_reference()),
                     }
                 }
@@ -8968,7 +8687,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             Some(Entry {
                 handle: ObjHandle::Refused(r),
                 ..
-            }) => Err(r.reference(id)),
+            }) => Err(self.refused_named(r, id)),
             _ => Err(bad_reference()),
         }
     }
@@ -8980,51 +8699,6 @@ impl<P: Platform> GraphicsDecoder<P> {
             return Ok(None);
         }
         self.require_texture(id).map(Some)
-    }
-
-    /// RAYTRACING-HOST-EXPERIMENT: the acceleration structure `id` names, `None` for 0; an exec
-    /// fault when a non-zero `id` names no acceleration structure.
-    pub(crate) fn get_acceleration_structure(
-        &self,
-        id: u64,
-    ) -> RaiseResult<Option<&P::AccelerationStructure>> {
-        if id == 0 {
-            return Ok(None);
-        }
-        match self.entry(id) {
-            Some(Entry {
-                handle: ObjHandle::AccelerationStructure(structure),
-                ..
-            }) => Ok(Some(structure)),
-            Some(Entry {
-                handle: ObjHandle::Refused(r),
-                ..
-            }) => Err(r.reference(id)),
-            _ => Err(bad_reference()),
-        }
-    }
-
-    /// C 档: the visible function table `id` names, `None` for 0; an exec fault when a non-zero
-    /// `id` names no table. A render encoder binds one at a rasterizer stage's Metal buffer
-    /// argument, where the platform reads the table's words as a buffer's.
-    pub(crate) fn get_visible_function_table(
-        &self,
-        id: u64,
-    ) -> RaiseResult<Option<&P::VisibleFunctionTable>> {
-        if id == 0 {
-            return Ok(None);
-        }
-        match self.entry(id) {
-            Some(Entry {
-                handle: ObjHandle::FunctionTable(table),
-                ..
-            }) => Ok(Some(table)),
-            Some(Entry {
-                handle: ObjHandle::Refused(r),
-                ..
-            }) => Err(r.reference(id)),
-            _ => Err(bad_reference()),
-        }
     }
 
     /// The texture `id` names, `None` for 0, bound at slot `index` of `stage`'s textures in the
@@ -9062,7 +8736,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 ..
             }) => {
                 self.note_slot_shape((stage, index), None);
-                Err(r.reference(id))
+                Err(self.refused_named(r, id))
             }
             _ => Err(bad_reference()),
         }
@@ -9232,7 +8906,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             Some(Entry {
                 handle: ObjHandle::Refused(r),
                 ..
-            }) => Err(r.reference(id)),
+            }) => Err(self.refused_named(r, id)),
             _ => Err(bad_reference()),
         }
     }
@@ -9267,6 +8941,26 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// already where that is the greater ([`Self::failed`]).
     pub(crate) fn fail(&self, failure: Failure) {
         self.failed.set(self.failed.get().max(failure));
+    }
+
+    /// Notes that the command buffer being walked named an object whose posted create the host
+    /// refused for `cause` ([`Self::told`]): its completion tells the guest so, with Metal's
+    /// out-of-memory error where any such object's cause was memory, else with its
+    /// invalid-resource error, which Metal documents for a buffer that referenced an invalid
+    /// resource. What named the object is dropped as before ([`refused`]); the rest of the buffer
+    /// runs.
+    pub(crate) fn note_refused_named(&self, cause: refused::Cause) {
+        self.told.set(Some(cause.worse(self.told.get())));
+    }
+
+    /// The raise of a resolver that met `refused`, which `id` names
+    /// ([`refused::Refused::reference`]), noted for the command buffer being walked
+    /// ([`Self::note_refused_named`]).
+    #[cold]
+    #[inline(never)]
+    fn refused_named(&self, refused: &refused::Refused, id: u64) -> Raise {
+        self.note_refused_named(refused.cause);
+        refused.reference(id)
     }
 
     /// The buffer `id` names, `None` for 0; an exec fault when a non-zero `id` names no buffer.
@@ -9442,6 +9136,28 @@ const HEAP_TYPE_PLACEMENT: i64 = 1;
 /// short.
 fn read<T: FromBytes>(message: &[u8]) -> Option<T> {
     T::read_from_prefix(message).ok().map(|(t, _)| t)
+}
+
+/// The count of command buffers made and not completed a guest's queue holds, its
+/// `maxCommandBufferCount`, from its `QUEUE_CREATE`'s `tail`: the one the tail carries
+/// (`RGFX_QUEUE_COUNT`), else Metal's `newCommandQueue`'s, 64, which the bundle holds a queue made
+/// with no count to. `None` for a carried count of 0, which the device refuses before it hands the
+/// create to the host.
+fn guest_queue_count(tail: RgfxQueueCreateFlags) -> Option<u32> {
+    if tail.flags & RGFX_QUEUE_COUNT == 0 {
+        return Some(METAL_MAX_COMMAND_BUFFER_COUNT);
+    }
+    (tail.max_command_buffer_count != 0).then_some(tail.max_command_buffer_count)
+}
+
+/// The `maxCommandBufferCount` of the host's queue of a guest's queue that holds `count`: `count`,
+/// and [`cmdbuf::TAKE_IN_FLIGHT_MAX`] more, for the parts the host cuts a buffer into besides
+/// (`split`), each made only while the queue holds fewer than that many made and not completed;
+/// the largest count of 32 bits at most. So the begin of no command buffer the guest's queue may
+/// hold waits for room in the host's queue, as Metal's queue holds its count and waits in
+/// `commandBuffer` alone, never in `commit` (docs/graphics-kext/dgpu-oracle.md, Q49).
+fn host_queue_count(count: u32) -> u32 {
+    count.saturating_add(cmdbuf::TAKE_IN_FLIGHT_MAX as u32)
 }
 
 /// The `T` that follows a message's own struct at byte `offset` of `message`, or `None` where the
@@ -10381,51 +10097,58 @@ mod tests {
         assert_eq!(made_type(over(one | 4, 1).as_bytes(), &mut dec), "1");
     }
 
+    /// A `QUEUE_CREATE` of queue `obj_id`, with `tail` after it where there is one, its size its
+    /// whole.
+    fn queue_create(obj_id: u64, tail: Option<RgfxQueueCreateFlags>) -> Vec<u8> {
+        let mut bytes = RgfxQueueCreate {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_QUEUE_CREATE,
+                size: 0,
+                seqno: 0,
+            },
+            obj_id,
+            submit_offset: 0x2_0000,
+            complete_offset: 0x3_0000,
+            submit_data_size: 0x1_0000,
+            complete_data_size: 0x1_0000,
+            priority: 0,
+            vector: 0,
+        }
+        .as_bytes()
+        .to_vec();
+        if let Some(tail) = tail {
+            bytes.extend_from_slice(tail.as_bytes());
+        }
+        let size = bytes.len() as u32;
+        bytes[4..8].copy_from_slice(&size.to_le_bytes());
+        bytes
+    }
+
     /// A queue create whose tail holds `RGFX_QUEUE_UNSHARED` makes the platform's unshared queue,
-    /// and one without it (no tail, a tail of none, or of other flags) the plain `newCommandQueue`,
+    /// and one without it (no tail, a tail of none, or of other flags) the plain one, each with a
+    /// count (`a_queue_create_makes_a_host_queue_of_the_guest_s_count_and_the_host_s_room`),
     /// each stored under its id, and then its surface timeline and its device caches' end event,
     /// the first queue's followed by the caches' transfer queue, unshared, and its event, their
     /// read-back queue, plain, the queue of their long copies' later rounds, unshared, and the
-    /// read-back's end event. A queue the platform makes nothing of, either way, is refused, and
-    /// stores and makes nothing more.
+    /// read-back's end event, the host's own queues each of Metal's default count. A queue the
+    /// platform makes nothing of, either way, is refused, and stores and makes nothing more.
     #[test]
     fn an_unshared_queue_create_makes_the_platforms_unshared_queue() {
-        use reims_vgpu_graphics::wire::{
-            RGFX_QUEUE_QUIET_SCHEDULED, RGFX_QUEUE_UNSHARED, RgfxQueueCreateFlags,
+        use reims_vgpu_graphics::wire::{RGFX_QUEUE_QUIET_SCHEDULED, RGFX_QUEUE_UNSHARED};
+        use reims_vgpu_vulkan::core::testkit::impls::device::{
+            COUNTED_QUEUE, UNSHARED_QUEUE, UNSHARED_QUEUE_WITH_COUNT,
         };
-        use reims_vgpu_vulkan::core::testkit::impls::device::UNSHARED_QUEUE;
 
         let p = Arc::new(FakePlatform::new());
         let device = p.device();
         let region = Arc::new(reims_vgpu_graphics::region::Region::new(0x1_0000).unwrap());
         let mut dec = GraphicsDecoder::<FakePlatform>::new(Arc::clone(&p), Arc::clone(&region));
         let create = |obj_id: u64, flags: Option<u32>| {
-            let mut bytes = RgfxQueueCreate {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_QUEUE_CREATE,
-                    size: 0,
-                    seqno: 0,
-                },
-                obj_id,
-                submit_offset: 0x2_0000,
-                complete_offset: 0x3_0000,
-                submit_data_size: 0x1_0000,
-                complete_data_size: 0x1_0000,
-                priority: 0,
-                vector: 0,
-            }
-            .as_bytes()
-            .to_vec();
-            if let Some(flags) = flags {
-                let tail = RgfxQueueCreateFlags {
-                    flags,
-                    reserved_04: 0,
-                };
-                bytes.extend_from_slice(tail.as_bytes());
-            }
-            let size = bytes.len() as u32;
-            bytes[4..8].copy_from_slice(&size.to_le_bytes());
-            bytes
+            let tail = flags.map(|flags| RgfxQueueCreateFlags {
+                flags,
+                max_command_buffer_count: 0,
+            });
+            queue_create(obj_id, tail)
         };
         // What the decode answers, and the platform calls it made.
         let decode = |dec: &mut GraphicsDecoder<FakePlatform>, bytes: &[u8]| {
@@ -10436,10 +10159,10 @@ mod tests {
         };
         // A made queue's calls: the queue, its surface timeline and its end event, both shared.
         let made = |queue: &'static str| vec![queue, "newSharedEvent", "newSharedEvent"];
-        let plain = made("newCommandQueue");
+        let plain = made(COUNTED_QUEUE);
 
         let unshared = Some(RGFX_QUEUE_UNSHARED);
-        let mut first = made(UNSHARED_QUEUE);
+        let mut first = made(UNSHARED_QUEUE_WITH_COUNT);
         first.extend([
             UNSHARED_QUEUE,
             "newEvent",
@@ -10451,7 +10174,7 @@ mod tests {
         let both = Some(RGFX_QUEUE_UNSHARED | RGFX_QUEUE_QUIET_SCHEDULED);
         assert_eq!(
             decode(&mut dec, &create(2, both)),
-            (Ok(()), made(UNSHARED_QUEUE))
+            (Ok(()), made(UNSHARED_QUEUE_WITH_COUNT))
         );
         assert_eq!(decode(&mut dec, &create(3, None)), (Ok(()), plain.clone()));
         assert_eq!(
@@ -10468,17 +10191,83 @@ mod tests {
         }
 
         // Each call's nil refuses its create, before any event is made.
-        p.script().push(UNSHARED_QUEUE, Step::Nil);
+        p.script().push(UNSHARED_QUEUE_WITH_COUNT, Step::Nil);
         assert_eq!(
             decode(&mut dec, &create(6, unshared)),
-            (Err(DecodeError::Refused), vec![UNSHARED_QUEUE])
+            (Err(DecodeError::Refused), vec![UNSHARED_QUEUE_WITH_COUNT])
         );
-        p.script().push("newCommandQueue", Step::Nil);
+        p.script().push(COUNTED_QUEUE, Step::Nil);
         assert_eq!(
             decode(&mut dec, &create(7, None)),
-            (Err(DecodeError::Refused), vec!["newCommandQueue"])
+            (Err(DecodeError::Refused), vec![COUNTED_QUEUE])
         );
         assert!(dec.named(6).is_none() && dec.named(7).is_none());
+    }
+
+    /// A queue create makes the host's queue of the count of command buffers the guest's queue
+    /// holds and [`cmdbuf::TAKE_IN_FLIGHT_MAX`] more, for the parts the host cuts its buffers into
+    /// (`host_queue_count`): 64 and 48 where its tail carries no count, no tail or one without
+    /// `RGFX_QUEUE_COUNT`, as the guest's queue then holds Metal's default of 64; the count and 48
+    /// where it carries 8, 64 or 100, plain or unshared; the largest count of 32 bits where the two
+    /// pass it. A carried count of 0, which the device refuses before the host is handed it, is
+    /// malformed and makes nothing.
+    #[test]
+    fn a_queue_create_makes_a_host_queue_of_the_guest_s_count_and_the_host_s_room() {
+        use reims_vgpu_graphics::wire::RGFX_QUEUE_UNSHARED;
+        use reims_vgpu_vulkan::core::testkit::impls::device::{
+            COUNTED_QUEUE, UNSHARED_QUEUE_WITH_COUNT,
+        };
+
+        let p = Arc::new(FakePlatform::new());
+        let device = p.device();
+        let region = Arc::new(reims_vgpu_graphics::region::Region::new(0x1_0000).unwrap());
+        let mut dec = GraphicsDecoder::<FakePlatform>::new(Arc::clone(&p), Arc::clone(&region));
+        fn tail(flags: u32, max_command_buffer_count: u32) -> Option<RgfxQueueCreateFlags> {
+            Some(RgfxQueueCreateFlags {
+                flags,
+                max_command_buffer_count,
+            })
+        }
+        let (plain, apart) = (COUNTED_QUEUE, UNSHARED_QUEUE_WITH_COUNT);
+        let (counted, unshared) = (RGFX_QUEUE_COUNT, RGFX_QUEUE_UNSHARED);
+        let largest = u64::from(u32::MAX);
+        let cases = [
+            (None, (plain, 112)),
+            (tail(0, 0), (plain, 112)),
+            (tail(unshared, 100), (apart, 112)),
+            (tail(counted, 8), (plain, 56)),
+            (tail(counted, 64), (plain, 112)),
+            (tail(counted, 100), (plain, 148)),
+            (tail(counted | unshared, 8), (apart, 56)),
+            (tail(counted, u32::MAX - 47), (plain, largest)),
+            (tail(counted, u32::MAX), (plain, largest)),
+        ];
+        for (obj_id, (carried, queue)) in (1..).zip(cases) {
+            let mark = p.call_log().mark();
+            assert_eq!(
+                dec.decode(&device, &queue_create(obj_id, carried)).unwrap(),
+                Ok(()),
+                "{carried:?}"
+            );
+            let calls = p.call_log().since(mark);
+            let made = (calls.iter())
+                .map(|c| (c.sel, c.args.first().and_then(Arg::as_u64).unwrap_or(0)))
+                .find(|&(sel, _)| sel == plain || sel == apart);
+            assert_eq!(made, Some(queue), "{carried:?}");
+            assert!(
+                matches!(dec.named(obj_id), Some(ObjHandle::CommandQueue(_))),
+                "queue {obj_id}"
+            );
+        }
+
+        let mark = p.call_log().mark();
+        assert_eq!(
+            dec.decode(&device, &queue_create(100, tail(counted, 0)))
+                .unwrap(),
+            Err(DecodeError::Malformed)
+        );
+        assert!(p.call_log().since(mark).is_empty());
+        assert!(dec.named(100).is_none());
     }
 
     /// A sampler create is answered with the sampler's `gpuResourceID`, the id the platform
@@ -11235,8 +11024,10 @@ mod tests {
         // The guest's shared event, the queue's surface timeline, and its device caches' end
         // event and their read-back queue's, made with the queue.
         assert_eq!(log.calls_to("newSharedEvent").len(), 4);
-        // The guest's queue, and the caches' read-back queue, made with it.
-        assert_eq!(log.calls_to("newCommandQueue").len(), 2);
+        // The guest's queue, of its count, and the caches' read-back queue, made with it.
+        let counted = reims_vgpu_vulkan::core::testkit::impls::device::COUNTED_QUEUE;
+        assert_eq!(log.calls_to(counted).len(), 1);
+        assert_eq!(log.calls_to("newCommandQueue").len(), 1);
         assert_eq!(log.calls_to("newLibraryWithData:error:").len(), 1);
         assert_eq!(log.calls_to("newSamplerStateWithDescriptor:").len(), 1);
         assert_eq!(log.calls_to("newDepthStencilStateWithDescriptor:").len(), 1);
@@ -16530,11 +16321,155 @@ lacks {part}"
         let (cache, placed) = (buffer().unwrap(), buffer().unwrap());
         let (cache_at, placed_at) = (cache.gpu_address(), placed.gpu_address());
         dec.store(1, Entry::of(ObjHandle::Buffer(cache)).over_cache(true));
-        assert!(!dec.addresses_in_use(0, cache_at, 0x100), "the cache's buffer");
+        assert!(
+            !dec.addresses_in_use(0, cache_at, 0x100),
+            "the cache's buffer"
+        );
         dec.store(2, Entry::of(ObjHandle::Buffer(placed)));
         assert!(
             dec.addresses_in_use(0, placed_at, 0x100),
             "the guest's buffer"
         );
+        assert!(
+            !dec.addresses_in_use(1, placed_at, 0x100),
+            "another context's buffer"
+        );
+    }
+
+    /// A pin is named to the platform as a range of a Private block (`BufferDesc::pin_block`,
+    /// `HeapDesc::pin_block`) only where its sender holds the block: a context's `BUFFER_CREATE`
+    /// and `HEAP_CREATE` in the block it took carry the block's number, another context's at
+    /// addresses in that block carry none, and so does a pin that runs past the block's end. The
+    /// number goes to the platform's descriptor alone: each object's `gpuAddress` is the guest's
+    /// pin, as the testkit's platform keeps every pin.
+    #[test]
+    fn a_pin_names_a_private_block_only_to_the_block_s_holder() {
+        use crate::pool::{BlockError, BlockInfo, BlockSource, MemoryClass};
+        use reims_vgpu_graphics::wire::{RGFX_CONTEXT_OBJ_ID_SHIFT, RgfxHeapCreate};
+        use reims_vgpu_vulkan::core::platform::os::clock::MonoTime;
+        /// One Private block of 128 KiB at 2^40, number 7.
+        struct Source;
+        impl BlockSource for Source {
+            fn take_block(&self, class: MemoryClass, len: u64) -> Result<BlockInfo, BlockError> {
+                assert_eq!((class, len), (MemoryClass::Private, 0x2_0000));
+                Ok(BlockInfo {
+                    id: BlockId(7),
+                    class,
+                    len,
+                    gpu_address: 1 << 40,
+                    contents: None,
+                })
+            }
+            fn release_block(&self, _: BlockId) -> Result<(), BlockError> {
+                Ok(())
+            }
+        }
+        let p = Arc::new(FakePlatform::new());
+        let device = p.device();
+        let mut dec = GraphicsDecoder::<FakePlatform>::new(
+            Arc::clone(&p),
+            Arc::new(reims_vgpu_graphics::region::Region::new(0x10000).unwrap()),
+        );
+        let now = Box::new(|| MonoTime::from_nanos(0));
+        let ledger = PrivateBlocks::new(Some(Arc::new(Source)), now);
+        dec.set_private_blocks(ledger.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        ledger.take(
+            1,
+            0x2_0000,
+            Box::new(move |taken| {
+                let _ = tx.send(taken);
+            }),
+        );
+        let taken = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("answered");
+        let block = 1 << 40;
+        assert_eq!(taken, Ok((block, 0x2_0000)));
+        let obj = |context: u64, n: u64| (context << RGFX_CONTEXT_OBJ_ID_SHIFT) | n;
+        let buffer = |obj_id, gpu_address, length| RgfxBufferCreate {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_BUFFER_CREATE,
+                size: size_of::<RgfxBufferCreate>() as u32,
+                seqno: 0,
+            },
+            obj_id,
+            gpu_address,
+            length,
+            options: 0x20,
+            ..RgfxBufferCreate::default()
+        };
+        let heap = |obj_id, gpu_address| RgfxHeapCreate {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_HEAP_CREATE,
+                size: size_of::<RgfxHeapCreate>() as u32,
+                seqno: 0,
+            },
+            obj_id,
+            gpu_address,
+            size_bytes: 0x4000,
+            options: 0x20,
+            heap_type: 0,
+        };
+        // The block number each make's descriptor names.
+        let named = |dec: &mut GraphicsDecoder<FakePlatform>, message: &[u8]| {
+            let mark = p.call_log().mark();
+            assert_eq!(dec.decode(&device, message).unwrap(), Ok(()));
+            let calls = p.call_log().since(mark);
+            let make = calls.iter().find(|c| c.sel.starts_with("new"));
+            let Some(Arg::Val(desc)) = make.and_then(|c| c.args.last()) else {
+                panic!("no descriptor: {calls:?}");
+            };
+            let at = desc.find("pin_block: ").unwrap() + "pin_block: ".len();
+            desc[at..].split([',', ' ']).next().unwrap().to_owned()
+        };
+        let makes = [
+            (
+                1,
+                buffer(obj(1, 1), block + 0x1000, 0x1000)
+                    .as_bytes()
+                    .to_vec(),
+                "Some(7)",
+            ),
+            (
+                1,
+                heap(obj(1, 2), block + 0x1_0000).as_bytes().to_vec(),
+                "Some(7)",
+            ),
+            (
+                1,
+                buffer(obj(1, 3), block + 0x1_f000, 0x2000)
+                    .as_bytes()
+                    .to_vec(),
+                "None",
+            ),
+            (
+                2,
+                buffer(obj(2, 1), block + 0x8000, 0x1000)
+                    .as_bytes()
+                    .to_vec(),
+                "None",
+            ),
+            (
+                2,
+                heap(obj(2, 2), block + 0x1_8000).as_bytes().to_vec(),
+                "None",
+            ),
+        ];
+        for (context, message, want) in &makes {
+            dec.set_context(Some(*context));
+            assert_eq!(named(&mut dec, message), *want, "context {context}");
+        }
+        dec.set_context(None);
+        for (obj_id, pin) in [
+            (obj(1, 1), block + 0x1000),
+            (obj(1, 2), block + 0x1_0000),
+            (obj(1, 3), block + 0x1_f000),
+            (obj(2, 1), block + 0x8000),
+            (obj(2, 2), block + 0x1_8000),
+        ] {
+            assert_eq!(dec.gpu_address_of(obj_id), Some(pin), "{obj_id:#x}");
+        }
+        ledger.close();
     }
 }

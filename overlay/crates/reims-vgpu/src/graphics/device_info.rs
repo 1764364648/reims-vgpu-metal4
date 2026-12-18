@@ -342,7 +342,7 @@ fn cap_apple_families(identity: &mut IdentityCaps, wired: &[Piece]) {
 /// |---|---|---|
 /// | `supportsFamily:` of Apple1 to Apple11, and `supportsFeatureSet:` of the iOS sets that go with them | the platform's, but no from the first Apple family whose rows need a piece the lane lacks, and no for every one while the lane lacks a piece of Apple7's rows or of a family's before it ([`cap_apple_families`]): today no for every one, as an Intel or AMD Mac's GPU answers, though the lane carries Apple1's to Apple3's pieces | each piece in [`APPLE_PIECES`] up to Apple7's the lane lacks, from Apple4's tile pipelines and imageblocks on, then each later family's |
 /// | `supportsFamily:` of Mac1, Mac2, Common1 to Common3 and Metal3 | the platform's | nothing [`APPLE_PIECES`] lists: it lists the Apple families' pieces alone, and the pieces of Apple1 and Apple2 these rows were held to (argument encoders, automatic heaps, sample positions and IO command queues) the lane carries |
-/// | `supportsFamily:` of Metal4 | no | the `MTL4` API: its command queues and buffers, argument tables, compiler and allocators |
+/// | `supportsFamily:` of Metal4 | yes | the `MTL4` API's own op group on the wire (`RGFX_OP_MTL4_*`) with the allocator, argument table, queue, compiler and the compute and render encoders the bundle serves; their tables bind as their slots at the stages they name, each slot carried out as the classic binding it means |
 /// | `supportsRaytracing`, `supportsRaytracingFromRender`, `supportsPrimitiveMotionBlur` | no | acceleration structures, their builds, and intersection function tables |
 /// | `supportsFunctionPointersFromRender` | no, as the AMD Radeon Pro 5300M answers | a render pipeline's visible function tables and function handles: the lane carries a compute pipeline's alone |
 /// | `supportsRenderDynamicLibraries` | no, as the AMD Radeon Pro 5300M answers | a render pipeline's preloaded and linked dynamic libraries: the lane carries a compute pipeline's alone |
@@ -423,17 +423,19 @@ fn cap_apple_families(identity: &mut IdentityCaps, wired: &[Piece]) {
 /// 3662, IOSurface's 64-byte rows, before the kext raised them.
 fn lane(mut identity: IdentityCaps, compile_threads: u64, guest_ram: Option<u64>) -> IdentityCaps {
     cap_apple_families(&mut identity, WIRED);
-    // METAL4-HOST-EXPERIMENT (revert: restore Some(false)): the host answers YES for Metal 4,
-    // so the guest's bundle reports "Metal Support: Metal 4" without any guest-side patch.
+    // Metal 4 stands: the lane carries its own op group (`RGFX_OP_GROUP_MTL4`, 0x5001 to 0x5004:
+    // an allocator's reset, an argument table's slots, a timeline's wait and signal), the
+    // decoder executes them by their four-generation meaning (a command pool freed and remade
+    // rather than reused from a per-buffer ring, slots bound straight to the pipeline's
+    // descriptors, an event's value waited on and signalled), and the bundle serves the metal 4
+    // command model (allocator, argument table, queue, compiler, and a compute encoder that
+    // emits slots). What the lane does not carry yet is the metal 4 render encoder, whose
+    // selectors the bundle forwards to its classic one.
     identity.families[at(MTL_GPU_FAMILY_METAL4)] = Some(true);
     let f = &mut identity.flags;
-    // RAYTRACING-HOST-EXPERIMENT (2026-12-13): `supports_raytracing_from_render` is no longer
-    // forced off either. A render pass now traces: the fragment probe `fragrt.m` draws one
-    // full-screen triangle whose fragment function runs an `intersector<triangle_data>` query
-    // against a triangle structure bound with `setFragmentAccelerationStructure:atBufferIndex:`,
-    // and the readback pixel carries that hit (G=255, distance 2 of 400 -> R=1). The comment this
-    // replaces said the flag waits for a fragment ray to be probed; it now has been.
     for no in [
+        &mut f.supports_raytracing,
+        &mut f.supports_raytracing_from_render,
         &mut f.supports_primitive_motion_blur,
         &mut f.supports_function_pointers_from_render,
         &mut f.supports_render_dynamic_libraries,
@@ -782,13 +784,6 @@ pub fn device_info(
         g.supports_placement_sparse,
     ];
     info.identity_flags = identity_flags.map(known);
-    // RAYTRACING-HOST-EXPERIMENT: one diagnostic line, so a log shows what the guest's
-    // `identity_flags` carries (index 13 is `supportsRaytracing`, 14 `function pointers`).
-    log::warn!(
-        target: "reims_vgpu::device_info",
-        "REIMS_IDENTITY: flags {:?}",
-        info.identity_flags,
-    );
     info.counter_sampling = identity.counter_sampling.map(known);
     let mut format_count = 0;
     for (out, answers) in info.formats.iter_mut().zip(&identity.formats) {
@@ -871,8 +866,8 @@ mod tests {
 
     /// Every family of the SDK and -1009 is answered, each the platform's (the fake answers as
     /// an M3 Max: Apple1 to Apple9, Mac1 and Mac2, the Common families and Metal3), but the
-    /// Apple families, none of which the lane claims short of Apple7's pieces, and Metal4; a value
-    /// that names no family is listed nowhere
+    /// Apple families, none of which the lane claims short of Apple7's pieces, and Metal4, which
+    /// the lane claims for its own op group; a value that names no family is listed nowhere
     #[test]
     fn every_family_is_the_platforms_or_the_lanes() {
         let p = Arc::new(FakePlatform::new());
@@ -886,12 +881,11 @@ mod tests {
             None,
         );
         assert_eq!(info.family_count, 21);
-        for yes in [2001, 2002, 3001, 3002, 3003, 5001] {
+        for yes in [2001, 2002, 3001, 3002, 3003, 5001, 5002] {
             assert_eq!(family(&info, yes), Some(1), "family {yes}");
         }
         for no in [
-            1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010, 1011, 4001, 4002, 5002,
-            -1009,
+            1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010, 1011, 4001, 4002, -1009,
         ] {
             assert_eq!(family(&info, no), Some(0), "family {no}");
         }

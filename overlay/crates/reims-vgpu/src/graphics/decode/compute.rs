@@ -25,7 +25,6 @@ use reims_vgpu_graphics::ops::compute::{
     RGFX_OP_COMPUTE_EXECUTE_COMMANDS_IN_BUFFER, RGFX_OP_COMPUTE_EXECUTE_COMMANDS_INDIRECT,
     RGFX_OP_COMPUTE_MEMORY_BARRIER_RESOURCES, RGFX_OP_COMPUTE_MEMORY_BARRIER_SCOPE,
     RGFX_OP_COMPUTE_SET_BUFFER_OFFSET, RGFX_OP_COMPUTE_SET_BUFFER_OFFSET_ATTRIBUTE_STRIDE,
-    RGFX_OP_COMPUTE_SET_ACCELERATION_STRUCTURE,
     RGFX_OP_COMPUTE_SET_BUFFERS, RGFX_OP_COMPUTE_SET_BUFFERS_ATTRIBUTE_STRIDES,
     RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, RGFX_OP_COMPUTE_SET_IMAGEBLOCK_WIDTH,
     RGFX_OP_COMPUTE_SET_SAMPLER_STATES, RGFX_OP_COMPUTE_SET_SAMPLER_STATES_LOD_CLAMPS,
@@ -42,8 +41,7 @@ use reims_vgpu_graphics::ops::compute::{
     RgfxComputeOpEncodeStartWhile, RgfxComputeOpExecuteCommandsInBuffer,
     RgfxComputeOpExecuteCommandsIndirect, RgfxComputeOpMemoryBarrierResources,
     RgfxComputeOpMemoryBarrierScope, RgfxComputeOpSetBufferOffset,
-    RgfxComputeOpSetBufferOffsetAttributeStride, RgfxComputeOpSetAccelerationStructure,
-    RgfxComputeOpSetBuffers,
+    RgfxComputeOpSetBufferOffsetAttributeStride, RgfxComputeOpSetBuffers,
     RgfxComputeOpSetBuffersAttributeStrides, RgfxComputeOpSetComputePipelineState,
     RgfxComputeOpSetImageblockWidth, RgfxComputeOpSetSamplerStates,
     RgfxComputeOpSetSamplerStatesLodClamps, RgfxComputeOpSetStageInRegion,
@@ -65,6 +63,7 @@ use zerocopy::{FromBytes, Immutable};
 
 use super::refused::{self, Bound, Marks, Slot, Stage};
 use super::{GraphicsDecoder, op_fault};
+use super::mtl4::Mtl4Bind;
 
 /// Reads op body `T` from the start of `payload`, or an exec fault when it is too
 /// short.
@@ -333,10 +332,6 @@ pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> boo
                 })
                 .map(|r| each(found, r.iter().map(|r| r.sampler_obj_id)))
         }
-        RGFX_OP_COMPUTE_SET_ACCELERATION_STRUCTURE => {
-            head::<RgfxComputeOpSetAccelerationStructure>(payload)
-                .map(|m| each(found, [m.acceleration_structure_obj_id]))
-        }
         RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLE => {
             head::<RgfxComputeOpSetVisibleFunctionTable>(payload)
                 .map(|m| each(found, [m.table_obj_id]))
@@ -559,19 +554,6 @@ pub(crate) fn decode_op<P: Platform>(
                 ComputeCmd::SetTexture {
                     texture,
                     index: m.index,
-                },
-            )?
-            .go_on();
-        }
-        RGFX_OP_COMPUTE_SET_ACCELERATION_STRUCTURE => {
-            let m: RgfxComputeOpSetAccelerationStructure = body(tag, payload)?;
-            let acceleration_structure =
-                objs.get_acceleration_structure(m.acceleration_structure_obj_id)?;
-            enc.encode(
-                on,
-                ComputeCmd::SetAccelerationStructure {
-                    acceleration_structure,
-                    buffer_index: m.index,
                 },
             )?
             .go_on();
@@ -901,6 +883,7 @@ pub(crate) fn decode_op<P: Platform>(
             let m: RgfxComputeOpExecuteCommandsInBuffer = body(tag, payload)?;
             // The ICB must name an object.
             let icb = objs.require_indirect_command_buffer(m.indirect_command_buffer_obj_id)?;
+            objs.note_icb_execute(m.indirect_command_buffer_obj_id, m.location, m.length);
             enc.encode(
                 on,
                 ComputeCmd::ExecuteCommandsInBuffer {
@@ -965,6 +948,89 @@ pub(crate) fn decode_op<P: Platform>(
                 .go_on();
         }
         _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+/// Binds one slot of a Metal 4 argument table to the open compute encoder
+/// (`RGFX_OP_MTL4_SET_ARGUMENT_TABLE`): the slot names its resource by the id the host numbered it
+/// with, which [`GraphicsDecoder::object_of_resource_id`] turns into the object a classic bind
+/// names, and the bind is the one `setBuffer:offset:atIndex:` / `setTexture:atIndex:` /
+/// `setSamplerState:atIndex:` of that slot would have made.
+///
+/// `Ok(true)` where the slot bound; `Ok(false)` where the id names no object the host holds (the
+/// guest's own error, which the walk faults).
+pub(crate) fn bind_table_slot<P: Platform>(
+    objs: &GraphicsDecoder<P>,
+    enc: &P::ComputeEncoder,
+    on: OnFault,
+    kind: Mtl4Bind,
+    index: u64,
+    resource: u64,
+    offset: u64,
+) -> RaiseResult<bool> {
+    // A slot may name its buffer by the id the host numbered it with, by the address the host
+    // placed it at, by an address inside it (the bundle's `gpuAddress` is the buffer's first
+    // byte, and an app adds its own offset), or by the object id itself.
+    let resolved = objs
+        .object_of_resource_id(resource)
+        .or_else(|| objs.object_of_address(resource))
+        .map(|obj_id| (obj_id, offset))
+        .or_else(|| objs.object_span_of_address(resource))
+        .or_else(|| objs.object_id_if_known(resource).map(|obj_id| (obj_id, offset)));
+    let Some((obj_id, offset)) = resolved else {
+        log::warn!(
+            "reims-vgpu: Metal 4 argument table slot {index} names {resource:#x}, which neither a \
+             resource id nor a GPU address nor an object id of the host's answers"
+        );
+        return Ok(false);
+    };
+    match kind {
+        Mtl4Bind::Buffer => {
+            let Some(buffer) = objs.get_buffer(obj_id)? else {
+                return Ok(false);
+            };
+            let buffers = [Some(buffer)];
+            let offsets = [offset];
+            enc.encode(
+                on,
+                ComputeCmd::SetBuffers {
+                    buffers: &buffers,
+                    offsets: &offsets,
+                    range: NsRange::new(index, 1),
+                },
+            )?
+            .go_on();
+        }
+        Mtl4Bind::Texture => {
+            // A slot's texture is the slot's: the walk notes it laid at `index`, as a classic
+            // `setTexture:atIndex:` does.
+            let Some(texture) = objs.slot_texture((Stage::Kernel, index), obj_id)? else {
+                return Ok(false);
+            };
+            enc.encode(
+                on,
+                ComputeCmd::SetTexture {
+                    texture: Some(texture),
+                    index,
+                },
+            )?
+            .go_on();
+        }
+        Mtl4Bind::Sampler => {
+            let Some(sampler) = objs.get_sampler(obj_id)? else {
+                return Ok(false);
+            };
+            let samplers = [Some(sampler)];
+            enc.encode(
+                on,
+                ComputeCmd::SetSamplerStates {
+                    samplers: &samplers,
+                    range: NsRange::new(index, 1),
+                },
+            )?
+            .go_on();
+        }
     }
     Ok(true)
 }

@@ -41,6 +41,7 @@ use zerocopy::{FromBytes, Immutable};
 
 use super::refused::{self, Bound, Marks, Slot, Stage};
 use super::{GraphicsDecoder, op_fault};
+use zerocopy::IntoBytes as _;
 
 /// Reads op body `T` from `payload`, or an exec fault when it is too short.
 #[inline]
@@ -444,17 +445,6 @@ pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> boo
         RGFX_OP_RENDER_SET_VERTEX_BUFFER => {
             head::<RgfxOpSetVertexBuffer>(payload).map(|m| each(found, [m.buffer_obj_id]))
         }
-        RGFX_OP_RENDER_SET_ACCELERATION_STRUCTURE => {
-            head::<RgfxOpSetAccelerationStructure>(payload).map(|m| each(found, [m.as_obj_id]))
-        }
-        RGFX_OP_RENDER_SET_VISIBLE_FUNCTION_TABLE => {
-            head::<RgfxOpSetVisibleFunctionTable>(payload).map(|m| each(found, [m.table_obj_id]))
-        }
-        RGFX_OP_RENDER_SET_VISIBLE_FUNCTION_TABLES => {
-            head::<RgfxOpSetVisibleFunctionTables>(payload)
-                .and_then(|m| run::<RgfxOpSetVisibleFunctionTables, u64>(payload, m.count))
-                .map(|r| each(found, r))
-        }
         RGFX_OP_RENDER_SET_FRAGMENT_BUFFER => {
             head::<RgfxOpSetFragmentBuffer>(payload).map(|m| each(found, [m.buffer_obj_id]))
         }
@@ -760,6 +750,124 @@ fn visibility_offset(pass: &PassFacts, mode: u64, offset: u64) -> u64 {
     pass.result_offset.get().unwrap_or(offset)
 }
 
+/// Binds one slot of a Metal 4 argument table to the open render encoder
+/// (`RGFX_OP_MTL4_SET_ARGUMENT_TABLE` at [`Mtl4Stage::Render`]): the slot names its resource by
+/// the id the host numbered it with, by a GPU address (exact or one inside a buffer's range), or
+/// by the object id itself, and the bind is the one `setVertexBuffer:offset:atIndex:` and its
+/// fragment, texture and sampler twins would have made, at every stage of the `MTLRenderStages`
+/// mask `stages`. `Ok(false)` where the resource names no object the host holds (the walk faults
+/// with the guest's own error).
+///
+/// [`Mtl4Stage::Render`]: super::mtl4::Mtl4Stage::Render
+pub(crate) fn bind_table_slot<P: Platform>(
+    objs: &GraphicsDecoder<P>,
+    enc: &P::RenderEncoder,
+    pass: &PassFacts,
+    on: OnFault,
+    kind: super::mtl4::Mtl4Bind,
+    index: u64,
+    resource: u64,
+    offset: u64,
+    stages: u64,
+) -> RaiseResult<bool> {
+    // A slot may name its resource by the host's resource id, by the address the host placed it
+    // at, by an address inside it, or by the object id itself.
+    let resolved = objs
+        .object_of_resource_id(resource)
+        .or_else(|| objs.object_of_address(resource))
+        .map(|obj_id| (obj_id, offset))
+        .or_else(|| objs.object_span_of_address(resource))
+        .or_else(|| objs.object_id_if_known(resource).map(|obj_id| (obj_id, offset)));
+    let Some((obj_id, offset)) = resolved else {
+        return Ok(false);
+    };
+    let mut bound = false;
+    for stage in [RENDER_STAGE_VERTEX, RENDER_STAGE_FRAGMENT] {
+        if stages & stage == 0 {
+            continue;
+        }
+        bound |= match (stage, kind) {
+            (RENDER_STAGE_VERTEX, super::mtl4::Mtl4Bind::Buffer) => {
+                let head = RgfxOpSetVertexBuffer {
+                    buffer_obj_id: obj_id,
+                    offset,
+                    index,
+                };
+                decode_op(
+                    RGFX_OP_RENDER_SET_VERTEX_BUFFER,
+                    head.as_bytes(),
+                    objs,
+                    enc,
+                    pass,
+                    on,
+                )?
+            }
+            (_, super::mtl4::Mtl4Bind::Buffer) => {
+                let head = RgfxOpSetFragmentBuffer {
+                    buffer_obj_id: obj_id,
+                    offset,
+                    index,
+                };
+                decode_op(
+                    RGFX_OP_RENDER_SET_FRAGMENT_BUFFER,
+                    head.as_bytes(),
+                    objs,
+                    enc,
+                    pass,
+                    on,
+                )?
+            }
+            (stage, super::mtl4::Mtl4Bind::Texture) => {
+                let head = RgfxOpSetVertexTextures {
+                    range_location: index,
+                    range_length: 1,
+                };
+                let one = RgfxTextureBinding {
+                    texture_obj_id: obj_id,
+                };
+                let tag = if stage == RENDER_STAGE_VERTEX {
+                    RGFX_OP_RENDER_SET_VERTEX_TEXTURES
+                } else {
+                    RGFX_OP_RENDER_SET_FRAGMENT_TEXTURES
+                };
+                decode_op(tag, &tailed(head, one), objs, enc, pass, on)?
+            }
+            (stage, super::mtl4::Mtl4Bind::Sampler) => {
+                let head = RgfxOpSetVertexSamplerStates {
+                    range_location: index,
+                    range_length: 1,
+                };
+                let one = RgfxSamplerBinding {
+                    sampler_obj_id: obj_id,
+                };
+                let tag = if stage == RENDER_STAGE_VERTEX {
+                    RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES
+                } else {
+                    RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES
+                };
+                decode_op(tag, &tailed(head, one), objs, enc, pass, on)?
+            }
+        };
+    }
+    Ok(bound)
+}
+
+/// `head` followed by the one element `one`: the payload an array-tailed bind op reads.
+fn tailed<H: zerocopy::IntoBytes + zerocopy::Immutable, E: zerocopy::IntoBytes + zerocopy::Immutable>(
+    head: H,
+    one: E,
+) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(size_of::<H>() + size_of::<E>());
+    payload.extend_from_slice(head.as_bytes());
+    payload.extend_from_slice(one.as_bytes());
+    payload
+}
+
+/// The `MTLRenderStages` bit of the vertex stage.
+const RENDER_STAGE_VERTEX: u64 = 1;
+/// The `MTLRenderStages` bit of the fragment stage.
+const RENDER_STAGE_FRAGMENT: u64 = 2;
+
 /// Decodes one render-encoder op: `tag` its op, `payload` its body (the bytes
 /// after the [`RgfxOpHeader`](reims_vgpu_graphics::ops::RgfxOpHeader)). `objs` resolves
 /// object references, `enc` is the open render encoder, `pass` what its ops' checks read of
@@ -798,63 +906,6 @@ pub(crate) fn decode_op<P: Platform>(
             .go_on();
             objs.pipeline_bound(m.pipeline_obj_id);
             objs.pipeline_set(true, m.pipeline_obj_id);
-        }
-        RGFX_OP_RENDER_SET_ACCELERATION_STRUCTURE => {
-            let m: RgfxOpSetAccelerationStructure = body(tag, payload)?;
-            // RAYTRACING-HOST-EXPERIMENT: the rasterizer's functions reach a structure through
-            // set 0 as a kernel's do, so the bind is the compute one's, at the stage it names.
-            let acceleration_structure = objs.get_acceleration_structure(m.as_obj_id)?;
-            enc.encode(
-                on,
-                RenderCmd::SetAccelerationStructure {
-                    stage: m.stage,
-                    acceleration_structure,
-                    index: m.index,
-                },
-            )?
-            .go_on();
-        }
-        RGFX_OP_RENDER_SET_VISIBLE_FUNCTION_TABLE => {
-            let m: RgfxOpSetVisibleFunctionTable = body(tag, payload)?;
-            // C 档: a table at the stage's Metal buffer argument, whose words the platform binds
-            // there as it binds a buffer's bytes, so a vertex function calls through
-            // `visible_function_table` as a kernel does.
-            let function_table = objs.get_visible_function_table(m.table_obj_id)?;
-            enc.encode(
-                on,
-                RenderCmd::SetVisibleFunctionTable {
-                    stage: m.stage,
-                    function_table,
-                    index: m.index,
-                },
-            )?
-            .go_on();
-        }
-        RGFX_OP_RENDER_SET_VISIBLE_FUNCTION_TABLES => {
-            let m: RgfxOpSetVisibleFunctionTables = body(tag, payload)?;
-            // C 档: `count` tables from `location` on, each a bare obj_id in message order.
-            let ids: Tail<'_, u64> = tail(
-                tag,
-                payload,
-                size_of::<RgfxOpSetVisibleFunctionTables>(),
-                m.count as usize,
-            )?;
-            let mut tables = Vec::with_capacity(ids.len());
-            for id in ids.iter() {
-                tables.push(objs.get_visible_function_table(id)?);
-            }
-            enc.encode(
-                on,
-                RenderCmd::SetVisibleFunctionTables {
-                    stage: m.stage,
-                    function_tables: tables.as_slice(),
-                    range: NsRange {
-                        location: m.location,
-                        length: m.count,
-                    },
-                },
-            )?
-            .go_on();
         }
         RGFX_OP_RENDER_SET_VERTEX_BUFFER => {
             let m: RgfxOpSetVertexBuffer = body(tag, payload)?;
@@ -1210,6 +1261,8 @@ pub(crate) fn decode_op<P: Platform>(
         RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER => {
             let m: RgfxOpExecuteCommandsInBuffer = body(tag, payload)?;
             let icb = objs.require_indirect_command_buffer(m.indirect_command_buffer_obj_id)?;
+            let range = (m.range_location, m.range_length);
+            objs.note_icb_execute(m.indirect_command_buffer_obj_id, range.0, range.1);
             enc.encode(
                 on,
                 RenderCmd::ExecuteCommandsInBuffer {
